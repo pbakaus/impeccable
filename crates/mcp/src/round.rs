@@ -50,6 +50,10 @@ pub struct Look {
     pub sentence: String,
     pub picture: Shot,
     pub sketch: Option<Sketch>,
+    /// Whether the card declared an `html` sketch path in the payload.
+    pub has_html: bool,
+    /// Whether the card declared a generated `comp` path without an `html` sketch.
+    pub from_comp: bool,
 }
 
 /// A look's picture: read already, or still being shot when the card posts (REN-3105: the card arrives first and
@@ -70,12 +74,66 @@ pub struct Picture {
     pub content_type: &'static str,
 }
 
+/// Canonical identity of a round's payload folder captured on the initial read, so deferred re-reads refuse a
+/// directory that was replaced or redirected via symlink while late shots were in flight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderPin {
+    pub canonical: std::path::PathBuf,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FolderPin {
+    pub fn capture(canonical: std::path::PathBuf) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(&canonical).ok()?;
+            if !meta.is_dir() {
+                return None;
+            }
+            Some(Self { canonical, dev: meta.dev(), ino: meta.ino() })
+        }
+        #[cfg(not(unix))]
+        {
+            // Non-Unix platforms lack stable (dev, ino) directory identity for deferred re-read pinning: fail closed.
+            let _ = canonical;
+            None
+        }
+    }
+
+    pub fn matches(&self, canonical: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if canonical != self.canonical {
+                return false;
+            }
+            let Ok(meta) = std::fs::metadata(canonical) else {
+                return false;
+            };
+            meta.is_dir() && (meta.dev(), meta.ino()) == (self.dev, self.ino)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = canonical;
+            false
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Round {
     pub title: Option<String>,
     pub looks: Vec<Look>,
     /// Deduplicated local relative assets referenced across this round's HTML sketches, within round budgets.
     pub sketch_assets: Vec<SketchAsset>,
+    /// Canonical identity of the payload's folder captured during `read_with_sketches`.
+    pub folder_pin: Option<FolderPin>,
+    /// Content hash over payload, ready pictures, sketches, and local assets so a rewritten design never reuses a stale artifact.
+    pub content_fingerprint: String,
 }
 
 impl Round {
@@ -105,37 +163,86 @@ impl Round {
     pub fn has_sketch_assets(&self) -> bool {
         !self.sketch_assets.is_empty()
     }
-    /// Build `artifact.create` arguments for a ready HTML-sketch round: one variant per direction
-    /// (`index.html`, `b.html`, `c.html`, `d.html`), pick votes, and all uploaded asset keys.
+    /// The ordered card ids drawn in this round.
+    pub fn look_ids(&self) -> Vec<String> {
+        self.looks.iter().map(|l| l.id.clone()).collect()
+    }
+    /// Whether every drawn look is a ready generated comp (with no HTML sketches declared).
+    pub fn is_comp_round(&self) -> bool {
+        !self.looks.is_empty()
+            && self.looks.iter().all(|l| !l.has_html && l.from_comp && matches!(l.picture, Shot::Ready(_)))
+    }
+    /// Whether this round has all files and capabilities needed to publish a Studio artifact (all HTML sketches,
+    /// all generated comps, or a mix of HTML sketches and ready generated comps).
+    pub fn can_publish_studio(&self, artifact_asset: bool) -> bool {
+        if self.looks.is_empty() {
+            return false;
+        }
+        let mut needs_asset_tool = self.has_sketch_assets();
+        let mut total_html_bytes = 0usize;
+        for (at, look) in self.looks.iter().enumerate() {
+            let entry_len = if at == 0 { "index.html".len() } else { "x.html".len() };
+            if look.has_html {
+                let Some(sketch) = &look.sketch else { return false };
+                total_html_bytes = total_html_bytes.saturating_add(entry_len + sketch.html.len());
+            } else if look.from_comp && matches!(look.picture, Shot::Ready(_)) {
+                needs_asset_tool = true;
+                total_html_bytes = total_html_bytes.saturating_add(
+                    entry_len + comp_variant_html(&look.name, &look.sentence, &"0".repeat(64)).len(),
+                );
+            } else {
+                return false;
+            }
+        }
+        total_html_bytes <= MAX_ARTIFACT_HTML_BYTES && (!needs_asset_tool || artifact_asset)
+    }
+    /// Build `artifact.create` arguments for a ready HTML-sketch, generated-comp, or mixed round: one variant per
+    /// direction (`index.html`, `b.html`, `c.html`, `d.html`), pick votes, and all uploaded asset keys.
     pub fn artifact_request(
         &self,
         previews: &[Option<String>],
         workspace: Option<&Value>,
         from: Option<&Value>,
     ) -> Option<Value> {
-        if !self.has_all_sketches() {
+        if self.looks.is_empty() {
             return None;
         }
         let mut files = Vec::with_capacity(self.looks.len());
         let mut assets: Vec<String> = Vec::new();
         let mut variants = Vec::with_capacity(self.looks.len());
         let mut vote_items = Vec::with_capacity(self.looks.len());
+        let mut total_html_bytes = 0usize;
         let mut push_asset = |key: &str| {
             if !assets.iter().any(|k| k == key) {
                 assets.push(key.to_string());
             }
         };
         for (at, look) in self.looks.iter().enumerate() {
-            let sketch = look.sketch.as_ref()?;
             let entry = if at == 0 {
                 "index.html".to_string()
             } else {
                 format!("{}.html", LETTERS[at].to_ascii_lowercase())
             };
-            files.push(json!({ "path": entry, "text": sketch.html }));
-            for key in &sketch.asset_keys {
-                push_asset(key);
+            let html = if look.has_html {
+                let sketch = look.sketch.as_ref()?;
+                for key in &sketch.asset_keys {
+                    push_asset(key);
+                }
+                sketch.html.clone()
+            } else if look.from_comp && matches!(look.picture, Shot::Ready(_)) {
+                let Some(Some(preview)) = previews.get(at) else {
+                    return None;
+                };
+                push_asset(preview);
+                comp_variant_html(&look.name, &look.sentence, preview)
+            } else {
+                return None;
+            };
+            total_html_bytes = total_html_bytes.saturating_add(entry.len() + html.len());
+            if total_html_bytes > MAX_ARTIFACT_HTML_BYTES {
+                return None;
             }
+            files.push(json!({ "path": entry, "text": html }));
             let mut variant = json!({
                 "id": LETTERS[at],
                 "name": look.name,
@@ -174,30 +281,30 @@ impl Round {
 
 /// What the `round` property tells the agent when the server doesn't accept late pictures yet (shoot first, then post).
 /// It is the whole instruction for sending a round to Loop: only a session whose service lists `loop.post` reads it,
-/// so no one free or signed out is told of it (REN-3177).
+/// so no one free or signed out is told of it.
 const WHEN: &str = "A design round's payload file (the serve-question payload), relative to the working folder. \
-Send a direction or layout round here, in place of the decision page, when every card it draws has an HTML sketch and none has a generated comp. \
-First shoot each sketch with the impeccable command you run for this skill (its launcher when impeccable isn't on your PATH): shot <sketch> --viewport <the card's htmlFrame, 1440x900 when it declares none> --out <the payload's folder>/<card id>, and set that card's picture to the png it writes. \
-Then post once with round and wait_seconds: the looks arrive as one card and the pictures upload here, so leave out interaction and attachments. \
+Send a direction or layout round here, in place of the decision page, when every drawn card has an HTML sketch or a generated comp. \
+First shoot each sketch with the impeccable command you run for this skill (its launcher when impeccable isn't on your PATH): shot <sketch> --viewport <the card's htmlFrame, 1440x900 when it declares none> --out <the payload's folder>/<card id>, and set that card's picture to the png it writes (for generated comps, set each card's comp to its png or webp in the payload's folder). \
+Then post once with round and wait_seconds: the looks arrive as one card (with an interactive Studio preview when available) and the pictures upload here, so leave out interaction and attachments. \
 The answer's looks gives each letter's card id. Words with a pick are that card's steer. An answer of kind more, or words alone, asks for three more, steered by any words: re-roll and post again with the same question_key. \
-When the reply names the decision page (Loop is closed, or it can't take the round), serve the round there as usual; fix any other refusal and post again. A round with comps stays on the decision page.";
+When Loop is closed or can't take the round, follow the reply's next step (the Studio URL when available, or the decision page); fix any other refusal and post again.";
 
-/// What the `round` property tells the agent when `loop.post` advertises `_meta.latePictures: true` (REN-3105): post
-/// first so the card arrives at once, then shoot each sketch and let each picture land as its shot finishes.
+/// What the `round` property tells the agent when `loop.post` advertises `_meta.latePictures: true`: post
+/// first so the card arrives at once, then shoot each sketch or generate each comp and let each picture land as its file finishes.
 const WHEN_LATE: &str = "A design round's payload file (the serve-question payload), relative to the working folder. \
-Send a direction or layout round here, in place of the decision page, when every card it draws has an HTML sketch and none has a generated comp. \
-Post as soon as the payload names each card's label, thesis and picture, before any sketch is shot: set each card's picture to <card id>/<W>x<H>.png in the payload's folder, the file its shot will write (W x H is the card's htmlFrame, 1440x900 when it declares none). \
+Send a direction or layout round here, in place of the decision page, when every drawn card has an HTML sketch or a generated comp. \
+Post as soon as the payload names each card's label, thesis and picture (or comp), before any sketch is shot or comp is generated: for HTML sketches set each card's picture to <card id>/<W>x<H>.png in the payload's folder (W x H is the card's htmlFrame, 1440x900 when it declares none); for comps set each card's comp to its png or webp path in the payload's folder. \
 Post once with round: the card arrives at once with a drawing slot per look, so leave out interaction and attachments. \
-Then write and shoot each sketch with the impeccable command you run for this skill (its launcher when impeccable isn't on your PATH): shot <sketch> --viewport <W>x<H> --out <the payload's folder>/<card id>. Each picture lands on the card the moment its shot does, in any order. Once every sketch is shot, wait with loop.answer. \
+Then write and shoot each sketch with the impeccable command you run for this skill (its launcher when impeccable isn't on your PATH): shot <sketch> --viewport <W>x<H> --out <the payload's folder>/<card id> (or generate each comp to its declared path). Each picture lands on the card the moment its file does, in any order, and the interactive Studio preview publishes once every look lands. Once every look is ready, wait with loop.answer. \
 The answer's looks gives each letter's card id. Words with a pick are that card's steer. An answer of kind more, or words alone, asks for three more, steered by any words: re-roll and post again with the same question_key. \
-When the reply names the decision page (Loop is closed, or it can't take the round), serve the round there as usual; fix any other refusal and post again. A round with comps stays on the decision page.";
+When Loop is closed or can't take the round, follow the reply's next step (the Studio URL when available, or the decision page); fix any other refusal and post again.";
 
-/// What the agent reads after a post whose looks are still being shot, naming every watched path.
+/// What the agent reads after a post whose looks are still being shot or generated, naming every watched path.
 pub fn drawing(paths: &[String]) -> String {
     let n = paths.len();
     let noun = if n == 1 { "look" } else { "looks" };
     format!(
-        "The card is up with {n} {noun} still drawing (watching {}). Write and shoot each sketch now (shot <sketch> --viewport <W>x<H> --out <the payload's folder>/<card id>): each lands on the card as its shot does. Once every sketch is shot, wait with loop.answer for this card's id.",
+        "The card is up with {n} {noun} still drawing (watching {}). Write and shoot each sketch (shot <sketch> --viewport <W>x<H> --out <the payload's folder>/<card id>) or generate each comp to its declared path now: each lands on the card as its file does. Once every look is ready, wait with loop.answer for this card's id.",
         paths.join(", ")
     )
 }
@@ -223,20 +330,33 @@ pub fn read(cwd: &Path, path: &str, late: bool) -> Result<Round, String> {
 /// Like [`read`], skipping optional HTML sketch reads entirely when `sketches` is false (e.g. when the session does
 /// not advertise `artifact.create`).
 pub fn read_with_sketches(cwd: &Path, path: &str, late: bool, sketches: bool) -> Result<Round, String> {
+    read_with_sketches_pinned(cwd, path, late, sketches, None)
+}
+
+/// Like [`read_with_sketches`], optionally verifying that the payload's canonical folder still matches `expected_folder`
+/// (path plus device/inode on Unix) before and after reading so a deferred re-read cannot follow a swapped directory.
+pub fn read_with_sketches_pinned(
+    cwd: &Path,
+    path: &str,
+    late: bool,
+    sketches: bool,
+    expected_folder: Option<&FolderPin>,
+) -> Result<Round, String> {
     if path.starts_with('/') || path.starts_with('\\') || clean_relative(Path::new(path)).is_none() {
         return Err(format!("{path} is outside your working folder. A round's payload sits in the project."));
     }
     let cwd_dir = ConfinedDir::open_root(cwd).map_err(|_| format!("There's no file at {path}."))?;
-    read_pinned_in(&cwd_dir, path, late, sketches).map(|(round, _)| round)
+    read_pinned_in(&cwd_dir, path, late, sketches, expected_folder).map(|(round, _)| round)
 }
 
-/// Like [`read_with_sketches`], using an already-pinned session working-directory handle and returning the pinned
+/// Like [`read_with_sketches_pinned`], using an already-pinned session working-directory handle and returning the pinned
 /// payload-folder handle so background watchers stay anchored to the exact same directory inode.
 pub(crate) fn read_pinned_in(
     cwd_dir: &ConfinedDir,
     path: &str,
     late: bool,
     sketches: bool,
+    expected_folder: Option<&FolderPin>,
 ) -> Result<(Round, std::sync::Arc<ConfinedDir>), String> {
     // A round belongs to the project the agent works in: a payload elsewhere (`~/round.json`) would make every
     // picture beside it uploadable. Every open below runs through the pinned directory handle with no symlink traversal.
@@ -253,11 +373,25 @@ pub(crate) fn read_pinned_in(
     };
     let folder_dir = match cwd_dir.open_dir(&payload_dir) {
         Ok(d) => d,
+        Err(OpenError::Symlink) if expected_folder.is_some() => {
+            return Err(format!("{path}'s folder changed while the round was in flight."));
+        }
         Err(OpenError::Symlink) => return Err(outside_cwd()),
         Err(OpenError::NotFound | OpenError::NotDirectory) => return Err(format!("There's no file at {path}.")),
         Err(OpenError::NotRegularFile) => return Err(format!("{path} isn't a plain file (a symlink or folder can't be sent).")),
         Err(OpenError::Io(e)) => return Err(format!("Couldn't read {path}: {e}.")),
     };
+    let folder = folder_dir.root_path().to_path_buf();
+    let verify_pin = || -> Result<(), String> {
+        if let Some(pin) = expected_folder {
+            if !pin.matches(&folder) {
+                return Err(format!("{path}'s folder changed while the round was in flight."));
+            }
+        }
+        Ok(())
+    };
+    verify_pin()?;
+    let folder_pin = FolderPin::capture(folder.clone());
     let opened_payload = match folder_dir.open_file(Path::new(payload_name)) {
         Ok(f) => f,
         Err(OpenError::NotFound | OpenError::NotDirectory) => return Err(format!("There's no file at {path}.")),
@@ -267,6 +401,7 @@ pub(crate) fn read_pinned_in(
     };
     let since = opened_payload.modified().unwrap_or(std::time::UNIX_EPOCH);
     let bytes = opened_payload.read_bytes(path, MAX_PAYLOAD, "a payload is at most 512 KB")?;
+    verify_pin()?;
     let payload: Value = serde_json::from_slice(&bytes).map_err(|_| format!("{path} isn't JSON."))?;
     let mut cards: Vec<(String, &Value)> = Vec::new();
     for option in payload["options"].as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -291,30 +426,91 @@ pub(crate) fn read_pinned_in(
             return Err(format!("{path}: look {id} needs a label."));
         }
         let sentence = cut(card["thesis"].as_str().or_else(|| card["body"].as_str()).unwrap_or(""), 300);
-        let Some(named) = card["picture"].as_str().filter(|p| !p.trim().is_empty()) else {
-            return Err(format!("{path}: look {id} needs a picture, a png or webp in the payload's folder."));
+        let picture_field = card["picture"].as_str().map(str::trim).filter(|p| !p.is_empty());
+        let comp_field = card["comp"].as_str().map(str::trim).filter(|p| !p.is_empty());
+        let Some(named) = picture_field.or(comp_field) else {
+            return Err(format!("{path}: look {id} needs a picture (or comp), a png or webp in the payload's folder."));
         };
         let picture = picture(cwd_dir, &folder_dir, &payload_dir, named, path, since, late)?;
+        verify_pin()?;
+        let html_field = card["html"].as_str().map(str::trim).filter(|p| !p.is_empty());
+        let has_html = html_field.is_some();
+        let from_comp = !has_html && comp_field.is_some();
         let sketch = if sketches {
-            match card["html"].as_str().map(str::trim).filter(|p| !p.is_empty()) {
-                Some(html_path) => read_sketch(cwd_dir, &folder_dir, &payload_dir, html_path, since, late, &mut asset_budget)?,
+            match html_field {
+                Some(html_path) => {
+                    let s = read_sketch(cwd_dir, &folder_dir, &payload_dir, html_path, since, late, &mut asset_budget)?;
+                    verify_pin()?;
+                    s
+                }
                 None => None,
             }
         } else {
             None
         };
-        looks.push(Look { id, sentence: if sentence.is_empty() { name.clone() } else { sentence }, name, picture, sketch });
+        looks.push(Look {
+            id,
+            sentence: if sentence.is_empty() { name.clone() } else { sentence },
+            name,
+            picture,
+            sketch,
+            has_html,
+            from_comp,
+        });
     }
     let title = payload["title"].as_str().map(|t| cut(t, 120)).filter(|t| !t.is_empty());
-    // Retain only assets referenced by complete sketches so a skipped sketch or budget overflow never uploads unused bytes.
+    // Retain completed sketches and their assets when every look is Studio-eligible (HTML sketch or ready comp);
+    // discard all sketches on budget overflow or any incomplete HTML look so unused bytes are never uploaded.
     let mut sketch_assets = asset_budget.assets;
-    if asset_budget.overflowed || !looks.iter().all(|l| l.sketch.is_some()) {
+    let all_studio_eligible = !looks.is_empty()
+        && looks.iter().all(|l| {
+            if l.has_html {
+                l.sketch.is_some()
+            } else {
+                l.from_comp && matches!(l.picture, Shot::Ready(_))
+            }
+        });
+    if asset_budget.overflowed || !all_studio_eligible {
         for look in &mut looks {
             look.sketch = None;
         }
         sketch_assets.clear();
     }
-    Ok((Round { title, looks, sketch_assets }, std::sync::Arc::new(folder_dir)))
+    // Re-verify the pinned folder after reading all pictures, sketches, and local assets.
+    verify_pin()?;
+    let content_fingerprint = fingerprint_round(&bytes, &looks, &sketch_assets);
+    Ok((Round { title, looks, sketch_assets, folder_pin, content_fingerprint }, std::sync::Arc::new(folder_dir)))
+}
+
+/// Deterministic SHA-256 fingerprint over payload, drawn looks' picture/sketch bytes, and sketch asset digests.
+fn fingerprint_round(payload_bytes: &[u8], looks: &[Look], sketch_assets: &[SketchAsset]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    let feed = |h: &mut Sha256, tag: &[u8], data: &[u8]| {
+        h.update(tag);
+        h.update((data.len() as u64).to_le_bytes());
+        h.update(data);
+    };
+    feed(&mut h, b"payload", payload_bytes);
+    for look in looks {
+        feed(&mut h, b"id", look.id.as_bytes());
+        match &look.picture {
+            Shot::Ready(p) => {
+                feed(&mut h, b"pic", &p.bytes);
+                feed(&mut h, b"ct", p.content_type.as_bytes());
+            }
+            Shot::Later { named, .. } => feed(&mut h, b"later", named.as_bytes()),
+        }
+        if let Some(s) = &look.sketch {
+            feed(&mut h, b"html", s.html.as_bytes());
+        } else {
+            feed(&mut h, b"nohtml", &[]);
+        }
+    }
+    for asset in sketch_assets {
+        feed(&mut h, b"asset", asset.sha256.as_bytes());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Resolve a payload-referenced path to a clean relative path beneath the payload's folder, refusing paths
@@ -881,6 +1077,56 @@ fn collect_html_and_css_refs(html: &str) -> Vec<(usize, usize, &str)> {
     out
 }
 
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Minimal responsive Studio variant page for one generated comp image (`@assets/<sha256>`).
+/// Follows viewport width and `prefers-color-scheme` with no extra variant/vote chrome (Studio supplies those).
+fn comp_variant_html(name: &str, sentence: &str, asset_key: &str) -> String {
+    let title = escape_html(name);
+    let caption = if sentence.is_empty() || sentence == name {
+        format!("<strong>{title}</strong>")
+    } else {
+        format!("<strong>{title}</strong> — {}", escape_html(sentence))
+    };
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{title}</title>\n<style>\n:root{{color-scheme:light dark;--bg:#f5f4f0;--fg:#171717;--muted:#525252;--border:rgba(0,0,0,.08)}}\n@media(prefers-color-scheme:dark){{:root{{--bg:#141413;--fg:#f5f5f4;--muted:#a8a29e;--border:rgba(255,255,255,.1)}}}}\n*{{box-sizing:border-box}}\nbody{{margin:0;min-height:100vh;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;align-items:center;padding:clamp(16px,3vw,32px);gap:16px}}\nfigure{{margin:0;width:min(100%,1440px);display:flex;flex-direction:column;gap:12px}}\nimg{{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--border);background:var(--bg)}}\nfigcaption{{font-size:16px;color:var(--muted)}}\nfigcaption strong{{color:var(--fg);font-weight:600}}\n</style>\n</head>\n<body>\n<figure>\n<img src=\"@assets/{asset_key}\" alt=\"{title}\">\n<figcaption>{caption}</figcaption>\n</figure>\n</body>\n</html>\n"
+    )
+}
+
+/// Extract a bounded, plain-text refusal reason from an `artifact.can` tool reply (`{ "can": false, "why": "..." }`).
+pub fn artifact_can_why(reply: &Value) -> Option<String> {
+    let result = reply.get("result")?;
+    if result.get("isError") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let text = result.pointer("/content/0/text").and_then(Value::as_str)?;
+    let parsed: Value = serde_json::from_str(text).ok()?;
+    if parsed.get("can") != Some(&Value::Bool(false)) {
+        return None;
+    }
+    let raw = parsed.get("why").and_then(Value::as_str)?;
+    let clean = cut(
+        &raw.chars()
+            .filter_map(|c| if c.is_whitespace() { Some(' ') } else if c.is_control() { None } else { Some(c) })
+            .collect::<String>(),
+        200,
+    );
+    (!clean.is_empty()).then_some(clean)
+}
+
 /// Extract `(id, url)` from an `artifact.create` tool reply, parsing `url` and requiring it to match one of the
 /// configured Studio origins over HTTPS (or an explicitly configured loopback origin) with no userinfo/credentials.
 pub fn artifact_result(reply: &Value, allowed_origins: &[String]) -> Option<(String, String)> {
@@ -1109,18 +1355,66 @@ impl WatchedLook {
     }
 }
 
+/// Deferred Studio publication metadata captured when a post-first (`latePictures`) round starts watching its looks.
+#[derive(Clone, Debug)]
+pub struct LateStudioSpec {
+    pub cwd: std::path::PathBuf,
+    pub payload: String,
+    pub folder_pin: FolderPin,
+    pub expected_look_ids: Vec<String>,
+    pub workspace: Option<Value>,
+    pub from: Option<Value>,
+    pub card_id: Option<String>,
+    pub started_as: Option<u64>,
+    pub artifact_asset: bool,
+    pub has_loop_reply: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PublishedStudio {
+    id: String,
+    url: String,
+    started_as: Option<u64>,
+    workspace: Option<Value>,
+}
+
+/// Shared publish claim for eager rounds so a ready re-post never duplicates an in-flight or completed deferred publish.
+#[derive(Debug, PartialEq, Eq)]
+pub enum EagerStudio {
+    /// An artifact already published (or just finished publishing) for this exact round, content, and identity.
+    Reuse(u64, String, String),
+    /// Caller owns an exclusive in-flight publish token; finish with [`Watching::finish_studio`].
+    Publish(u64),
+    /// Another publish for this round is still in flight past `settle`; omit the eager Studio link rather than duplicating.
+    Skip,
+}
+
+enum StudioState {
+    None,
+    Pending(LateStudioSpec),
+    Publishing,
+    Done(Option<PublishedStudio>),
+}
+
 struct Tracked {
     token: u64,
     card_id: Option<String>,
     question_key: Option<String>,
     payload: String,
+    folder_pin: Option<FolderPin>,
+    expected_look_ids: Vec<String>,
+    content_fingerprint: Option<String>,
+    started_as: Option<u64>,
+    workspace: Option<Value>,
     looks: Vec<WatchedLook>,
     reported_unscoped: bool,
+    studio: StudioState,
 }
 
 /// Per-session registry of rounds with late pictures in flight (`card_id` and `question_key` -> per-look state).
-/// Updated by `land_each` and consulted by `loop.answer` so a refused PUT, a missing shot, or a 20-minute timeout
-/// reaches the agent instead of hanging silently.
+/// Updated by `land_one` and consulted by `loop.answer` so a refused PUT, a missing shot, or a 20-minute timeout
+/// reaches the agent instead of hanging silently, and late/eager Studio publication share state so a round publishes
+/// at most once.
 #[derive(Default)]
 pub struct Watching {
     inner: std::sync::Mutex<WatchInner>,
@@ -1133,8 +1427,10 @@ struct WatchInner {
     rounds: Vec<Tracked>,
 }
 
+const MAX_COMPLETED_STUDIO: usize = 64;
+
 impl Watching {
-    /// Drop any tracked round matching `card_id` or `question_key` (e.g. a re-post that superseded it).
+    /// Drop any tracked round matching `card_id` or `question_key` (e.g. withdrawal or a superseding watcher).
     pub fn clear(&self, card_id: Option<&str>, question_key: Option<&str>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let before = inner.rounds.len();
@@ -1144,6 +1440,33 @@ impl Watching {
             !(same_card || same_key)
         });
         if inner.rounds.len() != before {
+            self.changed.notify_all();
+        }
+    }
+
+    /// Bind an eager or reused Studio record (`keep_token`) to the posted `card_id` and remove any older tracked
+    /// entries for the same `card_id` or `question_key` so subsequent `loop.answer` calls attach the newest artifact.
+    pub fn bind_card(&self, keep_token: Option<u64>, card_id: Option<&str>, question_key: Option<&str>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let before = inner.rounds.len();
+        let mut changed = false;
+        if let Some(tok) = keep_token {
+            if let Some(entry) = inner.rounds.iter_mut().find(|r| r.token == tok) {
+                if let Some(cid) = card_id {
+                    entry.card_id = Some(cid.to_string());
+                    changed = true;
+                }
+            }
+        }
+        inner.rounds.retain(|r| {
+            if keep_token == Some(r.token) {
+                return true;
+            }
+            let same_card = card_id.is_some() && r.card_id.as_deref() == card_id;
+            let same_key = question_key.is_some() && r.question_key.as_deref() == question_key;
+            !(same_card || same_key)
+        });
+        if changed || inner.rounds.len() != before {
             self.changed.notify_all();
         }
     }
@@ -1159,6 +1482,7 @@ impl Watching {
 
     /// Record a posted round whose late looks are now being watched. Replaces any earlier entry for the same card id
     /// or question key and returns the token this watcher updates under.
+    #[cfg(test)]
     pub(crate) fn register(
         &self,
         card_id: Option<String>,
@@ -1166,6 +1490,19 @@ impl Watching {
         payload: String,
         dir: std::sync::Arc<ConfinedDir>,
         looks: Vec<(std::path::PathBuf, String, std::time::SystemTime)>,
+    ) -> u64 {
+        self.register_with_studio(card_id, question_key, payload, dir, looks, None)
+    }
+
+    /// Like [`register`], also attaching deferred Studio publication metadata to run once every look has landed.
+    pub(crate) fn register_with_studio(
+        &self,
+        card_id: Option<String>,
+        question_key: Option<String>,
+        payload: String,
+        dir: std::sync::Arc<ConfinedDir>,
+        looks: Vec<(std::path::PathBuf, String, std::time::SystemTime)>,
+        studio: Option<LateStudioSpec>,
     ) -> u64 {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.rounds.retain(|r| {
@@ -1177,11 +1514,121 @@ impl Watching {
         let token = inner.next;
         let looks = looks
             .into_iter()
-            .map(|(rel, named, since)| WatchedLook { dir: std::sync::Arc::clone(&dir), rel, named, since, state: WatchState::Drawing })
+            .map(|(rel, named, since)| WatchedLook {
+                dir: std::sync::Arc::clone(&dir),
+                rel,
+                named,
+                since,
+                state: WatchState::Drawing,
+            })
             .collect();
-        inner.rounds.push(Tracked { token, card_id, question_key, payload, looks, reported_unscoped: false });
+        let (folder_pin, expected_look_ids, started_as, workspace, studio) = match studio {
+            Some(spec) => (
+                Some(spec.folder_pin.clone()),
+                spec.expected_look_ids.clone(),
+                spec.started_as,
+                spec.workspace.clone(),
+                StudioState::Pending(spec),
+            ),
+            None => (None, Vec::new(), None, None, StudioState::None),
+        };
+        inner.rounds.push(Tracked {
+            token,
+            card_id,
+            question_key,
+            payload,
+            folder_pin,
+            expected_look_ids,
+            content_fingerprint: None,
+            started_as,
+            workspace,
+            looks,
+            reported_unscoped: false,
+            studio,
+        });
         self.changed.notify_all();
         token
+    }
+
+    /// Coordinate eager Studio publication with any in-flight or completed deferred/eager publication for the same
+    /// `question_key`, payload folder, look ids, content fingerprint, identity, and workspace so a ready re-post reuses
+    /// the existing artifact when unchanged, publishes fresh when content changed, and skips rather than duplicating
+    /// if another publish is still in flight past `settle`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_or_reuse_eager(
+        &self,
+        question_key: Option<&str>,
+        payload: &str,
+        folder_pin: Option<&FolderPin>,
+        look_ids: &[String],
+        content_fingerprint: &str,
+        started_as: Option<u64>,
+        workspace: Option<&Value>,
+        settle: std::time::Duration,
+    ) -> EagerStudio {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let same_slot = |r: &Tracked| -> bool {
+            let Some(qk) = question_key else { return false };
+            r.question_key.as_deref() == Some(qk)
+                && r.payload == payload
+                && r.folder_pin.as_ref() == folder_pin
+                && r.expected_look_ids == look_ids
+                && r.started_as == started_as
+                && r.workspace.as_ref() == workspace
+        };
+        let deadline = std::time::Instant::now() + settle;
+        loop {
+            if let Some(pos) = inner.rounds.iter().rposition(same_slot) {
+                match &inner.rounds[pos].studio {
+                    StudioState::Done(Some(pub_art)) => {
+                        if inner.rounds[pos].content_fingerprint.as_deref() == Some(content_fingerprint) {
+                            return EagerStudio::Reuse(inner.rounds[pos].token, pub_art.id.clone(), pub_art.url.clone());
+                        }
+                        // Content was rewritten since the earlier artifact: fall through to publish fresh.
+                    }
+                    StudioState::Publishing => {
+                        let fp_matches_or_unknown = inner.rounds[pos]
+                            .content_fingerprint
+                            .as_deref()
+                            .is_none_or(|fp| fp == content_fingerprint);
+                        if fp_matches_or_unknown {
+                            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                            if !remaining.is_zero() {
+                                let (guard, _) = self.changed.wait_timeout(inner, remaining).unwrap_or_else(|e| e.into_inner());
+                                inner = guard;
+                                continue;
+                            }
+                            // Another publish is still running past settle: skip rather than creating a duplicate.
+                            return EagerStudio::Skip;
+                        }
+                    }
+                    StudioState::Pending(_) => {
+                        // Cancel pending deferred publish so the eager path publishes once and late watchers don't duplicate.
+                        inner.rounds[pos].studio = StudioState::None;
+                    }
+                    StudioState::None | StudioState::Done(None) => {}
+                }
+            }
+            break;
+        }
+        inner.next += 1;
+        let token = inner.next;
+        inner.rounds.push(Tracked {
+            token,
+            card_id: None,
+            question_key: question_key.map(str::to_string),
+            payload: payload.to_string(),
+            folder_pin: folder_pin.cloned(),
+            expected_look_ids: look_ids.to_vec(),
+            content_fingerprint: Some(content_fingerprint.to_string()),
+            started_as,
+            workspace: workspace.cloned(),
+            looks: Vec::new(),
+            reported_unscoped: false,
+            studio: StudioState::Publishing,
+        });
+        self.changed.notify_all();
+        EagerStudio::Publish(token)
     }
 
     /// Whether `token` is still the active entry (not superseded by a re-post).
@@ -1190,17 +1637,121 @@ impl Watching {
         inner.rounds.iter().any(|r| r.token == token)
     }
 
-    /// Update one look's state, pruning the round once every look has landed.
+    /// Update one look's state, pruning the round once every look has landed (when no deferred Studio publish is owed).
     pub fn mark(&self, token: u64, at: usize, state: WatchState) {
+        let _ = self.mark_inner(token, at, state);
+    }
+
+    /// Mark one look as `WatchState::Sent`. If this was the final look of the round and deferred Studio publication is
+    /// pending, atomically claims it for this thread and returns `Some(spec)`.
+    pub fn mark_sent(&self, token: u64, at: usize) -> Option<LateStudioSpec> {
+        self.mark_inner(token, at, WatchState::Sent)
+    }
+
+    fn mark_inner(&self, token: u64, at: usize, state: WatchState) -> Option<LateStudioSpec> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let pos = inner.rounds.iter().position(|r| r.token == token)?;
+        let look = inner.rounds[pos].looks.get_mut(at)?;
+        look.state = state;
+        let mut claimed = None;
+        if inner.rounds[pos].looks.iter().all(|l| l.state == WatchState::Sent) {
+            if matches!(inner.rounds[pos].studio, StudioState::Pending(_)) {
+                if let StudioState::Pending(spec) = std::mem::replace(&mut inner.rounds[pos].studio, StudioState::Publishing) {
+                    claimed = Some(spec);
+                }
+            } else if matches!(inner.rounds[pos].studio, StudioState::None) {
+                inner.rounds.remove(pos);
+            }
+        }
+        self.changed.notify_all();
+        claimed
+    }
+
+    /// Record the outcome of Studio publication for `token`, retaining identity, workspace, and content fingerprint
+    /// when published and pruning the entry when nothing was published.
+    pub fn finish_studio(&self, token: u64, artifact: Option<(String, String)>, content_fingerprint: Option<String>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = inner.rounds.iter().position(|r| r.token == token) {
-            if let Some(look) = inner.rounds[pos].looks.get_mut(at) {
-                look.state = state;
-                if inner.rounds[pos].looks.iter().all(|l| l.state == WatchState::Sent) {
+            match artifact {
+                Some((id, url)) => {
+                    let started_as = inner.rounds[pos].started_as;
+                    let workspace = inner.rounds[pos].workspace.clone();
+                    if let Some(fp) = content_fingerprint {
+                        inner.rounds[pos].content_fingerprint = Some(fp);
+                    }
+                    inner.rounds[pos].studio = StudioState::Done(Some(PublishedStudio { id, url, started_as, workspace }));
+                    let completed = inner.rounds.iter().filter(|r| matches!(r.studio, StudioState::Done(_))).count();
+                    if completed > MAX_COMPLETED_STUDIO {
+                        if let Some(old) = inner.rounds.iter().position(|r| matches!(r.studio, StudioState::Done(_))) {
+                            inner.rounds.remove(old);
+                        }
+                    }
+                }
+                None => {
                     inner.rounds.remove(pos);
                 }
-                self.changed.notify_all();
             }
+            self.changed.notify_all();
+        }
+    }
+
+    /// Look up the published Studio artifact `(token, id, url)` for a scoped `loop.answer` matching `card_id` or
+    /// `question_key` under `current_login` and exact `workspace` equality, waiting up to `settle` if publication is
+    /// currently in flight. Does NOT remove the entry: call [`consume_studio_artifact`] only after attaching succeeds.
+    /// Never matches an unscoped `(None, None)` call, mismatched workspace, or different identity.
+    pub fn peek_studio_artifact(
+        &self,
+        card_id: Option<&str>,
+        question_key: Option<&str>,
+        workspace: Option<&Value>,
+        current_login: Option<u64>,
+        settle: std::time::Duration,
+    ) -> Option<(u64, String, String)> {
+        if card_id.is_none() && question_key.is_none() {
+            return None;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let matches_target = |r: &Tracked| -> bool {
+            let studio_relevant = matches!(r.studio, StudioState::Publishing | StudioState::Done(Some(_)));
+            if !studio_relevant || r.started_as != current_login || r.workspace.as_ref() != workspace {
+                return false;
+            }
+            match (card_id, question_key) {
+                (Some(id), _) => r.card_id.as_deref() == Some(id),
+                (None, Some(qk)) => r.question_key.as_deref() == Some(qk),
+                (None, None) => false,
+            }
+        };
+        let token = inner.rounds.iter().rev().find(|r| matches_target(r)).map(|r| r.token)?;
+        let deadline = std::time::Instant::now() + settle;
+        loop {
+            let pos = inner.rounds.iter().position(|r| r.token == token)?;
+            match &inner.rounds[pos].studio {
+                StudioState::Done(Some(pub_art)) => {
+                    if pub_art.started_as != current_login || pub_art.workspace.as_ref() != workspace {
+                        return None;
+                    }
+                    return Some((token, pub_art.id.clone(), pub_art.url.clone()));
+                }
+                StudioState::Done(None) | StudioState::None | StudioState::Pending(_) => return None,
+                StudioState::Publishing => {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        return None;
+                    }
+                    let (guard, _) = self.changed.wait_timeout(inner, remaining).unwrap_or_else(|e| e.into_inner());
+                    inner = guard;
+                }
+            }
+        }
+    }
+
+    /// Remove a completed Studio artifact entry once its `(id, url)` has been attached to a successful `loop.answer`.
+    pub fn consume_studio_artifact(&self, token: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = inner.rounds.iter().position(|r| r.token == token && matches!(r.studio, StudioState::Done(Some(_)))) {
+            inner.rounds.remove(pos);
+            self.changed.notify_all();
         }
     }
 
@@ -1329,42 +1880,111 @@ pub fn closed(sent: &Value) -> bool {
 /// yet, a plan without Loop, a limit reached) gets its own line and then where the round goes instead, so the person
 /// still has pictures to choose from and not a list of words. Any other refusal (no workspace named, a question_key
 /// another session holds) is the agent's to fix and post again, and is passed on as it came.
-pub fn refused(mut reply: Value, round: &Round, path: &str) -> Value {
+pub fn refused(reply: Value, round: &Round, path: &str) -> Value {
+    refused_with_artifact(reply, round, path, None)
+}
+
+/// Like [`refused`], preferring a live Studio artifact when one was already published for this round.
+pub fn refused_with_artifact(mut reply: Value, round: &Round, path: &str, artifact: Option<(&str, &str)>) -> Value {
     let kind = reply.pointer("/result/structuredContent/kind").and_then(Value::as_str);
     let reason = reply.pointer("/result/structuredContent/reason").and_then(Value::as_str);
     if !(matches!(kind, Some("plan" | "limit")) || matches!(reason, Some("personal-space" | "storage-full" | "pictures-soon"))) {
         return reply;
     }
     if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
-        content.push(json!({ "type": "text", "text": format!("Loop can't take this round here: {}.", round.page(path)) }));
+        let text = match artifact {
+            Some((id, url)) => format!(
+                "Loop can't take this round here, so share the live interactive Studio preview instead ({url}, artifact id {id}; read picks with artifact.votes, or in chat). Only if Studio isn't usable, {}.",
+                round.page(path)
+            ),
+            None => format!("Loop can't take this round here: {}.", round.page(path)),
+        };
+        content.push(json!({ "type": "text", "text": text }));
     }
     reply
+}
+
+/// Studio context used when shaping the agent's next step on a closed Loop.
+#[derive(Clone, Copy, Default)]
+pub struct ClosedFallback<'a> {
+    pub artifact: Option<(&'a str, &'a str)>,
+    pub can_create_artifact: bool,
+    pub artifact_can_why: Option<&'a str>,
 }
 
 /// What the agent reads once the card is up: the service's own answer without the upload addresses, and which letter
 /// is which look, so a pick of `B` names a card id.
 pub fn done(sent: Value, round: &Round, path: &str) -> Value {
-    done_with_artifact(sent, round, path, None)
+    done_with_fallback(sent, round, path, ClosedFallback::default())
 }
 
 /// As [`done`], also carrying the published Studio artifact `{id, url}` when one was created for this round.
-pub fn done_with_artifact(mut sent: Value, round: &Round, path: &str, artifact: Option<(&str, &str)>) -> Value {
+pub fn done_with_artifact(sent: Value, round: &Round, path: &str, artifact: Option<(&str, &str)>) -> Value {
+    done_with_fallback(sent, round, path, ClosedFallback { artifact, ..ClosedFallback::default() })
+}
+
+/// As [`done_with_artifact`], preferring Studio over the local decision page when Loop is closed and surfacing any
+/// plain-English `artifact.can` reason when Studio is unavailable.
+pub fn done_with_fallback(mut sent: Value, round: &Round, path: &str, fb: ClosedFallback<'_>) -> Value {
     let shut = closed(&sent);
     if let Some(o) = sent.as_object_mut() {
         for key in ["attachmentUploads", "thumbnailUpload", "upload"] {
             o.remove(key);
         }
-        // The service's own next step for a closed Loop is to ask in the reply. A round has a better place to go.
+        // The service's own next step for a closed Loop is to ask in the reply. Prefer a live Studio artifact when
+        // available (works in sandboxed harnesses where local servers fail), falling back to the decision page.
         if shut {
-            o["loop"]["next"] = json!(format!("Loop is closed, so this card won't reach them: {}. Then withdraw this card.", round.page(path)));
+            let next = if let Some((id, url)) = fb.artifact {
+                format!(
+                    "Loop is closed, so this card won't reach them. Share the live interactive Studio preview instead ({url}, artifact id {id}): the person can inspect all looks and vote there (read picks with artifact.votes, or take their choice in chat). Withdraw this Loop card. Only if Studio isn't usable, {}.",
+                    round.page(path)
+                )
+            } else if fb.can_create_artifact && round.drawing() {
+                format!(
+                    "Loop is closed, so this card won't reach them. Withdraw this card, finish writing each sketch (or generating each comp), then publish them as one multi-variant Studio artifact with artifact.create (pick votes) and share its URL so the person can inspect and vote (read picks with artifact.votes, or in chat). Only if Studio isn't usable, {}.",
+                    round.page(path)
+                )
+            } else if let Some(why) = fb.artifact_can_why {
+                format!(
+                    "Loop is closed (Studio artifacts unavailable: {why}), so this card won't reach them: {}. Then withdraw this card.",
+                    round.page(path)
+                )
+            } else {
+                format!("Loop is closed, so this card won't reach them: {}. Then withdraw this card.", round.page(path))
+            };
+            o["loop"]["next"] = json!(next);
         }
         let looks: Map<String, Value> = round.looks.iter().enumerate().map(|(at, l)| (LETTERS[at].to_string(), json!(l.id))).collect();
         o.insert("looks".into(), Value::Object(looks));
-        if let Some((id, url)) = artifact {
+        if let Some((id, url)) = fb.artifact {
             o.insert("artifact".into(), json!({ "id": id, "url": url }));
         }
     }
     json!({ "content": [{ "type": "text", "text": sent.to_string() }] })
+}
+
+/// Attach `{ "id", "url" }` to a successful `loop.answer` reply's JSON body when a deferred Studio artifact published
+/// for the round. Returns `true` only when the reply was a non-error result and the attachment succeeded.
+pub fn attach_artifact_to_reply(reply: &mut Value, id: &str, url: &str) -> bool {
+    if reply.get("result").is_none() || reply.pointer("/result/isError") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    if let Some(first) = content.first_mut() {
+        if let Some(text) = first.get("text").and_then(Value::as_str) {
+            if let Ok(mut parsed) = serde_json::from_str::<Value>(text) {
+                if let Some(obj) = parsed.as_object_mut() {
+                    obj.entry("artifact").or_insert_with(|| json!({ "id": id, "url": url }));
+                    first["text"] = json!(parsed.to_string());
+                    return true;
+                }
+            }
+        }
+    }
+    content.push(json!({ "type": "text", "text": json!({ "artifact": { "id": id, "url": url } }).to_string() }));
+    true
 }
 
 #[cfg(test)]
@@ -1653,7 +2273,7 @@ mod tests {
 
     #[test]
     fn the_agents_own_card_fields_are_refused_and_the_rest_kept() {
-        let round = Round { title: Some("Pick a look".into()), looks: vec![], sketch_assets: vec![] };
+        let round = Round { title: Some("Pick a look".into()), looks: vec![], sketch_assets: vec![], folder_pin: None, content_fingerprint: String::new() };
         let args = |v: Value| v.as_object().unwrap().clone();
         assert!(arguments(args(json!({ "round": "p.json", "interaction": {} })), &round).is_err());
         let kept = arguments(args(json!({ "round": "p.json", "from": "me", "question_key": "k", "wait_seconds": 20 })), &round).unwrap();
@@ -1666,8 +2286,8 @@ mod tests {
 
     #[test]
     fn the_answer_keeps_no_upload_address_and_names_each_letter() {
-        let look = |id: &str| Look { id: id.into(), name: "n".into(), sentence: "s".into(), picture: Shot::Ready(Picture { bytes: vec![1], format: "png", content_type: "image/png" }), sketch: None };
-        let round = Round { title: None, looks: vec![look("assigned"), look("canon")], sketch_assets: vec![] };
+        let look = |id: &str| Look { id: id.into(), name: "n".into(), sentence: "s".into(), picture: Shot::Ready(Picture { bytes: vec![1], format: "png", content_type: "image/png" }), sketch: None, has_html: false, from_comp: false };
+        let round = Round { title: None, looks: vec![look("assigned"), look("canon")], sketch_assets: vec![], folder_pin: None, content_fingerprint: String::new() };
         let sent = json!({ "id": "c1", "state": "open", "attachmentUploads": [{ "id": "look-a", "url": "https://x/a?token=t" }, { "id": "look-b", "url": "https://x/b?token=t" }] });
         assert_eq!(addresses(&sent, &round).unwrap(), [(0, "https://x/a?token=t".to_string()), (1, "https://x/b?token=t".to_string())]);
         assert!(addresses(&json!({ "attachmentUploads": [{ "id": "look-a", "url": "u" }] }), &round).is_err());
@@ -1679,7 +2299,7 @@ mod tests {
     #[test]
     fn a_round_loop_cannot_show_is_sent_to_the_decision_page() {
         // Catches (walked): a closed Loop or a refused post leaving the person a list of words, or nothing, to choose from.
-        let round = Round { title: None, looks: vec![], sketch_assets: vec![] };
+        let round = Round { title: None, looks: vec![], sketch_assets: vec![], folder_pin: None, content_fingerprint: String::new() };
         let shut = json!({ "id": "c1", "loop": { "connected": false, "next": "ask the question itself in your reply now" } });
         assert!(closed(&shut) && !closed(&json!({ "loop": { "connected": true } })) && !closed(&json!({})));
         let text = done(shut, &round, "r/payload.json")["content"][0]["text"].as_str().unwrap().to_string();
@@ -1717,8 +2337,12 @@ mod tests {
                     since: std::time::UNIX_EPOCH,
                 },
                 sketch: None,
+                has_html: false,
+                from_comp: false,
             }],
             sketch_assets: vec![],
+            folder_pin: None,
+            content_fingerprint: String::new(),
         };
         let drawing_refusal = refused(refusal(personal, json!({ "kind": "plan" })), &drawing_round, "r/payload.json");
         let line = drawing_refusal["result"]["content"][1]["text"].as_str().unwrap();
@@ -1939,6 +2563,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn comp_led_round_reads_comp_field_and_builds_escaped_studio_artifact() {
+        let dir = folder("comp-round");
+        std::fs::write(dir.join("round/a.png"), b"comp-a-bytes").unwrap();
+        std::fs::write(dir.join("round/b.webp"), b"comp-b-bytes").unwrap();
+        payload(&dir, json!({
+            "title": "Pick a comp",
+            "options": [
+                { "id": "editorial", "label": "Editorial <1>", "thesis": "Ink & \"paper\" <script>", "comp": "round/a.png" },
+                { "id": "poster", "label": "Poster", "comp": "b.webp" }
+            ]
+        }));
+        let round = read(&dir, "round/payload.json", false).unwrap();
+        assert!(!round.drawing());
+        assert!(!round.has_all_sketches());
+        assert!(round.is_comp_round());
+        assert!(round.can_publish_studio(true));
+        assert!(!round.can_publish_studio(false));
+
+        let req = round
+            .artifact_request(&[Some("a".repeat(64)), Some("b".repeat(64))], Some(&json!("acme")), Some(&json!("claude")))
+            .expect("comp artifact request");
+        assert_eq!(req["title"], "Pick a comp");
+        assert_eq!(req["votes"], json!({ "kind": "pick", "items": [{ "id": "A", "label": "Editorial <1>" }, { "id": "B", "label": "Poster" }] }));
+        let files = req["files"].as_array().unwrap();
+        let a_html = files[0]["text"].as_str().unwrap();
+        assert!(a_html.contains(&format!("@assets/{}", "a".repeat(64))), "{a_html}");
+        assert!(a_html.contains("Editorial &lt;1&gt;") && a_html.contains("Ink &amp; &quot;paper&quot; &lt;script&gt;"), "{a_html}");
+        assert!(!a_html.contains("<script>"), "{a_html}");
+        assert!(a_html.contains("prefers-color-scheme:dark"), "{a_html}");
+        // When sentence falls back to name, caption doesn't duplicate "Poster — Poster".
+        let b_html = files[1]["text"].as_str().unwrap();
+        assert!(b_html.contains("<strong>Poster</strong></figcaption>"), "{b_html}");
+        assert_eq!(req["variants"][0]["preview"], "a".repeat(64));
+        assert_eq!(req["variants"][1]["preview"], "b".repeat(64));
+
+        // Whole-or-nothing: a missing comp preview upload returns None instead of a broken artifact.
+        assert!(round.artifact_request(&[Some("a".repeat(64)), None], None, None).is_none());
+
+        // Security: comp paths obey the exact same payload-folder confinement as picture.
+        std::fs::write(dir.join("outside.png"), b"secret").unwrap();
+        payload(&dir, json!({
+            "options": [
+                { "id": "a", "label": "A", "comp": "round/a.png" },
+                { "id": "b", "label": "B", "comp": "../outside.png" }
+            ]
+        }));
+        assert!(read(&dir, "round/payload.json", false).unwrap_err().contains("outside the payload's folder"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn swapped_folders_and_root_symlinks_are_refused_for_round_reads_and_late_shots() {
@@ -2015,6 +2691,247 @@ mod tests {
         let round = read(&dir, "round/payload.json", false).unwrap();
         assert!(!round.has_all_sketches(), "exceeding retained file-identity cap must skip Studio publication");
         assert!(round.sketch_assets.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closed_loop_fallback_prefers_studio_over_decision_page_and_surfaces_artifact_can_why() {
+        let round = Round { title: None, looks: vec![], sketch_assets: vec![], folder_pin: None, content_fingerprint: String::new() };
+        let shut = json!({ "id": "c1", "loop": { "connected": false, "next": "ask in your reply" } });
+
+        // 1. Live Studio artifact on a closed Loop directs the agent to Studio instead of serve-question first.
+        let with_art = done_with_fallback(
+            shut.clone(),
+            &round,
+            "r/payload.json",
+            ClosedFallback {
+                artifact: Some(("art-7", "https://app.impeccable.style/app/-/artifacts/art-7")),
+                can_create_artifact: true,
+                artifact_can_why: None,
+            },
+        );
+        let parsed: Value = serde_json::from_str(with_art["content"][0]["text"].as_str().unwrap()).unwrap();
+        let next = parsed["loop"]["next"].as_str().unwrap();
+        assert!(
+            next.contains("https://app.impeccable.style/app/-/artifacts/art-7")
+                && next.contains("art-7")
+                && next.contains("artifact.votes")
+                && next.contains("Withdraw"),
+            "{next}"
+        );
+        assert_eq!(parsed["artifact"], json!({ "id": "art-7", "url": "https://app.impeccable.style/app/-/artifacts/art-7" }));
+
+        // 2. Post-first round with drawing looks on a closed Loop instructs artifact.create when available.
+        let drawing_round = Round {
+            title: None,
+            looks: vec![Look {
+                id: "a".into(),
+                name: "A".into(),
+                sentence: "s".into(),
+                picture: Shot::Later {
+                    file: std::path::PathBuf::from("r/a.png"),
+                    named: "r/a.png".into(),
+                    root: std::path::PathBuf::from("r"),
+                    since: std::time::UNIX_EPOCH,
+                },
+                sketch: None,
+                has_html: true,
+                from_comp: false,
+            }],
+            sketch_assets: vec![],
+            folder_pin: None,
+            content_fingerprint: String::new(),
+        };
+        let drawing_closed = done_with_fallback(
+            shut.clone(),
+            &drawing_round,
+            "r/payload.json",
+            ClosedFallback { artifact: None, can_create_artifact: true, artifact_can_why: None },
+        );
+        let drawing_next = serde_json::from_str::<Value>(drawing_closed["content"][0]["text"].as_str().unwrap()).unwrap()["loop"]["next"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            drawing_next.contains("artifact.create")
+                && drawing_next.contains("serve-question --start --payload r/payload.json")
+                && !drawing_next.contains("--ready"),
+            "{drawing_next}"
+        );
+
+        // 3. When Studio is unavailable, artifact.can's plain-English reason is surfaced cleanly.
+        let why_reply = json!({ "result": { "content": [{ "type": "text", "text": json!({ "can": false, "why": "  Run\nimpeccable\x07 login  " }).to_string() }] } });
+        assert_eq!(artifact_can_why(&why_reply).as_deref(), Some("Run impeccable login"));
+        let ok_reply = json!({ "result": { "content": [{ "type": "text", "text": json!({ "can": true, "workspace": "-" }).to_string() }] } });
+        assert_eq!(artifact_can_why(&ok_reply), None);
+        let err_reply = json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "unknown" }] } });
+        assert_eq!(artifact_can_why(&err_reply), None);
+
+        let with_why = done_with_fallback(
+            shut,
+            &round,
+            "r/payload.json",
+            ClosedFallback { artifact: None, can_create_artifact: false, artifact_can_why: Some("Artifacts need Pro.") },
+        );
+        let why_next = serde_json::from_str::<Value>(with_why["content"][0]["text"].as_str().unwrap()).unwrap()["loop"]["next"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(why_next.contains("Artifacts need Pro.") && why_next.contains("serve-question --start --ready"), "{why_next}");
+
+        // 4. Loop refusal with an already-published Studio artifact points to Studio first.
+        let refused_reply = json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "personal" }], "structuredContent": { "kind": "invalid", "reason": "personal-space" } } });
+        let out = refused_with_artifact(refused_reply, &round, "r/payload.json", Some(("art-7", "https://app.impeccable.style/app/-/artifacts/art-7")));
+        let note = out["result"]["content"][1]["text"].as_str().unwrap();
+        assert!(note.contains("https://app.impeccable.style/app/-/artifacts/art-7") && note.contains("artifact.votes"), "{note}");
+    }
+
+    #[test]
+    fn deferred_re_read_refuses_swapped_folder_and_watching_scopes_and_deduplicates_studio_publish() {
+        let dir = folder("pin-and-scope");
+        std::fs::write(dir.join("round/a.png"), b"p").unwrap();
+        std::fs::write(dir.join("round/b.png"), b"p").unwrap();
+        std::fs::write(dir.join("round/a.html"), "<!doctype html><body>A</body>").unwrap();
+        std::fs::write(dir.join("round/b.html"), "<!doctype html><body>B</body>").unwrap();
+        payload(&dir, json!({ "options": [
+            { "id": "a", "label": "A", "picture": "a.png", "html": "a.html" },
+            { "id": "b", "label": "B", "picture": "b.png", "html": "b.html" }
+        ] }));
+        let initial = read(&dir, "round/payload.json", false).unwrap();
+        let fp = initial.content_fingerprint.clone();
+        assert!(!fp.is_empty());
+
+        #[cfg(not(unix))]
+        assert!(initial.folder_pin.is_none(), "non-Unix must fail closed on FolderPin::capture");
+
+        #[cfg(unix)]
+        {
+            let pin = initial.folder_pin.clone().expect("folder pin captured on unix");
+            assert!(read_with_sketches_pinned(&dir, "round/payload.json", false, true, Some(&pin)).is_ok());
+
+            // Item C: swapping the round directory for another directory (or symlink) fails the pinned re-read.
+            std::fs::rename(dir.join("round"), dir.join("round-old")).unwrap();
+            std::fs::create_dir_all(dir.join("round-other")).unwrap();
+            std::fs::copy(dir.join("round-old/payload.json"), dir.join("round-other/payload.json")).unwrap();
+            std::fs::copy(dir.join("round-old/a.png"), dir.join("round-other/a.png")).unwrap();
+            std::fs::copy(dir.join("round-old/b.png"), dir.join("round-other/b.png")).unwrap();
+            std::fs::copy(dir.join("round-old/a.html"), dir.join("round-other/a.html")).unwrap();
+            std::fs::copy(dir.join("round-old/b.html"), dir.join("round-other/b.html")).unwrap();
+            std::os::unix::fs::symlink(dir.join("round-other"), dir.join("round")).unwrap();
+            let err = read_with_sketches_pinned(&dir, "round/payload.json", false, true, Some(&pin)).unwrap_err();
+            assert!(err.contains("folder changed"), "{err}");
+            std::fs::remove_file(dir.join("round")).unwrap();
+            std::fs::rename(dir.join("round-other"), dir.join("round")).unwrap();
+            let err2 = read_with_sketches_pinned(&dir, "round/payload.json", false, true, Some(&pin)).unwrap_err();
+            assert!(err2.contains("folder changed"), "{err2}");
+
+            // Items B, D, E, F: strict workspace scoping, timeout Skip (no duplicate), content fingerprint invalidation,
+            // and consume-only-after-attach.
+            let watch = Watching::default();
+            let round_dir = std::sync::Arc::new(ConfinedDir::open_root(&dir.join("round")).unwrap());
+            let spec = LateStudioSpec {
+                cwd: dir.clone(),
+                payload: "round/payload.json".into(),
+                folder_pin: pin.clone(),
+                expected_look_ids: vec!["a".into(), "b".into()],
+                workspace: Some(json!("acme")),
+                from: Some(json!("claude")),
+                card_id: Some("card-1".into()),
+                started_as: Some(1),
+                artifact_asset: true,
+                has_loop_reply: true,
+            };
+            let token = watch.register_with_studio(
+                Some("card-1".into()),
+                Some("qk-1".into()),
+                "round/payload.json".into(),
+                round_dir,
+                vec![(std::path::PathBuf::from("a.png"), "round/a.png".into(), std::time::UNIX_EPOCH)],
+                Some(spec),
+            );
+            assert!(watch.mark_sent(token, 0).is_some());
+
+            // Item D: while Publishing is in flight, an eager waiter that times out returns Skip (never a second Publish).
+            let timed_out = watch.begin_or_reuse_eager(
+                Some("qk-1"),
+                "round/payload.json",
+                Some(&pin),
+                &["a".into(), "b".into()],
+                &fp,
+                Some(1),
+                Some(&json!("acme")),
+                std::time::Duration::ZERO,
+            );
+            assert_eq!(timed_out, EagerStudio::Skip);
+
+            watch.finish_studio(
+                token,
+                Some(("art-9".into(), "https://app.impeccable.style/app/-/artifacts/art-9".into())),
+                Some(fp.clone()),
+            );
+
+            // Eager re-post with identical content reuses art-9.
+            let reused = watch.begin_or_reuse_eager(
+                Some("qk-1"),
+                "round/payload.json",
+                Some(&pin),
+                &["a".into(), "b".into()],
+                &fp,
+                Some(1),
+                Some(&json!("acme")),
+                std::time::Duration::ZERO,
+            );
+            assert_eq!(reused, EagerStudio::Reuse(token, "art-9".into(), "https://app.impeccable.style/app/-/artifacts/art-9".into()));
+
+            // Item E: rewritten content (different fingerprint) does NOT reuse stale art-9.
+            let rewritten = watch.begin_or_reuse_eager(
+                Some("qk-1"),
+                "round/payload.json",
+                Some(&pin),
+                &["a".into(), "b".into()],
+                "different-fingerprint",
+                Some(1),
+                Some(&json!("acme")),
+                std::time::Duration::ZERO,
+            );
+            let EagerStudio::Publish(t_new) = rewritten else { panic!("rewritten design must publish fresh") };
+            watch.finish_studio(t_new, None, None);
+
+            // Different identity does NOT reuse account 1's artifact.
+            let other_acct = watch.begin_or_reuse_eager(
+                Some("qk-1"),
+                "round/payload.json",
+                Some(&pin),
+                &["a".into(), "b".into()],
+                &fp,
+                Some(2),
+                Some(&json!("acme")),
+                std::time::Duration::ZERO,
+            );
+            let EagerStudio::Publish(t2) = other_acct else { panic!("account 2 must not reuse account 1's artifact") };
+            watch.finish_studio(t2, None, None);
+
+            // Item B: unscoped answer, missing workspace (no wildcard!), wrong workspace, and wrong login all return None.
+            assert!(watch.peek_studio_artifact(None, None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO).is_none());
+            assert!(watch.peek_studio_artifact(Some("card-1"), None, None, Some(1), std::time::Duration::ZERO).is_none());
+            assert!(watch.peek_studio_artifact(Some("card-1"), None, Some(&json!("other")), Some(1), std::time::Duration::ZERO).is_none());
+            assert!(watch.peek_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(2), std::time::Duration::ZERO).is_none());
+
+            // Item F: peek does NOT consume on error replies; consume only removes after successful attach.
+            let (tok, aid, aurl) = watch
+                .peek_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO)
+                .expect("matching scoped peek succeeds");
+            assert_eq!((aid.as_str(), aurl.as_str()), ("art-9", "https://app.impeccable.style/app/-/artifacts/art-9"));
+            let mut err_reply = json!({ "jsonrpc": "2.0", "id": 1, "result": { "isError": true, "content": [{ "type": "text", "text": "err" }] } });
+            assert!(!attach_artifact_to_reply(&mut err_reply, &aid, &aurl));
+            // Still present after error reply!
+            assert!(watch.peek_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO).is_some());
+            let mut ok_reply = json!({ "jsonrpc": "2.0", "id": 2, "result": { "content": [{ "type": "text", "text": "{\"items\":[]}" }] } });
+            assert!(attach_artifact_to_reply(&mut ok_reply, &aid, &aurl));
+            watch.consume_studio_artifact(tok);
+            assert!(watch.peek_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO).is_none());
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
