@@ -1667,10 +1667,15 @@ describe('walk worker', () => {
       assert.ok(echoCalls.slice(filmFrom).some((c) => c.on === true && c.needles.includes('frmSecret88')), 'filmstrip passes remembered secrets to coverEchoes');
       assert.equal(echoCalls.at(-1)?.on, false, 'filmstrip takes echo cover off when stopped');
       chrome.scripting.executeScript = async ({ func, args }) => {
-        if (func === coverEchoes) return [{ frameId: 0, result: { covered: 1, bare: 1, learned: [] } }];
+        if (func === coverEchoes && args?.[0] === true) return [{ frameId: 0, result: { covered: 1, bare: 1, learned: [] } }];
         return prevExec({ func, args });
       };
       await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed when an echo stays bare');
+      chrome.scripting.executeScript = async ({ func, args }) => {
+        if (func === coverEchoes && args?.[0] === 'check') return [{ frameId: 0, result: { covered: 1, bare: 1, learned: [] } }];
+        return prevExec({ func, args });
+      };
+      await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed when live-DOM coverEchoes check detects a stripped or replaced cover');
 
       // Store overflow (65th distinct secret): never evicts earlier secrets and fails closed across tree, evaluate, URL, and screenshot.
       chrome.scripting.executeScript = async ({ func, args }) => (func === coverEchoes ? [{ frameId: 0, result: { covered: 0, bare: 0, learned: [] } }] : prevExec({ func, args }));
@@ -1682,6 +1687,19 @@ describe('walk worker', () => {
       assert.equal((await ops.url()).value, '(hidden)', 'url fails closed when secret store overflows');
       await assert.rejects(ops.evaluate({ helper: 'documentTitle', args: [] }), { name: 'NotAllowed' }, 'evaluate fails closed on overflow');
       await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed on overflow');
+
+      // Overflow arriving during the Page.captureScreenshot await is caught before delivery.
+      clearSecrets();
+      const prevShot = answers['Page.captureScreenshot'];
+      answers['Page.captureScreenshot'] = () => {
+        now.secretStoreFull = true;
+        return prevShot ? prevShot() : { data: 'iVBORw0KGgo=' };
+      };
+      try {
+        await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed when overflow occurs during capture');
+      } finally {
+        if (prevShot) answers['Page.captureScreenshot'] = prevShot; else delete answers['Page.captureScreenshot'];
+      }
 
       // Adopted tab injects lookout input listeners into already-loaded same-process child frames immediately.
       clearSecrets();
@@ -1754,6 +1772,8 @@ describe('walk worker', () => {
       });
       await p.waitForFunction(() => Boolean(document.getElementById('inner-frame')?.contentDocument?.getElementById('f-echo')));
 
+      const { helpers: pageHelpers } = await import('../extension/walks/page-helpers.js');
+      await p.evaluate(pageHelpers.coverSecrets, true, 5000);
       const onRes = await p.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc', 'My Pass&1']);
       assert.equal(onRes.bare, 0);
       assert.ok(onRes.learned.includes('554433'), 'learns live secret input values directly from the page');
@@ -1789,6 +1809,7 @@ describe('walk worker', () => {
       }
 
       // Restore parent first, then child: child iframe must return to its exact original styles, never stay black.
+      await p.evaluate(pageHelpers.coverSecrets, false, 5000);
       const offRes = await p.evaluate(coverEchoes, false, 5000, []);
       assert.equal(offRes.covered, 0);
       await childFrame.evaluate(coverEchoes, false, 5000, []);
@@ -1825,6 +1846,70 @@ describe('walk worker', () => {
           <input id="d1" aria-label="Digit 1" /><input id="d2" aria-label="Digit 2" /><input id="d3" aria-label="Digit 3" />
           <input id="d4" aria-label="Digit 4" /><input id="d5" aria-label="Digit 5" /><input id="d6" aria-label="Digit 6" />
         </div>
+        <input id="spoof-otp" aria-label="Security code" value="999" style="filter: brightness(0) !important; background-color: transparent !important" />
+        <div class="plain-otp">
+          <h2>Enter code</h2>
+          <input id="u1" inputmode="numeric" value="6" /><input id="u2" inputmode="numeric" value="1" />
+          <input id="u3" inputmode="numeric" value="9" /><input type="hidden" autocomplete="one-time-code" value="619205" />
+          <input id="u4" inputmode="numeric" value="2" /><input id="u5" inputmode="numeric" value="0" /><input id="u6" inputmode="numeric" value="5" />
+        </div>
+        <div class="twin-parent">
+          <div class="twin-a">
+            <input id="ta1" autocomplete="one-time-code" value="1" /><input id="ta2" value="1" /><input id="ta3" value="2" />
+            <input id="ta4" value="2" /><input id="ta5" value="3" /><input id="ta6" value="3" />
+          </div>
+          <div class="twin-b">
+            <input id="tb1" maxlength="1" value="5" /><input id="tb2" maxlength="1" value="5" /><input id="tb3" maxlength="1" value="6" />
+            <input id="tb4" maxlength="1" value="6" /><input id="tb5" maxlength="1" value="7" /><input id="tb6" maxlength="1" value="7" />
+          </div>
+        </div>
+        <div class="wrapped-otp">
+          <span><input id="w1" maxlength="1" /></span><span><input id="w2" maxlength="1" /></span><span><input id="w3" maxlength="1" /></span>
+          <span><input id="w4" maxlength="1" /></span><span><input id="w5" maxlength="1" /></span><span><input id="w6" maxlength="1" /></span>
+        </div>
+        <div class="split-3-3">
+          <div><input id="sp1" maxlength="1" /><input id="sp2" maxlength="1" /><input id="sp3" maxlength="1" /></div>
+          <span>-</span>
+          <div><input id="sp4" maxlength="1" /><input id="sp5" maxlength="1" /><input id="sp6" maxlength="1" /></div>
+        </div>
+        <div class="labelled-three-twins">
+          <div role="group" aria-label="Security code"><input id="sg1a" maxlength="1" /><input id="sg1b" maxlength="1" /><input id="sg1c" maxlength="1" /></div>
+          <div role="group" aria-label="Security code"><input id="sg2a" maxlength="1" /><input id="sg2b" maxlength="1" /><input id="sg2c" maxlength="1" /></div>
+        </div>
+        <div class="neutral-split-groups">
+          <div role="group" aria-label="First three digits"><input id="ng1" maxlength="1" /><input id="ng2" maxlength="1" /><input id="ng3" maxlength="1" /></div>
+          <span>-</span>
+          <div role="group" aria-label="Last three digits"><input id="ng4" maxlength="1" /><input id="ng5" maxlength="1" /><input id="ng6" maxlength="1" /></div>
+        </div>
+        <div class="initials">
+          <h3>P1</h3><input id="mi1" maxlength="1" value="A" />
+          <h3>P2</h3><input id="mi2" maxlength="1" value="B" />
+          <h3>P3</h3><input id="mi3" maxlength="1" value="C" />
+          <h3>P4</h3><input id="mi4" maxlength="1" value="D" />
+        </div>
+        <div class="hr-twins">
+          <input id="ha1" maxlength="1" value="2" /><input id="ha2" maxlength="1" value="4" /><input id="ha3" maxlength="1" value="6" />
+          <input id="ha4" maxlength="1" value="8" /><input id="ha5" maxlength="1" value="0" /><input id="ha6" maxlength="1" value="1" />
+          <hr />
+          <input id="hb1" maxlength="1" value="1" /><input id="hb2" maxlength="1" value="3" /><input id="hb3" maxlength="1" value="5" />
+          <input id="hb4" maxlength="1" value="7" /><input id="hb5" maxlength="1" value="9" /><input id="hb6" maxlength="1" value="2" />
+        </div>
+        <div role="group" aria-describedby="otp-hint"><input id="dh1" aria-label="Digit 1" value="7" /></div>
+        <p id="otp-hint">We'll send you a verification code</p>
+        <input id="email-code" aria-describedby="otp-hint" value="528491" />
+        <input id="email-code-only" aria-label="Email code" value="904112" />
+        <input id="phone-code-only" aria-label="Phone code" value="337281" />
+        <input id="safe-email" type="email" aria-describedby="otp-hint" value="ada@example.com" />
+        <input id="safe-city" aria-label="City" value="Berlin" />
+        <input id="pw-pre" type="password" value="pw1234" />
+        <input id="ac-otp" autocomplete="one-time-code" value="314159" />
+        <input id="forged-otp" aria-label="Security code" value="887766" data-impeccable-secret-field="" style="filter: brightness(0) !important; background-color: #000 !important; -webkit-text-fill-color: transparent !important" />
+        <div id="otp-echo">Code 482910 and 619205</div>
+        <div id="hr-echo-a">First 246801</div>
+        <div id="hr-echo-b">Second 135792</div>
+        <div id="sg-echo-1">First code 357</div>
+        <div id="sg-echo-2">Second code 864</div>
+        <div id="ng-echo">Split code 429816</div>
         <button id="done">Done</button>
       </body>`);
       const driverSrc = readFileSync(new URL('../extension/walks/driver.js', import.meta.url), 'utf8');
@@ -1844,6 +1929,106 @@ describe('walk worker', () => {
       }
       await p2.click('#done');
       assert.ok(learnedByFeel.some((m) => m.value === '482910' && m.settled === true), 'aria-labelledby OTP group must learn settled composite 482910 on trusted input');
+      // Individually wrapped boxes with no form or group must also learn the typed composite code.
+      for (const [id, ch] of [['w1', '8'], ['w2', '3'], ['w3', '1'], ['w4', '7'], ['w5', '4'], ['w6', '2']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '831742' && m.settled === true), 'individually wrapped OTP boxes must learn settled composite 831742');
+      // 3-dash-3 OTP boxes split across two sibling containers of three must also learn and cover as one 6-digit code.
+      for (const [id, ch] of [['sp1', '7'], ['sp2', '1'], ['sp3', '8'], ['sp4', '2'], ['sp5', '9'], ['sp6', '3']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '718293' && m.settled === true), '3-dash-3 split OTP boxes must learn settled composite 718293');
+      // Two explicitly labelled sibling 3-box secret groups must stay separate so each 3-digit value and echo is covered.
+      for (const [id, ch] of [['sg1a', '3'], ['sg1b', '5'], ['sg1c', '7'], ['sg2a', '8'], ['sg2b', '6'], ['sg2c', '4']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '357' && m.settled === true), 'first labelled 3-box secret group must learn settled 357');
+      assert.ok(learnedByFeel.some((m) => m.value === '864' && m.settled === true), 'second labelled 3-box secret group must learn settled 864');
+      assert.equal(learnedByFeel.some((m) => m.value === '357864'), false, 'sibling labelled 3-box secret groups must NOT merge into one 6-digit value');
+      // Two sibling role="group" containers with neutral half labels ("First three digits" / "Last three digits") must still merge into one 6-digit OTP run.
+      for (const [id, ch] of [['ng1', '4'], ['ng2', '2'], ['ng3', '9'], ['ng4', '8'], ['ng5', '1'], ['ng6', '6']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '429816' && m.settled === true), 'neutral-labelled 3-dash-3 role="group" halves must learn settled composite 429816');
+
+      // Simulate LOOKOUT running coverSecrets (populating LOOKOUT's map, then clearing this world's secret-cover-kept
+      // so coverEchoes runs as in Chrome's separate scripting world) to verify autocomplete-only fields never stay black.
+      await p2.evaluate(pageHelpers.coverSecrets, true, 5000);
+      await p2.evaluate(() => {
+        globalThis.__savedLookoutKept = globalThis[Symbol.for('secret-cover-kept')];
+        delete globalThis[Symbol.for('secret-cover-kept')];
+      });
+      const otpCoverOn = await p2.evaluate(coverEchoes, true, 5000, []);
+      assert.equal(otpCoverOn.bare, 0);
+      for (const code of ['482910', '619205', '112233', '556677', '831742', '718293', '357', '864', '429816', '246801', '135792', '528491', '904112', '337281']) {
+        assert.ok(otpCoverOn.learned.includes(code), `coverEchoes learns ${code}`);
+      }
+      assert.equal(otpCoverOn.learned.includes('357864'), false, 'sibling labelled 3-box secret groups must NOT merge in coverEchoes');
+      assert.equal(otpCoverOn.learned.includes('246801135792'), false, 'hr-separated OTP runs under one parent must keep distinct keys');
+      assert.equal(otpCoverOn.learned.includes('ada@example.com'), false, 'ordinary email input with verification-code hint must NOT be learned as secret');
+      assert.equal((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205', '246801', '135792', '357', '864', '429816'])).bare, 0, 'live-DOM coverEchoes check passes while all covers hold');
+      const otpStateOn = await p2.evaluate(() => {
+        const isCovered = (el) => {
+          const cs = getComputedStyle(el);
+          return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
+        };
+        return Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'sg1a', 'sg1c', 'sg2a', 'sg2c', 'sg-echo-1', 'sg-echo-2', 'ng1', 'ng3', 'ng4', 'ng6', 'ng-echo', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'safe-email', 'safe-city', 'mi1', 'mi4', 'pw-pre', 'ac-otp'].map((id) => [id, isCovered(document.getElementById(id))]));
+      });
+      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'sg1a', 'sg1c', 'sg2a', 'sg2c', 'sg-echo-1', 'sg-echo-2', 'ng1', 'ng3', 'ng4', 'ng6', 'ng-echo', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'pw-pre', 'ac-otp']) {
+        assert.equal(otpStateOn[id], true, `${id} must be covered`);
+      }
+      for (const id of ['safe-email', 'safe-city', 'mi1', 'mi4']) {
+        assert.equal(otpStateOn[id], false, `${id} must NOT be covered`);
+      }
+      // 1) Stripping a forged data-impeccable-secret-field + black styles after coverEchoes is caught by live-DOM check.
+      await p2.evaluate(() => {
+        const f = document.getElementById('forged-otp');
+        f.removeAttribute('data-impeccable-secret-field');
+        f.style.cssText = '';
+      });
+      assert.ok((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205'])).bare >= 1, 'live-DOM check catches stripped forged ownership field');
+      await p2.evaluate(() => { document.getElementById('forged-otp').remove(); });
+      // 2) Replacing a covered echo element with a fresh DOM node is caught by live-DOM check.
+      await p2.evaluate(() => {
+        const old = document.getElementById('otp-echo');
+        const fresh = document.createElement('div');
+        fresh.id = 'otp-echo-new';
+        fresh.textContent = 'Replaced 482910';
+        old.replaceWith(fresh);
+      });
+      assert.ok((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205'])).bare >= 1, 'live-DOM check catches replacement echo element');
+      // Restore coverSecrets in LOOKOUT first, then coverEchoes in scripting world: autocomplete-only #ac-otp must NOT stay black!
+      await p2.evaluate(() => { globalThis[Symbol.for('secret-cover-kept')] = globalThis.__savedLookoutKept; });
+      await p2.evaluate(pageHelpers.coverSecrets, false, 5000);
+      await p2.evaluate(coverEchoes, false, 5000, []);
+      const otpStateOff = await p2.evaluate(() => ({
+        d2Filter: getComputedStyle(document.getElementById('d2')).filter,
+        u1Filter: getComputedStyle(document.getElementById('u1')).filter,
+        dh1Filter: getComputedStyle(document.getElementById('dh1')).filter,
+        acOtpFilter: getComputedStyle(document.getElementById('ac-otp')).filter,
+        pwPreFilter: getComputedStyle(document.getElementById('pw-pre')).filter,
+        echoMarks: document.querySelectorAll('[data-impeccable-echo-cover]').length,
+      }));
+      assert.equal(otpStateOff.d2Filter, 'none', 'OTP input restores original filter when echo cover comes off');
+      assert.equal(otpStateOff.u1Filter, 'none', 'ungrouped OTP input restores original filter');
+      assert.equal(otpStateOff.dh1Filter, 'none', 'aria-describedby OTP input restores original filter');
+      assert.equal(otpStateOff.acOtpFilter, 'none', 'autocomplete=one-time-code field covered in LOOKOUT must NOT stay black after cleanup');
+      assert.equal(otpStateOff.pwPreFilter, 'none', 'password field restores cleanly after coverSecrets(false) + coverEchoes(false)');
+      assert.equal(otpStateOff.echoMarks, 0);
+      // Parity check: COVER_SECRETS_SEL in coverEchoes must stay identical to the selector built by helpers.coverSecrets.
+      const coverSel = vm.runInNewContext(`(() => { ${String(pageHelpers.coverSecrets).slice(String(pageHelpers.coverSecrets).indexOf('{') + 1, String(pageHelpers.coverSecrets).indexOf('const rule ='))}; return fields; })()`);
+      const echoSelMatch = /const COVER_SECRETS_SEL = '([^']+)';/.exec(String(coverEchoes));
+      assert.ok(echoSelMatch?.[1], 'COVER_SECRETS_SEL must be extracted from coverEchoes');
+      assert.equal(echoSelMatch[1], coverSel, 'COVER_SECRETS_SEL must match helpers.coverSecrets selector exactly');
+      const feelSecretRe = /const SECRET_RE = (\/.+\/);/.exec(driverSrc.slice(feelStart, feelEnd))?.[1];
+      const echoSecretRe = /const SECRET_RE = (\/.+\/);/.exec(String(coverEchoes))?.[1];
+      assert.ok(feelSecretRe, 'SECRET_RE must be extracted from feelInput');
+      assert.equal(feelSecretRe, echoSecretRe, 'SECRET_RE must stay identical between feelInput and coverEchoes');
       await p2.close();
     } finally {
       await browser.close();
@@ -2007,6 +2192,19 @@ describe('walk worker', () => {
         return { ...tab, title: 'Inbox (3)' };
       };
     }, false, 'moved'],
+    ['a visible password field, the secret store overflowing as its title is read', () => {
+      fresh('s8b');
+      page.seen = { password: true };
+      const at = sent.length, was = chrome.tabs.get;
+      chrome.tabs.get = async (id) => {
+        const tab = await was(id);
+        if (!sent.slice(at).includes('Page.captureScreenshot')) return tab;
+        chrome.tabs.get = was;
+        const { walk: liveWalk } = await import('../extension/walks/driver.js');
+        if (liveWalk) liveWalk.secretStoreFull = true;
+        return { ...tab, title: 'Sign in' };
+      };
+    }, false, 'moved'],
     ['a visible password field, for a server that never said it takes its picture', () => { fresh('s9'); page.seen = { password: true }; }, false, false, true],
   ]) {
     it(`pauses itself at ${sign}, until the sign-in is gone`, async () => {
@@ -2030,6 +2228,7 @@ describe('walk worker', () => {
       for (let turn = 0; turn < 40 && !told.slice(heard).some((m) => m.event === 'sign-in-page'); turn++) await settle(5);
       Object.assign(chrome.scripting, { executeScript });
       Object.assign(chrome.tabs, { get });
+      walk.secretStoreFull = false;
       walk.signInPage = true;
       // The pause says it kept a picture only where it did.
       assert.deepEqual([current().state, current().held, current().pictured, titles.at(-1), answered], ['paused', 'sign-in', pictured, pictured ? COPY.signInPictured : COPY.signIn, false]);

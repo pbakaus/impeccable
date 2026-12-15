@@ -802,21 +802,109 @@ function feelInput(binding, secretBinding) {
   globalThis.__impeccableWalkFeels = true;
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, (event) => { if (event.isTrusted) globalThis[binding]?.(type); }, { capture: true, passive: true });
   const NON_TEXT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
-  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+  const ORDINARY_TYPES = new Set(['email', 'url', 'search']);
+  const ORDINARY_NAME_RE = /\b(?:email|e\s*mail|username|user\s*name|phone|mobile|telephone|search|address|street|city|zip|postal|first\s*name|last\s*name|full\s*name|company|website|url)\b/;
+  const NON_OTP_NUM_RE = /\b(?:zip|postal|year|month|day|qty|quantity|amount|price|age|count|width|height|port|phone|mobile|email|address|street)\b/;
+  const CODE_HINT_RE = /\b(?:code|otp|pin|token|key|secret|pass|cvv|cvc|csc|2fa|mfa|totp|verify|verification|digit|auth)\b/;
+  const DIGIT_PAT_RE = /^\^?(?:\\d|\[0-9\]|\[0-9a-zA-Z\]|\.)(?:\{1\}|\*|\+)?\$?$/;
+  const SEP_BLOCK_RE = /^(?:H[1-6]|LEGEND|HR|FIELDSET)$/;
+  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|(?:email|phone|mobile|sms|text)\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
   const EXACT = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
   const norm = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const labelled = (node) => {
-    const out = ['aria-label', 'title', 'aria-description'].map((a) => node.getAttribute?.(a) ?? '');
+  const matchesSecret = (s) => { const n = norm(s); return Boolean(n) && (EXACT.has(n) || SECRET_RE.test(n)); };
+  const refAttrText = (node, refAttr) => {
+    const out = [];
     const root = node.getRootNode?.();
-    for (const refAttr of ['aria-labelledby', 'aria-describedby']) {
-      for (const id of String(node.getAttribute?.(refAttr) ?? '').trim().split(/\s+/)) {
-        const ref = id && (root?.getElementById?.(id) ?? document.getElementById?.(id));
-        if (ref) out.push(ref.textContent ?? '');
-      }
+    for (const id of String(node.getAttribute?.(refAttr) ?? '').trim().split(/\s+/)) {
+      const ref = id && (root?.getElementById?.(id) ?? document.getElementById?.(id));
+      if (ref) out.push(ref.textContent ?? '');
     }
     return out;
   };
-  const isSecret = (el) => {
+  const closestGroup = (el) => {
+    for (let cur = el; cur;) {
+      const hit = cur.closest?.('fieldset, [role="group"]');
+      if (hit) return hit;
+      cur = cur.getRootNode?.()?.host ?? null;
+    }
+    return null;
+  };
+  const isSecretGroup = (node) => {
+    if (!node?.matches?.('fieldset, [role="group"]')) return false;
+    const nameStr = [node.getAttribute?.('aria-label') ?? '', node.getAttribute?.('title') ?? '', ...refAttrText(node, 'aria-labelledby'), node.querySelector?.('legend')?.textContent ?? ''].join(' ');
+    if (matchesSecret(nameStr)) return true;
+    const normName = norm(nameStr);
+    if (ORDINARY_NAME_RE.test(normName) && !CODE_HINT_RE.test(normName)) return false;
+    return matchesSecret([node.getAttribute?.('aria-description') ?? '', ...refAttrText(node, 'aria-describedby')].join(' '));
+  };
+  const isOtpAutocomplete = (el) => String(el?.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/).includes('one-time-code');
+  const isOtpBox = (el, peerHasOtp) => {
+    if (!el || String(el.tagName ?? '').toUpperCase() !== 'INPUT') return false;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (NON_TEXT.test(type) || ORDINARY_TYPES.has(type)) return false;
+    const mlAttr = el.getAttribute?.('maxlength');
+    const ml = mlAttr != null && mlAttr !== '' ? Number(mlAttr) : NaN;
+    if (Number.isFinite(ml) && ml > 1) return false;
+    if (ml === 1) return true;
+    const val = String(el.value ?? '');
+    if (val.length > 1) return false;
+    if (peerHasOtp || isOtpAutocomplete(el)) return true;
+    const lbl = norm(`${el.getAttribute?.('aria-label') ?? ''} ${el.getAttribute?.('name') ?? ''} ${el.getAttribute?.('id') ?? ''} ${el.getAttribute?.('placeholder') ?? ''}`);
+    if (/\b(?:digit|character|char|box|otp|code|pin)\s*\d+\b/i.test(lbl)) return true;
+    const im = String(el.getAttribute?.('inputmode') ?? '').toLowerCase();
+    const pat = String(el.getAttribute?.('pattern') ?? '').trim();
+    if ((im === 'numeric' || im === 'decimal' || im === 'tel' || (pat && DIGIT_PAT_RE.test(pat))) && (!NON_OTP_NUM_RE.test(lbl) || CODE_HINT_RE.test(lbl))) return true;
+    return false;
+  };
+  const hasSepBetween = (a, b) => {
+    if (!a || !b || a === b || a.parentElement !== b.parentElement) return false;
+    for (let cur = a.nextElementSibling; cur && cur !== b; cur = cur.nextElementSibling) {
+      if (SEP_BLOCK_RE.test(String(cur.tagName ?? '').toUpperCase()) || isSecretGroup(cur)) return true;
+    }
+    return false;
+  };
+  const findOtpRun = (el) => {
+    if (!el || String(el.tagName ?? '').toUpperCase() !== 'INPUT') return null;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (NON_TEXT.test(type) || ORDINARY_TYPES.has(type)) return null;
+    const p1 = el.parentElement;
+    if (!p1) return null;
+    const visCache = new Map();
+    const visCount = (node) => {
+      let c = visCache.get(node);
+      if (c === undefined) {
+        c = Array.from(node.querySelectorAll?.('input') ?? []).filter((i) => !NON_TEXT.test(String(i.getAttribute?.('type') ?? '').toLowerCase())).length;
+        visCache.set(node, c);
+      }
+      return c;
+    };
+    const wrapped = visCount(p1) <= 3 && !isSecretGroup(p1) && p1.parentElement;
+    const scope = wrapped ? p1.parentElement : p1;
+    const allInputs = Array.from(scope.querySelectorAll?.('input') ?? []);
+    const peerHasOtp = allInputs.some(isOtpAutocomplete);
+    let run = [];
+    const checkRun = () => {
+      if (run.length >= 4 && run.length <= 10 && run.includes(el)) return { scope, peers: run };
+      return null;
+    };
+    for (const peer of allInputs) {
+      const pt = String(peer.getAttribute?.('type') ?? '').toLowerCase();
+      if (pt === 'hidden') continue;
+      if (wrapped) {
+        if (peer.parentElement?.parentElement !== scope || visCount(peer.parentElement) > 3 || isSecretGroup(peer.parentElement)) { const hit = checkRun(); if (hit) return hit; run = []; continue; }
+      } else if (peer.parentElement !== scope) {
+        const hit = checkRun(); if (hit) return hit; run = []; continue;
+      }
+      if (!isOtpBox(peer, peerHasOtp)) { const hit = checkRun(); if (hit) return hit; run = []; continue; }
+      const prev = run[run.length - 1];
+      if (prev && hasSepBetween(wrapped ? prev.parentElement : prev, wrapped ? peer.parentElement : peer)) {
+        const hit = checkRun(); if (hit) return hit; run = [];
+      }
+      run.push(peer);
+    }
+    return checkRun();
+  };
+  const isSecret = (el, otpRun = undefined) => {
     if (!el || el.nodeType !== 1) return false;
     const tag = String(el.tagName ?? '').toUpperCase();
     const editable = el.isContentEditable === true;
@@ -828,16 +916,22 @@ function feelInput(binding, secretBinding) {
     const ac = String(el.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/);
     if (ac.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
     if (['name', 'id', 'placeholder', 'aria-label'].some((a) => /passw|pwd/i.test(el.getAttribute?.(a) ?? ''))) return true;
-    const parts = ['name', 'id', 'placeholder'].map((a) => el.getAttribute?.(a) ?? '').concat(labelled(el));
-    for (const l of Array.from(el.labels ?? [])) parts.push(l.textContent ?? '');
-    const grp = el.closest?.('fieldset, [role="group"]');
+    const nameParts = ['name', 'id', 'placeholder', 'aria-label', 'title'].map((a) => el.getAttribute?.(a) ?? '').concat(refAttrText(el, 'aria-labelledby'));
+    for (const l of Array.from(el.labels ?? [])) nameParts.push(l.textContent ?? '');
+    const descParts = [el.getAttribute?.('aria-description') ?? ''].concat(refAttrText(el, 'aria-describedby'));
+    const grp = closestGroup(el);
     if (grp) {
-      parts.push(...labelled(grp));
+      nameParts.push(grp.getAttribute?.('aria-label') ?? '', grp.getAttribute?.('title') ?? '', ...refAttrText(grp, 'aria-labelledby'));
       const legend = grp.querySelector?.('legend')?.textContent;
-      if (legend) parts.push(legend);
+      if (legend) nameParts.push(legend);
+      descParts.push(grp.getAttribute?.('aria-description') ?? '', ...refAttrText(grp, 'aria-describedby'));
     }
-    const n = norm(parts.join(' '));
-    return Boolean(n) && (EXACT.has(n) || SECRET_RE.test(n));
+    const nameStr = nameParts.join(' ');
+    if (matchesSecret(nameStr)) return true;
+    const normName = norm(nameStr);
+    const ordinary = ORDINARY_TYPES.has(type) || (ORDINARY_NAME_RE.test(normName) && !CODE_HINT_RE.test(normName));
+    if (!ordinary && matchesSecret(descParts.join(' '))) return true;
+    return Boolean(otpRun !== undefined ? otpRun : findOtpRun(el));
   };
   let nextId = 1;
   const ids = new WeakMap();
@@ -853,14 +947,24 @@ function feelInput(binding, secretBinding) {
     }
   };
   const inspectTarget = (el, settled) => {
-    if (!isSecret(el)) return;
+    const otpRun = findOtpRun(el);
+    if (!isSecret(el, otpRun)) return;
     const raw = el.isContentEditable ? el.textContent : el.value;
     emit(idOf(el, 'f'), raw, settled);
-    const scope = el.closest?.('fieldset, [role="group"], form') ?? el.parentElement;
+    if (otpRun) {
+      const parts = [];
+      for (const peer of otpRun.peers) {
+        const pv = String(peer.value ?? '').replace(/\s+/g, ' ').trim();
+        if (pv.length >= 1 && pv.length <= 4) parts.push(pv);
+      }
+      if (parts.length >= 2 || settled) emit(idOf(otpRun.peers[0], 'g'), parts.length >= 2 ? parts.join('') : '', settled);
+      return;
+    }
+    const scope = closestGroup(el) ?? el.closest?.('form') ?? el.parentElement;
     if (scope?.querySelectorAll) {
       const parts = [];
       for (const peer of Array.from(scope.querySelectorAll('input, textarea'))) {
-        if (!isSecret(peer)) continue;
+        if (!isSecret(peer, null)) continue;
         const pv = String(peer.value ?? '').replace(/\s+/g, ' ').trim();
         if (pv.length >= 1 && pv.length <= 4) parts.push(pv);
       }
@@ -977,8 +1081,8 @@ async function pointer(work) {
 /** Set while the person has taken the tab over (control.js): the film takes nothing of what they do. */
 let theirs = false;
 export function personHas(on) { theirs = on; }
-/** Whether the film takes nothing now: paused, the person's, or after a sign-in until the server's scripts are back on (`seal`). */
-const blind = (tab) => hush || theirs || Boolean(tab.withdrawn && tab.secret);
+/** Whether the film takes nothing now: paused, the person's, after a sign-in until sealed, or after secret-store overflow. */
+const blind = (tab) => hush || theirs || Boolean(tab.withdrawn && tab.secret) || Boolean(tab.secretStoreFull);
 
 async function roll({ format = 'jpeg', quality = 50, maxWidth, maxHeight }) {
   await cut();
@@ -1324,11 +1428,13 @@ async function coverFrames(on) {
     for (const r of echoRan) if (r?.result?.overflow) { markSecretStoreFull(walk); return false; }
   }
   const echoOk = new Set(echoRan.filter((r) => r?.result && typeof r.result.bare === 'number' && r.result.bare === 0).map((r) => r.frameId));
-  // Then checked as drawn, in a run of its own right before the picture (`coverHolds`): a frame whose page put a field
-  // back since, or whose fields a site's own style kept uncovered, counts as not covered.
+  // Then checked as drawn, in a run of its own right before the picture (`coverHolds` + live-DOM `coverEchoes('check')`):
+  // a frame whose page stripped a cover or swapped in a fresh replacement element counts as not covered.
   const held = await chrome.scripting.executeScript({ target, injectImmediately: true, func: helpers.coverHolds }).catch(() => []);
+  const echoHeld = await chrome.scripting.executeScript({ target, injectImmediately: true, func: coverEchoes, args: ['check', 0, allWalkSecrets(walk)] }).catch(() => []);
   const holds = new Set(held.filter((r) => r.result === 0).map((r) => r.frameId));
-  const done = new Set(ran.filter((r) => typeof r.result === 'number' && holds.has(r.frameId) && echoOk.has(r.frameId)).map((r) => r.frameId));
+  const echoHolds = new Set(echoHeld.filter((r) => r?.result && typeof r.result.bare === 'number' && r.result.bare === 0 && !r.result.overflow).map((r) => r.frameId));
+  const done = new Set(ran.filter((r) => typeof r.result === 'number' && holds.has(r.frameId) && echoOk.has(r.frameId) && echoHolds.has(r.frameId)).map((r) => r.frameId));
   // The top document's closed roots are opened only by this script (`chrome.dom`): without it, no still. But for
   // Chrome's own error page (a load that failed), which takes no script and holds no page: the walk's own world covered it.
   if (frames.find((f) => f.frameId === 0)?.errorOccurred) done.add(0);
@@ -1407,6 +1513,7 @@ export function coverEchoes(on, forMs, needles) {
       map.clear();
     }
   };
+  const checkOnly = on === 'check';
   if (!on) {
     off();
     g.clearTimeout(g[timer]);
@@ -1415,20 +1522,122 @@ export function coverEchoes(on, forMs, needles) {
 
   const MASK_RE = /^[\u2022\u25cf\u25cb*\s]+$/;
   const NON_TEXT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
-  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+  const ORDINARY_TYPES = new Set(['email', 'url', 'search']);
+  const ORDINARY_NAME_RE = /\b(?:email|e\s*mail|username|user\s*name|phone|mobile|telephone|search|address|street|city|zip|postal|first\s*name|last\s*name|full\s*name|company|website|url)\b/;
+  const NON_OTP_NUM_RE = /\b(?:zip|postal|year|month|day|qty|quantity|amount|price|age|count|width|height|port|phone|mobile|email|address|street)\b/;
+  const CODE_HINT_RE = /\b(?:code|otp|pin|token|key|secret|pass|cvv|cvc|csc|2fa|mfa|totp|verify|verification|digit|auth)\b/;
+  const DIGIT_PAT_RE = /^\^?(?:\\d|\[0-9\]|\[0-9a-zA-Z\]|\.)(?:\{1\}|\*|\+)?\$?$/;
+  const SEP_BLOCK_RE = /^(?:H[1-6]|LEGEND|HR|FIELDSET)$/;
+  const COVER_SECRETS_SEL = 'input[type="password" i], [data-impeccable-secret-field], [data-impeccable-secret-maybe], input:not([type="checkbox" i], [type="radio" i], [type="button" i], [type="submit" i], [type="hidden" i], [type="file" i], [type="range" i], [type="color" i], [type="image" i], [type="reset" i], [type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]):is([name*="passw" i], [name*="pwd" i], [id*="passw" i], [id*="pwd" i], [placeholder*="passw" i], [placeholder*="pwd" i], [aria-label*="passw" i], [aria-label*="pwd" i]), [autocomplete*="password" i], [autocomplete*="one-time-code" i], [autocomplete*="cc-" i]';
+  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|(?:email|phone|mobile|sms|text)\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
   const SECRET_EXACT_SET = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
   const normSecret = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const isSecretName = (s) => { const n = normSecret(s); return Boolean(n) && (SECRET_EXACT_SET.has(n) || SECRET_RE.test(n)); };
-  const labelText = (el) => {
-    const parts = [];
-    for (const a of ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description']) parts.push(el.getAttribute?.(a) ?? '');
-    for (const l of Array.from(el.labels ?? [])) parts.push(l.textContent ?? '');
-    const ids = (el.getAttribute?.('aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
-    const root = el.getRootNode?.();
-    for (const id of ids) parts.push(root?.getElementById?.(id)?.textContent ?? el.ownerDocument?.getElementById?.(id)?.textContent ?? '');
-    const grp = el.closest?.('fieldset, [role="group"]');
-    if (grp) parts.push(grp.getAttribute?.('aria-label') ?? grp.querySelector?.('legend')?.textContent ?? '');
-    return parts.join(' ');
+  const refCache = new Map();
+  const nodeTexts = (node) => {
+    let cached = refCache.get(node);
+    if (cached) return cached;
+    const readIds = (attrName) => {
+      const out = [];
+      const root = node.getRootNode?.();
+      for (const id of String(node.getAttribute?.(attrName) ?? '').trim().split(/\s+/)) {
+        if (id) out.push(root?.getElementById?.(id)?.textContent ?? node.ownerDocument?.getElementById?.(id)?.textContent ?? '');
+      }
+      return out;
+    };
+    cached = {
+      name: [node.getAttribute?.('aria-label') ?? '', node.getAttribute?.('title') ?? '', ...readIds('aria-labelledby')].join(' '),
+      desc: [node.getAttribute?.('aria-description') ?? '', ...readIds('aria-describedby')].join(' '),
+    };
+    refCache.set(node, cached);
+    return cached;
+  };
+  const closestGroup = (el) => {
+    for (let cur = el; cur;) {
+      const hit = cur.closest?.('fieldset, [role="group"]');
+      if (hit) return hit;
+      cur = cur.getRootNode?.()?.host ?? null;
+    }
+    return null;
+  };
+  const isSecretGroup = (node) => {
+    if (!node?.matches?.('fieldset, [role="group"]')) return false;
+    const gt = nodeTexts(node);
+    const nameStr = `${gt.name} ${node.querySelector?.('legend')?.textContent ?? ''}`;
+    if (isSecretName(nameStr)) return true;
+    const normName = normSecret(nameStr);
+    if (ORDINARY_NAME_RE.test(normName) && !CODE_HINT_RE.test(normName)) return false;
+    return isSecretName(gt.desc);
+  };
+  const isOtpAutocomplete = (el) => String(el?.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/).includes('one-time-code');
+  const isOtpBox = (el, peerHasOtp) => {
+    if (String(el.tagName ?? '').toUpperCase() !== 'INPUT') return false;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (NON_TEXT.test(type) || ORDINARY_TYPES.has(type)) return false;
+    const mlAttr = el.getAttribute?.('maxlength');
+    const ml = mlAttr != null && mlAttr !== '' ? Number(mlAttr) : NaN;
+    if (Number.isFinite(ml) && ml > 1) return false;
+    if (ml === 1) return true;
+    const val = String(el.value ?? '');
+    if (val.length > 1) return false;
+    if (peerHasOtp || isOtpAutocomplete(el)) return true;
+    const lbl = normSecret(`${el.getAttribute?.('aria-label') ?? ''} ${el.getAttribute?.('name') ?? ''} ${el.getAttribute?.('id') ?? ''} ${el.getAttribute?.('placeholder') ?? ''}`);
+    if (/\b(?:digit|character|char|box|otp|code|pin)\s*\d+\b/i.test(lbl)) return true;
+    const im = String(el.getAttribute?.('inputmode') ?? '').toLowerCase();
+    const pat = String(el.getAttribute?.('pattern') ?? '').trim();
+    if ((im === 'numeric' || im === 'decimal' || im === 'tel' || (pat && DIGIT_PAT_RE.test(pat))) && (!NON_OTP_NUM_RE.test(lbl) || CODE_HINT_RE.test(lbl))) return true;
+    return false;
+  };
+  const hasSepBetween = (a, b) => {
+    if (!a || !b || a === b || a.parentElement !== b.parentElement) return false;
+    for (let cur = a.nextElementSibling; cur && cur !== b; cur = cur.nextElementSibling) {
+      if (SEP_BLOCK_RE.test(String(cur.tagName ?? '').toUpperCase()) || isSecretGroup(cur)) return true;
+    }
+    return false;
+  };
+  const otpRunInputs = new Set();
+  const otpRunScope = new Map();
+  const collectOtpRuns = (root) => {
+    const inputs = Array.from(root.querySelectorAll('input'));
+    const visByParent = new Map();
+    const otpByScope = new Set();
+    for (const el of inputs) {
+      const t = String(el.getAttribute?.('type') ?? '').toLowerCase();
+      if (isOtpAutocomplete(el)) {
+        if (el.parentElement) otpByScope.add(el.parentElement);
+        if (el.parentElement?.parentElement) otpByScope.add(el.parentElement.parentElement);
+      }
+      if (!NON_TEXT.test(t) && el.parentElement) visByParent.set(el.parentElement, (visByParent.get(el.parentElement) ?? 0) + 1);
+    }
+    let run = [];
+    let runScope = null;
+    let runWrapped = false;
+    const flush = () => {
+      if (run.length >= 4 && run.length <= 10) {
+        const key = run[0];
+        for (const el of run) { otpRunInputs.add(el); otpRunScope.set(el, key); }
+      }
+      run = [];
+      runScope = null;
+      runWrapped = false;
+    };
+    for (const el of inputs) {
+      const t = String(el.getAttribute?.('type') ?? '').toLowerCase();
+      if (t === 'hidden') continue;
+      const p1 = el.parentElement;
+      const wrapped = Boolean(p1 && visByParent.get(p1) <= 3 && !isSecretGroup(p1) && p1.parentElement);
+      const scope = wrapped ? p1.parentElement : p1;
+      const peerHasOtp = Boolean((scope && otpByScope.has(scope)) || (p1 && otpByScope.has(p1)));
+      if (!isOtpBox(el, peerHasOtp)) { flush(); continue; }
+      const prev = run[run.length - 1];
+      if (prev) {
+        const same = scope === runScope && wrapped === runWrapped && !hasSepBetween(wrapped ? prev.parentElement : prev, wrapped ? p1 : el);
+        if (!same) flush();
+      }
+      if (!run.length) { runScope = scope; runWrapped = wrapped; }
+      run.push(el);
+    }
+    flush();
   };
   const isConfirmedSecretInput = (el) => {
     const tag = String(el.tagName ?? '').toUpperCase();
@@ -1441,7 +1650,25 @@ export function coverEchoes(on, forMs, needles) {
     const ac = String(el.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/);
     if (ac.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
     if (['name', 'id', 'placeholder', 'aria-label'].some((a) => /passw|pwd/i.test(el.getAttribute?.(a) ?? ''))) return true;
-    return isSecretName(labelText(el));
+    if (otpRunInputs.has(el)) return true;
+    const own = nodeTexts(el);
+    const nameParts = ['name', 'id', 'placeholder'].map((a) => el.getAttribute?.(a) ?? '');
+    nameParts.push(own.name);
+    for (const l of Array.from(el.labels ?? [])) nameParts.push(l.textContent ?? '');
+    const descParts = [own.desc];
+    const grp = closestGroup(el);
+    if (grp) {
+      const gt = nodeTexts(grp);
+      nameParts.push(gt.name);
+      const legend = grp.querySelector?.('legend')?.textContent;
+      if (legend) nameParts.push(legend);
+      descParts.push(gt.desc);
+    }
+    const nameStr = nameParts.join(' ');
+    if (isSecretName(nameStr)) return true;
+    const normName = normSecret(nameStr);
+    const ordinary = ORDINARY_TYPES.has(type) || (ORDINARY_NAME_RE.test(normName) && !CODE_HINT_RE.test(normName));
+    return !ordinary && isSecretName(descParts.join(' '));
   };
 
   const given = new Set((Array.isArray(needles) ? needles : []).map((v) => String(v ?? '').replace(/\s+/g, ' ').trim()).filter((v) => v.length >= 3 && !MASK_RE.test(v)));
@@ -1457,13 +1684,10 @@ export function coverEchoes(on, forMs, needles) {
   };
   const secretInputs = new Set();
   walkRoots(g.document, (root) => {
+    collectOtpRuns(root);
     const shortRun = [];
     const flushShort = () => {
       if (shortRun.length >= 2) {
-        if (shortRun.every((item) => item.v.length === 1)) {
-          const joined = shortRun.map((item) => item.v).join('');
-          if (joined.length >= 3 && joined.length <= 64) addVal(joined);
-        }
         const byGroup = new Map();
         for (const item of shortRun) {
           const list = byGroup.get(item.group) ?? [];
@@ -1473,13 +1697,15 @@ export function coverEchoes(on, forMs, needles) {
         for (const parts of byGroup.values()) {
           if (parts.length >= 2) {
             const joined = parts.join('');
-            if (joined.length >= 4 && joined.length <= 64) addVal(joined);
+            const minJoined = parts.every((p) => p.length === 1) ? 3 : 4;
+            if (joined.length >= minJoined && joined.length <= 64) addVal(joined);
           }
         }
       }
       shortRun.length = 0;
     };
     for (const el of Array.from(root.querySelectorAll('input, textarea, [contenteditable]:not([contenteditable="false" i])'))) {
+      if (String(el.tagName ?? '').toUpperCase() === 'INPUT' && String(el.getAttribute?.('type') ?? '').toLowerCase() === 'hidden') continue;
       if (!isConfirmedSecretInput(el)) { flushShort(); continue; }
       secretInputs.add(el);
       const rawVal = el.isContentEditable ? el.textContent : el.value;
@@ -1487,16 +1713,19 @@ export function coverEchoes(on, forMs, needles) {
       if (!v || MASK_RE.test(v)) { flushShort(); continue; }
       if (v.length >= 3) addVal(v);
       if (v.length <= 4) {
-        const group = el.closest?.('fieldset, [role="group"], form') ?? el.parentElement ?? root;
+        const group = otpRunScope.get(el) ?? closestGroup(el) ?? el.closest?.('form') ?? el.parentElement ?? root;
         shortRun.push({ v, group });
       } else flushShort();
     }
     flushShort();
   });
 
-  if (!vals.size) {
-    off();
-    g.clearTimeout(g[timer]);
+  if (overflow) {
+    if (!checkOnly) { off(); g.clearTimeout(g[timer]); }
+    return { covered: 0, bare: 0, learned: checkOnly ? [] : learned, overflow: true };
+  }
+  if (!vals.size && !secretInputs.size) {
+    if (!checkOnly) { off(); g.clearTimeout(g[timer]); }
     return { covered: 0, bare: 0, learned: [] };
   }
 
@@ -1732,7 +1961,42 @@ export function coverEchoes(on, forMs, needles) {
 
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK', 'OPTION', 'OPTGROUP']);
   const BLOCK_TAGS = new Set(['P', 'LI', 'TR', 'TABLE', 'UL', 'OL', 'DL', 'DT', 'DD', 'BLOCKQUOTE', 'ARTICLE', 'SECTION', 'MAIN', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIALOG', 'FORM', 'FIELDSET', 'HR', 'CAPTION', 'FIGCAPTION']);
+  const isDrawnCovered = (el) => {
+    try {
+      const look = el.ownerDocument?.defaultView?.getComputedStyle(el);
+      const drawn = Boolean(look?.display) && look.display !== 'none' && (el.getClientRects?.().length ?? 1) > 0;
+      if (!drawn) return true;
+      if (el.namespaceURI === svgNs) return look.visibility === 'hidden' || look.opacity === '0';
+      const black = look.backgroundColor === 'rgb(0, 0, 0)' || /^rgb\(0, 0, 0\) .*inset/.test(look.boxShadow ?? '');
+      return /brightness\(0\)/.test(look.filter ?? '') && black && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(look.webkitTextFillColor ?? 'transparent');
+    } catch {
+      return false;
+    }
+  };
+  const coverKept = g[Symbol.for('secret-cover-kept')];
   const hits = new Set();
+  let bare = 0;
+  for (const el of secretInputs) {
+    // Fields matching coverSecrets' selector (across both LOOKOUT and scripting worlds) are owned by coverSecrets so
+    // coverEchoes never snapshots their black inline styles; if one isn't drawn black, count it bare directly.
+    const ownedByCoverSecrets = Boolean(coverKept?.has?.(el) || el.matches?.(COVER_SECRETS_SEL));
+    if (ownedByCoverSecrets) {
+      if (!isDrawnCovered(el)) bare += 1;
+    } else {
+      hits.add(el);
+    }
+  }
+  const sheetDone = new Set();
+  const ensureSheet = (root, Made) => {
+    if (!root?.adoptedStyleSheets || !Made || sheetDone.has(root)) return;
+    sheetDone.add(root);
+    const others = root.adoptedStyleSheets.filter((sheet) => !ours(sheet));
+    if (others.length === root.adoptedStyleSheets.length) {
+      const sheet = new Made();
+      sheet.replaceSync(rule);
+      root.adoptedStyleSheets = [...others, sheet];
+    }
+  };
   const scanRoot = (root, Made) => {
     const run = [];
     const flush = () => {
@@ -1798,16 +2062,31 @@ export function coverEchoes(on, forMs, needles) {
     };
     walkNode(root === g.document ? (g.document.body ?? g.document.documentElement) : root);
     flush();
-    if (hits.size && root.adoptedStyleSheets) {
-      const others = root.adoptedStyleSheets.filter((sheet) => !ours(sheet));
-      if (others.length === root.adoptedStyleSheets.length) {
-        const sheet = new Made();
-        sheet.replaceSync(rule);
-        root.adoptedStyleSheets = [...others, sheet];
-      }
-    }
+    if (!checkOnly && hits.size) ensureSheet(root, Made);
   };
-  scanRoot(g.document, g.CSSStyleSheet);
+  if (vals.size) scanRoot(g.document, g.CSSStyleSheet);
+  if (checkOnly) {
+    walkRoots(g.document, (root) => {
+      const view = root.defaultView ?? root.ownerDocument?.defaultView;
+      if (view) viewsSeen.add(view);
+    });
+    const toVerify = new Set(hits);
+    for (const view of viewsSeen) {
+      const map = view[keptSym];
+      if (map) for (const el of map.keys()) if (el?.isConnected) toVerify.add(el);
+    }
+    for (const rawEl of toVerify) {
+      let el = rawEl;
+      while (el && !el.style) el = el.parentElement;
+      if (!el?.style || !isDrawnCovered(el)) bare += 1;
+    }
+    return { covered: toVerify.size, bare, learned: [], ...(overflow ? { overflow: true } : {}) };
+  }
+  for (const el of hits) {
+    const r = el.getRootNode?.();
+    const Made = (r?.defaultView ?? el.ownerDocument?.defaultView ?? g).CSSStyleSheet;
+    if (r) ensureSheet(r, Made);
+  }
 
   walkRoots(g.document, (root) => {
     const view = root.defaultView ?? root.ownerDocument?.defaultView;
@@ -1820,7 +2099,6 @@ export function coverEchoes(on, forMs, needles) {
       if (!hits.has(el)) { restoreEl(el, saved); map.delete(el); }
     }
   }
-  let bare = 0;
   for (const rawEl of hits) {
     let el = rawEl;
     while (el && !el.style) el = el.parentElement;
@@ -1838,20 +2116,7 @@ export function coverEchoes(on, forMs, needles) {
       }
       map.set(el, saved);
     }
-    try {
-      const look = el.ownerDocument?.defaultView?.getComputedStyle(el);
-      const drawn = Boolean(look?.display) && look.display !== 'none' && (el.getClientRects?.().length ?? 1) > 0;
-      if (drawn) {
-        if (isSvg) {
-          if (look.visibility !== 'hidden' && look.opacity !== '0') bare += 1;
-        } else {
-          const black = look.backgroundColor === 'rgb(0, 0, 0)' || /^rgb\(0, 0, 0\) .*inset/.test(look.boxShadow ?? '');
-          if (!/brightness\(0\)/.test(look.filter ?? '') || !black || !/^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(look.webkitTextFillColor ?? 'transparent')) bare += 1;
-        }
-      }
-    } catch {
-      bare += 1;
-    }
+    if (!isDrawnCovered(el)) bare += 1;
   }
   g.clearTimeout(g[timer]);
   if (forMs) g[timer] = g.setTimeout(off, forMs);
@@ -4025,6 +4290,7 @@ export const ops = {
     const size = stillSize(walk);
     const seen = async (taken) => {
       const drawn = await seenAs(taken, format, quality);
+      if (walk?.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to picture the page safely');
       return { value: { data: drawn, ...(plain === true && drawn !== taken ? { plain: taken } : {}) } };
     };
     if (!clip && !size) return seen(data);

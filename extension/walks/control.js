@@ -64,7 +64,7 @@ async function stillAtSignIn() {
   const plain = taken?.plain && on() ? await asWebp(taken.plain).catch(() => null) : null;
   // After the last read, still the page it paused on as it is told: else the picture and its title may be of the next
   // one, and neither goes.
-  const still = taken && on() ? taken : null;
+  const still = taken && on() && !walk?.secretStoreFull ? taken : null;
   const title = typeof tab?.title === 'string' && tab.title ? { title: redactWalkText(tab.title).slice(0, 200) } : {};
   const message = { event: 'sign-in-page' };
   // Each picture only while the message still fits what the server rejoins: past that the walk would end, without

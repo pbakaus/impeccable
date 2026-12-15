@@ -938,6 +938,7 @@ describe('Live via Loop: the worker and the pill together', () => {
     const keep = w.toLoop.filter((m) => m.type === 'keep');
     assert.deepEqual(keep.map((k) => [k.drawId, k.variantId]), [[draw.drawId, 'v2']]);
     await w.say({ type: 'keepAck', txId: keep[0].txId, outcome: 'applied' });
+    await tick(50);
     assert.deepEqual(replies.filter(([m]) => m.keepAck).map(([, r]) => r), [{}], 'the pill took the ack');
     // Escape ladder: ready -> discard (asking) -> drop pick (picking) -> browse -> passes through to page.
     await page.keyboard.press('Escape');
