@@ -15,6 +15,7 @@ Check these together in each batched look at the render (web: `{{scripts_path}}/
 - **Browser surfaces:** theme text selection, caret, scrollbars, focus rings, underline offset, and tabular numerals from the palette instead of shipping browser defaults. <!-- rule:skill-craft-browser-surfaces -->
 - **Copy:** the product's own language; controls name their action; errors name problem and recovery. Ask before replacing factual copy or adding claims. <!-- rule:skill-copy-design-material -->
 - **Coverage:** every brief requirement present and findable within seconds. <!-- rule:skill-floor-brief-coverage -->
+- **Artifacts:** link `@kit` (pass `repository`) or `@kit/world/<id>`; fonts auto-load.
 
 ## Refuse
 
