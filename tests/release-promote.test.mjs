@@ -68,6 +68,7 @@ function deps(over = {}) {
       throw new Error(`git ${args.join(' ')}`);
     },
     engineVersion: () => V,
+    ...(over.engineIntegrities ? { engineIntegrities: async () => over.engineIntegrities } : {}),
     generated: () => GEN,
     checkEngine: async () => (over.engineMissing ? { ok: false, missing: [{ what: `engine-checksums.txt line for ${V}` }] } : { ok: true, missing: [] }),
     release: async (tag) => (over.missingRelease === tag ? null : { tag_name: tag }),
@@ -156,8 +157,13 @@ describe('promotion pieces', () => {
     assert.ok(!bunLockDiffOk(LOCK_OLD, LOCK_NEW, V, { ...goodIntegrities, '@impeccable/cli-linux-x64': SHA_A }), 'mismatched npm dist.integrity fails');
   });
 
-  it('a branch with a valid @impeccable/cli-* bun.lock update passes gates', async () => {
-    assert.deepEqual(failing(await run({ files: ['package.json', 'bun.lock'] })), []);
+  it('a branch with a valid @impeccable/cli-* bun.lock update passes gates only when npm dist.integrity matches', async () => {
+    const matching = Object.fromEntries(
+      ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64'].map((t) => [`@impeccable/cli-${t}`, SHA_B]),
+    );
+    assert.deepEqual(failing(await run({ files: ['package.json', 'bun.lock'], engineIntegrities: matching })), []);
+    const mismatched = { ...matching, '@impeccable/cli-linux-x64': SHA_A };
+    assert.deepEqual(failing(await run({ files: ['package.json', 'bun.lock'], engineIntegrities: mismatched })), ['branch-diff']);
   });
 
   it('reads GENERATED_PATHS from the sync workflow', () => {

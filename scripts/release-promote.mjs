@@ -311,6 +311,10 @@ export function npmTags(version, {
 } = {}) {
   const runNpm = npm ?? ((args) => {
     const env = { ...process.env };
+    delete env.RELEASE_APP_ID;
+    delete env.RELEASE_APP_PRIVATE_KEY;
+    delete env.GITHUB_TOKEN;
+    delete env.GH_TOKEN;
     if (!token) delete env.NODE_AUTH_TOKEN;
     return execFileSync('npm', args, { encoding: 'utf8', env }).trim();
   });

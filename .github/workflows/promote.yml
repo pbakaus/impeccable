@@ -221,8 +221,12 @@ jobs:
         run: |
           set -euo pipefail
           v="$(npm --version)"
-          node -e 'const [a,b]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&b>=21)?0:1)' "$v" \
-            || npm install -g npm@12.2.3 --ignore-scripts
+          if ! node -e 'const [a,b]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&b>=21)?0:1)' "$v"; then
+            tgz="${RUNNER_TEMP}/npm-12.2.3.tgz"
+            curl -fsSL --proto '=https' --tlsv1.2 https://registry.npmjs.org/npm/-/npm-12.2.3.tgz -o "$tgz"
+            printf '%s  %s\n' 'a2f98d4517bbe89bdca7513a88e78f43a1fd66be1730eaea81f69e18d86d46f3f75d29762e8fdaf42d4de7f8d194b2ebb2a09e9bfa268067591e96796baca7d5' "$tgz" | sha512sum --check -
+            npm install -g "$tgz" --ignore-scripts --offline
+          fi
           npm --version
       # The gates run again first: the approval can come hours after the gates job.
       - name: Promote
@@ -231,8 +235,9 @@ jobs:
           # tokens for pbakaus/impeccable and impeccable-site (scripts/lib/app-token.mjs).
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          # Moving npm's latest tag needs a publish token: trusted publishing covers
-          # only `npm publish`. Without one the run stops and names the one command.
+          # Optional fallback token; npm >= 11.21.0 uses OIDC trusted publishing
+          # for dist-tag when enabled on npmjs.com. Without either, the run stops
+          # and names the one command.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |

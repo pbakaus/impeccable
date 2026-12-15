@@ -27,7 +27,7 @@
 
 import { createHash } from 'node:crypto';
 import { checkRecorded } from './release-publish-skill.mjs';
-import { CHECKSUM_COPY_RE, bunLockDiffOk } from './release-gates.mjs';
+import { CHECKSUM_COPY_RE, bunLockDiffOk, fetchEngineIntegrities } from './release-gates.mjs';
 import { ENGINE_TARGETS } from './fetch-engine.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +35,7 @@ import fs from 'node:fs';
 import { github, until, NeedsPerson, mergeOrEnqueue } from './release-pro.mjs';
 import { releaseToken } from './lib/app-token.mjs';
 
+export { fetchEngineIntegrities };
 export const IMPECCABLE = 'pbakaus/impeccable';
 export const SITE = 'renaissance-geek-inc/impeccable-site';
 export const POINTER = 'published-skill-beta.json';
@@ -48,25 +49,6 @@ const blobSha = (text) => {
   const buf = Buffer.from(text);
   return createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${buf.length}\0`), buf])).digest('hex');
 };
-
-/** Fetch published npm dist.integrity (sha512 SRI) for all five @impeccable/cli-<target>@<engine> packages. */
-export async function fetchEngineIntegrities(engine, { fetchImpl = fetch } = {}) {
-  if (!VERSION_RE.test(engine ?? '')) throw new Error(`invalid engine version: ${engine}`);
-  const out = {};
-  for (const target of ENGINE_TARGETS) {
-    const pkg = `@impeccable/cli-${target}`;
-    const url = `https://registry.npmjs.org/${encodeURIComponent(pkg)}/${encodeURIComponent(engine)}`;
-    const res = await fetchImpl(url, { headers: { 'cache-control': 'no-cache', 'user-agent': 'impeccable-release' } });
-    if (!res.ok) throw new Error(`failed to fetch npm metadata for ${pkg}@${engine}: HTTP ${res.status}`);
-    const doc = await res.json();
-    const integrity = doc?.dist?.integrity;
-    if (typeof integrity !== 'string' || !SRI_SHA512_RE.test(integrity)) {
-      throw new Error(`missing or invalid dist.integrity for ${pkg}@${engine}`);
-    }
-    out[pkg] = integrity;
-  }
-  return out;
-}
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
