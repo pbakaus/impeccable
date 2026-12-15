@@ -698,6 +698,130 @@ fn extract_spring_params(val: &Value) -> Option<(f64, f64, f64)> {
     Some((mass, stiffness, damping))
 }
 
+fn resolve_copy_option_text(param: &Value, chosen: &Value) -> Option<String> {
+    let opts = param.get("options")?.as_array()?;
+    let norm: Vec<(usize, Value, String)> = opts
+        .iter()
+        .enumerate()
+        .map(|(idx, o)| {
+            if let Some(s) = o.as_str() {
+                (idx, Value::from(idx as u64), s.to_string())
+            } else {
+                let text = o
+                    .get("text")
+                    .or_else(|| o.get("value"))
+                    .map(js_string)
+                    .unwrap_or_default();
+                let val = o
+                    .get("value")
+                    .cloned()
+                    .unwrap_or_else(|| Value::from(idx as u64));
+                (idx, val, text)
+            }
+        })
+        .collect();
+    if let Some((_, _, t)) = norm.iter().find(|(_, v, _)| v == chosen) {
+        return Some(t.clone());
+    }
+    let chosen_str = js_string(chosen);
+    if let Some((_, _, t)) = norm.iter().find(|(_, _, txt)| *txt == chosen_str) {
+        return Some(t.clone());
+    }
+    if let Some(idx) = chosen.as_u64() {
+        if let Some((_, _, t)) = norm.iter().find(|(i, _, _)| *i as u64 == idx) {
+            return Some(t.clone());
+        }
+    }
+    None
+}
+
+fn escape_markup_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn replace_first_matching_element_text(markup: &str, selector: &str, new_text: &str) -> String {
+    let escaped = escape_markup_text(new_text);
+    for raw_part in selector.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let pattern = if let Some(id) = part.strip_prefix('#') {
+            format!(
+                r#"(?is)(<([a-z][a-z0-9-]*)\b[^>]*\bid\s*=\s*["']{}["'][^>]*>)([^<]*)(</\2\s*>)"#,
+                regex::escape(id)
+            )
+        } else if let Some(cls) = part.strip_prefix('.') {
+            format!(
+                r#"(?is)(<([a-z][a-z0-9-]*)\b[^>]*\bclass\s*=\s*["'][^"']*\b{}\b[^"']*["'][^>]*>)([^<]*)(</\2\s*>)"#,
+                regex::escape(cls)
+            )
+        } else {
+            let tag = part
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect::<String>();
+            if tag.is_empty() {
+                continue;
+            }
+            format!(
+                r#"(?is)(<{}\b[^>]*>)([^<]*)(</{}\s*>)"#,
+                regex::escape(&tag),
+                regex::escape(&tag)
+            )
+        };
+        if let Ok(re) = Regex::new(&pattern) {
+            if let Some(caps) = re.captures(markup) {
+                let whole = caps.get(0).unwrap();
+                let open = caps.get(1).unwrap().as_str();
+                let close = caps.get(caps.len() - 1).unwrap().as_str();
+                let mut out = String::with_capacity(markup.len() + escaped.len());
+                out.push_str(&markup[..whole.start()]);
+                out.push_str(open);
+                out.push_str(&escaped);
+                out.push_str(close);
+                out.push_str(&markup[whole.end()..]);
+                return out;
+            }
+        }
+    }
+    markup.to_string()
+}
+
+/// Apply chosen `kind: "copy"` (Headline Duel) parameter text directly into
+/// accepted component markup (Svelte / Vue) so chosen headlines survive reload.
+pub fn bake_copy_params_in_markup(
+    markup: &str,
+    params: &[Value],
+    values: &Map<String, Value>,
+) -> String {
+    let mut out = markup.to_string();
+    for param in params {
+        if param.get("kind").and_then(Value::as_str) != Some("copy") {
+            continue;
+        }
+        let Some(id) = param.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let chosen = match values.get(id).or_else(|| param.get("default")) {
+            Some(v) => v,
+            None => continue,
+        };
+        let Some(text) = resolve_copy_option_text(param, chosen) else {
+            continue;
+        };
+        let selector = param
+            .get("selector")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("h1, h2");
+        out = replace_first_matching_element_text(&out, selector, &text);
+    }
+    out
+}
+
 struct Chosen {
     id: String,
     kind: String,
@@ -1193,5 +1317,17 @@ mod tests {
         assert!(out.contains(&format!("animation-duration: {dur_bouncy}ms")));
         assert!(out.contains("letter-spacing: -0.03em"));
         assert!(!out.contains("letter-spacing: 0;"));
+
+        let copy_params: Vec<Value> = serde_json::from_str(
+            r#"[{"id":"headline","kind":"copy","selector":"h1","default":0,"options":[{"value":1,"text":"First"},{"value":0,"text":"Second & Better"}]}]"#,
+        )
+        .unwrap();
+        let copy_vals: Map<String, Value> = serde_json::from_str(r#"{"headline":0}"#).unwrap();
+        let baked_markup = bake_copy_params_in_markup(
+            "<section><h1>Original</h1></section>",
+            &copy_params,
+            &copy_vals,
+        );
+        assert_eq!(baked_markup, "<section><h1>Second &amp; Better</h1></section>");
     }
 }

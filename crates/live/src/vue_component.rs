@@ -1,6 +1,8 @@
 //! Vue acceptance is compiler-validated before any source write. Existing
 //! scripts and global styles are never reconstructed from a preview SFC.
-use crate::accept_css::{bake_param_values, parse_stylesheet, reconcile_css, CssNode};
+use crate::accept_css::{
+    bake_copy_params_in_markup, bake_param_values, parse_stylesheet, reconcile_css, CssNode,
+};
 use crate::accept_verify::verify_accepted_source;
 use crate::svelte_component::{reindent_preserving_structure, sanitize_accepted_component_css};
 use crate::util::{jsp, safe_read};
@@ -490,7 +492,10 @@ pub fn inline_vue_component_accept(
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
     let params = params[variant].as_array().cloned().unwrap_or_default();
-    css = bake_param_values(&css, &params, values.unwrap_or(&Map::new()));
+    let empty_vals = Map::new();
+    let vals = values.unwrap_or(&empty_vals);
+    let markup = bake_copy_params_in_markup(&markup, &params, vals);
+    css = bake_param_values(&css, &params, vals);
     if !safe_variant_css(&parse_stylesheet(&css)) {
         return Err("Vue variant CSS must stay component-scoped; global selectors and global at-rules are unsupported".into());
     }

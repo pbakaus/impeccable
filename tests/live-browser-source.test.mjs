@@ -1720,6 +1720,7 @@ function tuneHarness(params) {
     document: { createElement: node, createElementNS: (_ns, tag) => node(tag) },
     el: (tag, style) => Object.assign(node(tag), { style }),
     getComputedStyle: () => ({ lineHeight: '40px' }),
+    window: { matchMedia: () => ({ matches: false }) },
     requestAnimationFrame: (fn) => fn(),
     getVisibleVariantEl: () => variant, parseVariantParams: () => params,
     applyParamValue: (target, p, value) => { target.values[p.id] = value; },
@@ -1728,7 +1729,7 @@ function tuneHarness(params) {
   };
   const names = [
     'normalizeSpringValue', 'isSpringValue', 'solveSpringLinear',
-    'normalizeCopyOptions', 'resolveCopyTarget',
+    'normalizeCopyOptions', 'findCopyOption', 'resolveCopyTarget',
     'applyParamDefaults', 'rememberSavedParamValues', 'keptParamValuesForVisibleVariant', 'noteParamEdited',
     'isValidSavedParamValue', 'applySavedParamValues', 'applySavedSessionMeta',
     'formatRangeValue', 'buildParamsPanel', 'openTunePopover', 'closeTunePopover', 'refreshParamsPanel',
@@ -2154,6 +2155,20 @@ describe('Physics Sliders and Headline Duel', () => {
     h.api.closeTunePopover();
     h.api.openTunePopover();
     assert.equal(h.context.paramsCurrentValues.motion.damping, 40);
+
+    // Replay spring button triggers a visible WAAPI spring preview when no CSS animation is running.
+    const animatedCalls = [];
+    const childEl = {
+      animate(frames, opts) { animatedCalls.push({ frames, opts }); },
+      getAnimations: () => [],
+    };
+    h.variant.firstElementChild = childEl;
+    h.variant.getAnimations = () => [];
+    const replayBtn = h.body.children[0].children[3];
+    h.fire(replayBtn, 'click');
+    assert.equal(animatedCalls.length, 1);
+    assert.match(animatedCalls[0].opts.easing, /^linear\(0,/);
+    assert.ok(animatedCalls[0].opts.duration >= 120);
   });
 
   it('swaps copy candidates safely via textContent and preserves Headline Duel picks', () => {
@@ -2176,7 +2191,7 @@ describe('Physics Sliders and Headline Duel', () => {
     h.variant.querySelector = (sel) => (sel === 'h1' ? h1 : null);
     // Run the real applyParamValue against our mock variant + h1.
     const realApply = runInNewContext(
-      `${overlayFunctions(['normalizeSpringValue', 'isSpringValue', 'solveSpringLinear', 'normalizeCopyOptions', 'resolveCopyTarget', 'applyParamValue'])}\napplyParamValue`,
+      `${overlayFunctions(['normalizeSpringValue', 'isSpringValue', 'solveSpringLinear', 'normalizeCopyOptions', 'findCopyOption', 'resolveCopyTarget', 'applyParamValue'])}\napplyParamValue`,
       { svelteComponentSession: null, currentSessionId: 's1', visibleVariant: 1, updateVariantStateStylesheet() {} },
     );
     h.context.applyParamValue = (target, p, val) => {
@@ -2202,5 +2217,35 @@ describe('Physics Sliders and Headline Duel', () => {
     h.api.closeTunePopover();
     h.api.openTunePopover();
     assert.equal(h.context.paramsCurrentValues.headline, 1);
+  });
+
+  it('prefers explicit copy option values over array index and matches root variant elements', () => {
+    const param = {
+      id: 'cta',
+      kind: 'copy',
+      selector: 'h1',
+      default: 0,
+      options: [
+        { value: 1, text: 'First entry with value 1' },
+        { value: 0, text: 'Second entry with value 0' },
+      ],
+    };
+    const rootH1 = {
+      values: {},
+      attrs: {},
+      textContent: 'Original',
+      matches: (sel) => sel === 'h1',
+      querySelector: () => null,
+      hasAttribute(k) { return Object.hasOwn(this.attrs, k); },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      removeAttribute(k) { delete this.attrs[k]; },
+    };
+    const realApply = runInNewContext(
+      `${overlayFunctions(['normalizeSpringValue', 'isSpringValue', 'solveSpringLinear', 'normalizeCopyOptions', 'findCopyOption', 'resolveCopyTarget', 'applyParamValue'])}\napplyParamValue`,
+      { svelteComponentSession: null, currentSessionId: 's1', visibleVariant: 1, updateVariantStateStylesheet() {} },
+    );
+    realApply(rootH1, param, 0);
+    assert.equal(rootH1.textContent, 'Second entry with value 0');
+    assert.equal(rootH1.attrs['data-impeccable-copy-orig'], 'Original');
   });
 });

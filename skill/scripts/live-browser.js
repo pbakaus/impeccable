@@ -3342,11 +3342,20 @@
     });
   }
 
+  function findCopyOption(opts, value) {
+    return opts.find(o => o.value === value)
+      || opts.find(o => o.text === value)
+      || opts.find(o => o.index === value)
+      || null;
+  }
+
   function resolveCopyTarget(variantEl, param) {
     if (!variantEl) return null;
     const sel = (typeof param.selector === 'string' && param.selector.trim()) ? param.selector.trim() : 'h1, h2';
     try {
-      return variantEl.querySelector(sel);
+      return (typeof variantEl.matches === 'function' && variantEl.matches(sel))
+        ? variantEl
+        : variantEl.querySelector(sel);
     } catch {
       return null;
     }
@@ -3363,7 +3372,7 @@
       variantEl.setAttribute(attr, String(value));
     } else if (param.kind === 'copy') {
       const opts = normalizeCopyOptions(param);
-      const picked = opts.find(o => o.value === value || o.index === value || o.text === value) || opts[0];
+      const picked = findCopyOption(opts, value) || opts[0];
       if (picked) {
         variantEl.setAttribute(attr, String(picked.value));
         const target = resolveCopyTarget(variantEl, param);
@@ -3449,7 +3458,7 @@
     }
     if (p.kind === 'copy') {
       const opts = normalizeCopyOptions(p);
-      return opts.some(o => o.value === value || o.index === value || o.text === value);
+      return findCopyOption(opts, value) !== null;
     }
     return false;
   }
@@ -3672,11 +3681,24 @@
         replayBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           if (!variantEl) return;
+          const solved = solveSpringLinear(cur.mass, cur.stiffness, cur.damping);
           const replayAttr = 'data-p-' + p.id + '-replay';
           variantEl.setAttribute(replayAttr, '1');
           void variantEl.offsetWidth;
+          let restarted = false;
           if (typeof variantEl.getAnimations === 'function') {
-            variantEl.getAnimations({ subtree: true }).forEach(a => { try { a.cancel(); a.play(); } catch {} });
+            const anims = variantEl.getAnimations({ subtree: true });
+            anims.forEach(a => { try { a.cancel(); a.play(); restarted = true; } catch {} });
+          }
+          const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+          const animTarget = variantEl.firstElementChild || variantEl;
+          if (!restarted && !reduced && typeof animTarget.animate === 'function') {
+            try {
+              animTarget.animate(
+                [{ transform: 'translateY(12px) scale(0.98)' }, { transform: 'translateY(0) scale(1)' }],
+                { duration: solved.durationMs, easing: solved.easing },
+              );
+            } catch {}
           }
           requestAnimationFrame(() => variantEl.removeAttribute(replayAttr));
         });
@@ -3697,7 +3719,7 @@
           }
           readout.textContent = opt.text.length + ' chars' + lines;
         };
-        const activeOpt = opts.find(o => o.value === value || o.index === value || o.text === value) || opts[0];
+        const activeOpt = findCopyOption(opts, value) || opts[0];
         if (activeOpt) measureCopy(activeOpt);
 
         const duelList = el('div', {
