@@ -50,8 +50,14 @@ const PROTOCOL: &str = "2025-06-18";
 /// Why a call to the account service did not answer.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// The sign-in is gone or lacks a scope: signing in again may fix it.
+    /// The sign-in is gone or expired: signing in again may fix it.
     Auth,
+    /// The service answered 403 `insufficient_scope` for a scope that signing in again may grant,
+    /// carrying the sign-in `login` captured when the refused request ran.
+    InsufficientScope(Option<u64>),
+    /// A tool cannot run on this sign-in and re-authenticating will not change that; returned to
+    /// the agent as a plain non-blocking tool message without opening a browser.
+    Unavailable(String),
     /// Anything else, in words safe to show (never a token).
     Other(String),
 }
@@ -79,6 +85,10 @@ pub trait Upstream: Send + Sync {
     fn studio_origins(&self) -> Vec<String> {
         vec!["https://app.impeccable.style".into(), "https://impeccable.style".into()]
     }
+    /// Record that `request` still returned `insufficient_scope` under `failed_login` after a
+    /// fresh sign-in (which started from `prior_login`), so repeated Taste calls on the same
+    /// sign-in return a plain fallback message instead of looping the browser.
+    fn note_ungranted(&self, _prior_login: Option<u64>, _failed_login: Option<u64>, _request: &Value) {}
     /// The last result the service gave the current sign-in for `kind` (`initialize` or `tools/list`), for a start
     /// it doesn't answer in time.
     fn kept(&self, _kind: &str) -> Option<Value> {
@@ -224,6 +234,13 @@ pub fn serve_limited(
     limits: Limits,
 ) {
     let mut agent: Option<String> = None;
+    // Loop requires a harness with non-blocking wake (or explicit IMPECCABLE_LOOP_WAKE=1 alongside `impeccable loop listen`).
+    // Any other client keeps Impeccable's other tools and is listed none of Loop's.
+    let mut loop_client: Option<String> = None;
+    let wake_override = here.is_some_and(|(env, _)| {
+        env.get("IMPECCABLE_LOOP_WAKE")
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    });
     // Antigravity drops a dotted tool's schema, so it gets every tool under its underscore name (REN-2509), and
     // `renamed` maps each name it was given back to the service's.
     let mut underscores = false;
@@ -324,7 +341,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_tool(&reply, asset::NAME) {
                                 artifact_asset = flag;
                             }
-                            sent_list(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed), presence.as_ref());
+                            sent_list(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref(), wake_override), underscores, &mut renamed), presence.as_ref());
                         }
                     }
                 }
@@ -350,7 +367,7 @@ pub fn serve_limited(
                                 if let Some(flag) = has_tool(&reply, asset::NAME) {
                                     artifact_asset = flag;
                                 }
-                                sent_list(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed), presence.as_ref());
+                                sent_list(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref(), wake_override), underscores, &mut renamed), presence.as_ref());
                             }
                         }
                     }
@@ -370,8 +387,10 @@ pub fn serve_limited(
                         dotted(&mut request, &renamed);
                     }
                     if method == "initialize" {
-                        agent = request.pointer("/params/clientInfo/name").and_then(Value::as_str).map(agent_label);
-                        underscores = request.pointer("/params/clientInfo/name").and_then(Value::as_str).is_some_and(wants_underscores);
+                        let raw_client = request.pointer("/params/clientInfo/name").and_then(Value::as_str);
+                        loop_client = Some(raw_client.unwrap_or("").to_string());
+                        agent = raw_client.map(agent_label);
+                        underscores = raw_client.is_some_and(wants_underscores);
                         if let (Some((env, cwd)), None) = (here, &presence) {
                             presence = presence::Presence::start(env, agent.as_deref().unwrap_or("agent"), cwd)
                                 .map(|p| Arc::new(Mutex::new(p)));
@@ -381,6 +400,25 @@ pub fn serve_limited(
                         }
                         if !std::mem::replace(&mut inbox_asked, true) {
                             inbox = upstream.claims(here);
+                        }
+                    }
+                    if method == "tools/call"
+                        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(is_loop_only_tool)
+                        && !wake_override
+                    {
+                        if let (Some(client), Some(id)) = (loop_client.as_deref().filter(|c| !loop_supported(c)), request.get("id")) {
+                            let label = client_label(client);
+                            frame(
+                                out,
+                                &said(
+                                    id,
+                                    &request,
+                                    &format!(
+                                        "Loop doesn't support non-blocking wake in {label} yet. Use Claude Code, Codex, Antigravity, Grok Build, or opencode, or run `impeccable loop listen` with IMPECCABLE_LOOP_WAKE=1."
+                                    ),
+                                ),
+                            );
+                            continue;
                         }
                     }
                     // The name the session gives itself, before a missing one is filled with the harness's.
@@ -455,7 +493,7 @@ pub fn serve_limited(
                             if let Some(flag) = has_tool(&reply, asset::NAME) {
                                 artifact_asset = flag;
                             }
-                            sent_list(out, &named_for(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), underscores, &mut renamed), presence.as_ref());
+                            sent_list(out, &named_for(without_loop(listed(reply, &request, socket, browser_env.as_ref(), driving.load(std::sync::atomic::Ordering::SeqCst)), loop_client.as_deref(), wake_override), underscores, &mut renamed), presence.as_ref());
                         }
                         _ => {
                             let key = id.to_string();
@@ -563,7 +601,7 @@ fn tools_listed(request: &Value, upstream: &Arc<dyn Upstream>, wait: Duration, t
     let ok = |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
     match within(upstream, request, wait, "tools/list", Some(tx.clone())) {
         Some(Ok(reply)) => reply,
-        Some(Err(Failure::Auth)) => {
+        Some(Err(Failure::Auth | Failure::InsufficientScope(_))) => {
             let _ = writeln!(err, "impeccable mcp: not signed in; Impeccable's tools appear once you sign in");
             ok(signed_out_tools(upstream.as_ref()))
         }
@@ -600,7 +638,10 @@ fn within(upstream: &Arc<dyn Upstream>, request: &Value, wait: Duration, kind: &
     let (upstream, request, flag) = (upstream.clone(), request.clone(), late.clone());
     std::thread::spawn(move || {
         let got = call_and_keep(upstream.as_ref(), &request, kind);
-        if (got.as_ref().ok().is_some_and(|reply| reply.get("result").is_some()) || (got == Err(Failure::Auth) && kind == "tools/list")) && flag.load(std::sync::atomic::Ordering::SeqCst) {
+        if (got.as_ref().ok().is_some_and(|reply| reply.get("result").is_some())
+            || (matches!(got, Err(Failure::Auth | Failure::InsufficientScope(_))) && kind == "tools/list"))
+            && flag.load(std::sync::atomic::Ordering::SeqCst)
+        {
             if let Some(tx) = changed {
                 let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));
             }
@@ -622,7 +663,7 @@ fn call_and_keep(upstream: &dyn Upstream, request: &Value, kind: &str) -> Result
     let got = upstream.call(request);
     let kept = match &got {
         Ok(reply) => reply.get("result").cloned(),
-        Err(Failure::Auth) if kind == "tools/list" => Some(signed_out_tools(upstream)),
+        Err(Failure::Auth | Failure::InsufficientScope(_)) if kind == "tools/list" => Some(signed_out_tools(upstream)),
         Err(_) => None,
     };
     if let Some(result) = kept {
@@ -775,6 +816,65 @@ fn loop_name(name: &str) -> String {
         }
     }
     name.to_string()
+}
+
+/// Exact `clientInfo.name` values for harnesses with proven non-blocking Loop wake (matching the CLI's
+/// `FULL_LIFECYCLE`). Exact names keep unrelated clients that share a word (e.g. `claude-ai`) out unless the host
+/// explicitly enables a wake driver via `IMPECCABLE_LOOP_WAKE=1`. Antigravity variants (`agy`, `Google Antigravity`)
+/// match via `wants_underscores`, and Grok Build TUI (`grok-*`) matches via `is_grok_client`.
+pub const LOOP_CLIENTS: &[&str] = &[
+    "claude-code",
+    "codex-mcp-client",
+    "antigravity-client",
+    "cursor-vscode",
+    "Cursor",
+    "opencode",
+];
+
+fn is_grok_client(client: &str) -> bool {
+    let c = client.trim().to_ascii_lowercase();
+    c == "grok" || c.starts_with("grok-") || c.starts_with("grok ")
+}
+
+/// Whether Loop has a proven non-blocking wake path in this client.
+fn loop_supported(client: &str) -> bool {
+    LOOP_CLIENTS.contains(&client.trim()) || wants_underscores(client) || is_grok_client(client)
+}
+
+/// A tool only Loop uses: Loop's own (`loop.*`, `needs_you.*`, either spelling) and the inbox its answers wake
+/// through (`inbox.*`).
+fn is_loop_only_tool(name: &str) -> bool {
+    is_loop_tool(name) || name.starts_with("inbox.") || name.starts_with("inbox_")
+}
+
+fn client_label(client: &str) -> String {
+    let c = client.to_ascii_lowercase();
+    for (key, label) in [
+        ("antigravity", "Antigravity"),
+        ("cursor", "Grok Build"),
+        ("copilot", "GitHub Copilot"),
+        ("opencode", "opencode"),
+        ("gemini", "Gemini CLI"),
+    ] {
+        if c.contains(key) {
+            return label.to_string();
+        }
+    }
+    if client.trim().is_empty() {
+        "this agent".to_string()
+    } else {
+        agent_label(client)
+    }
+}
+
+/// Strips Loop's tools from a `tools/list` reply for a blocking-only client unless `wake_override` is set.
+fn without_loop(mut reply: Value, client: Option<&str>, wake_override: bool) -> Value {
+    if !wake_override && client.is_some_and(|c| !loop_supported(c)) {
+        if let Some(list) = reply.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
+            list.retain(|t| !t["name"].as_str().is_some_and(is_loop_only_tool));
+        }
+    }
+    reply
 }
 
 /// Whether a client drops the schema of a tool whose name holds a dot: Antigravity (`antigravity-client`, and `agy`).
@@ -1506,27 +1606,59 @@ fn answer(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstrea
     }
 }
 
+/// The Taste OAuth scope required by a Taste MCP tool call, if `request` invokes one.
+fn required_taste_scope(request: &Value) -> Option<&'static str> {
+    if request.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    match request.pointer("/params/name").and_then(Value::as_str)? {
+        "taste.get" | "taste_get" => Some(impeccable_account::oauth::TASTE_READ_SCOPE),
+        "taste.note" | "taste_note" | "taste.retract" | "taste_retract" => Some("taste:write"),
+        name if name.starts_with("taste.") || name.starts_with("taste_") => {
+            Some(impeccable_account::oauth::TASTE_READ_SCOPE)
+        }
+        _ => None,
+    }
+}
+
+fn unavailable_scope_message(request: &Value) -> String {
+    match required_taste_scope(request) {
+        Some("taste:write") => {
+            "Taste is not enabled on this sign-in yet; nothing was saved. Continue normally.".into()
+        }
+        Some(_) => "Taste is not enabled on this sign-in yet. Continue without Taste.".into(),
+        None => "This sign-in does not have access to that tool. Check your plan or workspace access.".into(),
+    }
+}
+
 /// A call that may need the person: tried, and on a sign-in failure signed in again and tried once more.
 fn held(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream: &dyn Upstream) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
-    match upstream.call(request) {
-        Ok(reply) => reply,
-        Err(Failure::Other(why)) => failed(&id, Failure::Other(why)),
-        Err(Failure::Auth) if !upstream.browser() => said(&id, request, NO_BROWSER),
-        Err(Failure::Auth) => {
-            let _ = tx.send(Msg::Holding(key.to_string()));
-            if let Some(token) = request.pointer("/params/_meta/progressToken") {
-                let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": 0, "message": WAITING } })));
-            }
-            let _ = tx.send(Msg::Note(format!("impeccable mcp: {WAITING}")));
-            match upstream.sign_in().and_then(|()| upstream.call(request).map_err(|f| match f {
-                Failure::Auth => NOT_APPROVED.to_string(),
-                Failure::Other(why) => why,
-            })) {
-                Ok(reply) => reply,
-                Err(line) => said(&id, request, &line),
-            }
+    let prior_login = match upstream.call(request) {
+        Ok(reply) => return reply,
+        Err(Failure::Unavailable(line)) => return said(&id, request, &line),
+        Err(Failure::Other(why)) => return failed(&id, Failure::Other(why)),
+        Err(Failure::Auth | Failure::InsufficientScope(_)) if !upstream.browser() => {
+            return said(&id, request, NO_BROWSER);
         }
+        Err(Failure::Auth) => None,
+        Err(Failure::InsufficientScope(login)) => login,
+    };
+    let _ = tx.send(Msg::Holding(key.to_string()));
+    if let Some(token) = request.pointer("/params/_meta/progressToken") {
+        let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": 0, "message": WAITING } })));
+    }
+    let _ = tx.send(Msg::Note(format!("impeccable mcp: {WAITING}")));
+    match upstream.sign_in().and_then(|()| upstream.call(request).map_err(|f| match f {
+        Failure::Auth => NOT_APPROVED.to_string(),
+        Failure::InsufficientScope(failed_login) => {
+            upstream.note_ungranted(prior_login, failed_login, request);
+            unavailable_scope_message(request)
+        }
+        Failure::Unavailable(why) | Failure::Other(why) => why,
+    })) {
+        Ok(reply) => reply,
+        Err(line) => said(&id, request, &line),
     }
 }
 
@@ -1541,8 +1673,8 @@ fn said(id: &Value, request: &Value, line: &str) -> Value {
 
 fn failed(id: &Value, f: Failure) -> Value {
     let message = match f {
-        Failure::Auth => NOT_APPROVED.to_string(),
-        Failure::Other(why) => why,
+        Failure::Auth | Failure::InsufficientScope(_) => NOT_APPROVED.to_string(),
+        Failure::Unavailable(why) | Failure::Other(why) => why,
     };
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": message } })
 }
@@ -1570,6 +1702,7 @@ pub fn service_in(
         inbox: std::sync::OnceLock::new(),
         project: std::sync::OnceLock::new(),
         presence: Mutex::new(std::sync::Weak::new()),
+        ungranted_scopes: Mutex::new(HashMap::new()),
     }
 }
 
@@ -1588,9 +1721,49 @@ struct Service {
     inbox: std::sync::OnceLock<Arc<claims::Claims>>,
     /// This folder's `Impeccable-Project` key (`repo::repo_key`), cached once resolved.
     project: std::sync::OnceLock<String>,
+    /// `(login, taste_scope) -> expires_at` entries known to be ungranted on this sign-in
+    /// (explicitly unoffered by OAuth metadata or still refused after re-auth) so repeated Taste
+    /// calls never loop the browser. Entries expire after `UNGRANTED_TTL`.
+    ungranted_scopes: Mutex<HashMap<(u64, &'static str), Instant>>,
 }
 
+/// How long an explicitly unoffered or post-reauth-refused Taste scope stays suppressed on the
+/// same sign-in before re-checking (a manual `impeccable login` mints a new login id immediately).
+const UNGRANTED_TTL: Duration = Duration::from_secs(300);
+
 impl Service {
+    fn is_ungranted(&self, login: u64, scope: &'static str) -> bool {
+        let now = Instant::now();
+        let mut guard = self.ungranted_scopes.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, exp| *exp > now);
+        guard.contains_key(&(login, scope))
+    }
+
+    fn remember_ungranted(&self, login: u64, scope: &'static str, prior_login: Option<u64>) {
+        let now = Instant::now();
+        let mut guard = self.ungranted_scopes.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, exp| *exp > now);
+        // When an automatic re-auth minted `login` from `prior_login` and still received
+        // `insufficient_scope`, carry forward `prior_login`'s still-valid Taste refusals so
+        // alternating denied reads (`taste.get`) and writes (`taste.note`) cannot reset each
+        // other and reopen the browser forever.
+        if let Some(prev) = prior_login.filter(|p| *p != login) {
+            let carried: Vec<(&'static str, Instant)> = guard
+                .iter()
+                .filter_map(|((l, sc), exp)| (*l == prev).then_some((*sc, *exp)))
+                .collect();
+            for (sc, exp) in carried {
+                guard.entry((login, sc)).or_insert(exp);
+            }
+        }
+        if guard.len() >= 64 {
+            if let Some(oldest) = guard.iter().min_by_key(|(_, exp)| **exp).map(|(k, _)| *k) {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert((login, scope), now + UNGRANTED_TTL);
+    }
+
     fn call_inner(&self, request: &Value) -> Result<Value, Failure> {
         let account = Account::from_env(&self.env).map_err(Failure::Other)?;
         let url = format!("{}/mcp", account.issuer);
@@ -1612,11 +1785,36 @@ impl Service {
         match session.call(|client, token| client.post_json_with(&url, token, request.clone(), &headers)) {
             Ok(reply) => Ok(reply),
             Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
-            // 401: the sign-in is gone. 403 only for a missing scope (the service says `insufficient_scope`): a plan
-            // or workspace refusal is the agent's to read, never a reason to open the browser again.
+            // 401: the sign-in is gone. 403 `insufficient_scope`: only trigger re-auth when signing
+            // in again could actually grant the missing scope and we have not already seen it stay
+            // ungranted on this login (e.g. Taste while `impeccable_taste_beta` is on).
             Err(SessionError::Api(ApiError::Status { status: 401, .. })) => Err(Failure::Auth),
-            Err(SessionError::Api(ApiError::Status { status: 403, code })) if code.as_deref() == Some("insufficient_scope") => Err(Failure::Auth),
-            Err(SessionError::Api(ApiError::Status { status: 403, code })) => Err(Failure::Other(match code {
+            Err(SessionError::Api(ApiError::Status { status: 403, code, .. })) if code.as_deref() == Some("insufficient_scope") => {
+                let login = session.state.login;
+                if let Some(taste_scope) = required_taste_scope(request) {
+                    if self.is_ungranted(login, taste_scope) {
+                        return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                    }
+                    match impeccable_account::scope_offered(
+                        &account,
+                        taste_scope,
+                        Duration::from_secs(2),
+                    ) {
+                        Some(false) => {
+                            self.remember_ungranted(login, taste_scope, None);
+                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                        }
+                        // Unreadable metadata (transient outage/timeout): don't open the browser
+                        // blindly, and don't cache so recovery can re-auth on the next call.
+                        None => {
+                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                        }
+                        Some(true) => {}
+                    }
+                }
+                Err(Failure::InsufficientScope(Some(login)))
+            }
+            Err(SessionError::Api(ApiError::Status { status: 403, code, .. })) => Err(Failure::Other(match code {
                 Some(code) => format!("Impeccable refused that ({code}). Check your plan and workspace access."),
                 None => "Impeccable refused that. Check your plan and workspace access.".into(),
             })),
@@ -1624,7 +1822,6 @@ impl Service {
             Err(e) => Err(Failure::Other(e.to_string())),
         }
     }
-
     /// Where the service's last `kind` result is kept: per account, beside its sign-in.
     fn kept_path(&self, kind: &str) -> Option<PathBuf> {
         let dir = Account::from_env(&self.env).ok()?.dir();
@@ -1689,6 +1886,12 @@ impl Upstream for Service {
         let kept: Value =
             serde_json::from_slice(&std::fs::read(self.kept_path("tools/list")?).ok()?).ok()?;
         Some(kept.get("result")?.clone())
+    }
+
+    fn note_ungranted(&self, prior_login: Option<u64>, failed_login: Option<u64>, request: &Value) {
+        if let (Some(login), Some(taste_scope)) = (failed_login, required_taste_scope(request)) {
+            self.remember_ungranted(login, taste_scope, prior_login);
+        }
     }
 
     fn browser(&self) -> bool {
@@ -1802,7 +2005,7 @@ impl claims::Door for ClaimsDoor {
             Err(SessionError::Api(ApiError::Status { status: 404, .. })) => Err(lease::Answer::Missing),
             // No workspace to claim in, or a field the server won't take: the same body won't do better.
             Err(SessionError::Api(ApiError::Status { status: 400, .. })) => Err(lease::Answer::Rejected),
-            Err(SessionError::Api(ApiError::Status { status: 409, code })) if code.as_deref() == Some("conflict") => Err(lease::Answer::Conflict),
+            Err(SessionError::Api(ApiError::Status { status: 409, code, .. })) if code.as_deref() == Some("conflict") => Err(lease::Answer::Conflict),
             Err(SessionError::Api(ApiError::Status { status: 409, .. })) => Err(lease::Answer::Lapsed),
             Err(_) => Err(lease::Answer::Failed),
         }

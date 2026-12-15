@@ -402,7 +402,7 @@ pub(crate) fn failure(id: &str, e: &SessionError, env: &std::collections::HashMa
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {
             format!("Your sign-in expired. {run}\n")
         }
-        SessionError::Api(ApiError::Status { status: 403, code })
+        SessionError::Api(ApiError::Status { status: 403, code, .. })
             if code.as_deref() == Some("insufficient_scope") =>
         {
             format!("Using a world needs a fresh sign-in. {run}\n")

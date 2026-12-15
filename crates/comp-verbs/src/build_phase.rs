@@ -1452,7 +1452,13 @@ fn native_frame_supported(receipt: &Value) -> bool {
     area >= core[2] * core[3] * (1. - 1e-9)
 }
 
-fn finish_native_capture(io: &Io, out_dir: &str, gate: &mut Gate, native: &NativeCapture) {
+fn finish_native_capture(
+    io: &Io,
+    out_dir: &str,
+    gate: &mut Gate,
+    native: &NativeCapture,
+    reflow_frame: Option<&str>,
+) {
     let mut additions = Vec::new();
     if let Err(e) = native.capture.verify_current() {
         additions.push(format!(
@@ -1460,9 +1466,10 @@ fn finish_native_capture(io: &Io, out_dir: &str, gate: &mut Gate, native: &Nativ
         ));
     }
     for frame in &native.capture.evidence().frames {
-        // Mobile has no approved mobile comp. Capture its actual pixels, but do
-        // not pretend the desktop's positions constrain its reflow.
-        if frame.name == "mobile" {
+        // The reflow frame (mobile on a landscape comp, desktop on a portrait
+        // comp) has no approved comp for that viewport. Capture its actual
+        // pixels, but do not pretend the comp's positions constrain its reflow.
+        if reflow_frame == Some(frame.name.as_str()) {
             continue;
         }
         for region in &frame.regions {
@@ -1600,7 +1607,7 @@ fn gate_hero(
         human.as_ref(),
     );
     if let Some(native) = &native {
-        finish_native_capture(io, out_dir, &mut gate, native);
+        finish_native_capture(io, out_dir, &mut gate, native, None);
     }
     if gate.report.is_none() {
         if let Err(e) = unavailable_report(io, out_dir, &gate, "hero") {
@@ -2407,7 +2414,7 @@ const RESPONSIVE_ATTEMPTS: usize = 3;
 /// The responsive gate's loop record, and the escalation once it has failed
 /// RESPONSIVE_ATTEMPTS times in a row: the same route the hero takes, so a
 /// stalled desktop width reaches the user instead of a recorded `fix`.
-fn responsive_loop_verdict(state: &mut Value, gate: &Gate, viewport_accepted: bool, s: &str) -> Option<String> {
+fn responsive_loop_verdict(state: &mut Value, gate: &Gate, viewport_accepted: bool, portrait: bool, s: &str) -> Option<String> {
     let phase = state.pointer_mut("/phases/responsive")?.as_object_mut()?;
     let mut history: Vec<Value> = phase.get("history").and_then(Value::as_array).cloned().unwrap_or_default();
     history.push(json!({ "at": now(), "score": gate.score.map(util::num).unwrap_or(Value::Null), "worstIds": gate.worst_ids, "blockingReasons": gate.reasons }));
@@ -2420,12 +2427,18 @@ fn responsive_loop_verdict(state: &mut Value, gate: &Gate, viewport_accepted: bo
     if !recent.iter().all(|h| h["blockingReasons"].as_array().is_some_and(|a| !a.is_empty())) {
         return None;
     }
+    let scored = if portrait { "mobile" } else { "desktop" };
+    let default_side = if portrait {
+        ".impeccable/review/diff/mobile/side-by-side.png"
+    } else {
+        ".impeccable/review/diff/desktop/side-by-side.png"
+    };
     let lead = format!("The responsive gate has failed {RESPONSIVE_ATTEMPTS} attempts in a row.");
-    let side = gate.side_by_side.as_deref().unwrap_or(".impeccable/review/diff/desktop/side-by-side.png");
+    let side = gate.side_by_side.as_deref().unwrap_or(default_side);
     if viewport_accepted {
-        return Some(format!("{lead} The user already accepted a first viewport, so that review is closed. Stop iterating: show the user {side} with the regions below, and ask them to choose between restoring those regions at desktop width and keeping the desktop first viewport as it renders. Keeping it downgrades the comp at desktop width, so it takes their words saying so, quoted in {s} build-phase advance --force --reason (for example: the user said: \"the comp does not need to match at desktop width\"); force refuses any other reason. Until they answer, this phase stays open; a finish recorded over it is an unfinished build, not a fix round."));
+        return Some(format!("{lead} The user already accepted a first viewport, so that review is closed. Stop iterating: show the user {side} with the regions below, and ask them to choose between restoring those regions at {scored} width and keeping the {scored} first viewport as it renders. Keeping it downgrades the comp at {scored} width, so it takes their words saying so, quoted in {s} build-phase advance --force --reason (for example: the user said: \"the comp does not need to match at {scored} width\"); force refuses any other reason. Until they answer, this phase stays open; a finish recorded over it is an unfinished build, not a fix round."));
     }
-    Some(format!("{lead} Stop iterating and present the first-viewport review (the assembled hero, stage hero, in component-review.md) with the current page, so the user judges the first viewport in context. An accepted review carries to desktop width while the desktop capture still matches the approved screenshot; displaced and missing regions still block. Until then this phase stays open; a finish recorded over it is an unfinished build, not a fix round."))
+    Some(format!("{lead} Stop iterating and present the first-viewport review (the assembled hero, stage hero, in component-review.md) with the current page, so the user judges the first viewport in context. An accepted review carries to {scored} width while the {scored} capture still matches the approved screenshot; displaced and missing regions still block. Until then this phase stays open; a finish recorded over it is an unfinished build, not a fix round."))
 }
 
 /// The `{path, sha256}` rows of the manifest the last native responsive capture
@@ -2446,6 +2459,25 @@ fn hash_file(io: &Io, file: &str) -> Option<String> {
     Some(d.iter().map(|b| format!("{b:02x}")).collect::<String>()[..12].to_string())
 }
 
+fn responsive_diff_dir(io: &Io) -> &'static str {
+    if crate::comp_spec::spec_is_portrait(load_spec(&abs(io, SPEC_PATH)).as_ref()) {
+        ".impeccable/review/diff/mobile"
+    } else {
+        ".impeccable/review/diff/desktop"
+    }
+}
+
+fn image_is_blank(img: &r::Image) -> bool {
+    let mut chunks = img.data.chunks_exact(4);
+    let Some(first) = chunks.next() else { return true };
+    chunks.all(|p| {
+        p[0].abs_diff(first[0]) <= 3
+            && p[1].abs_diff(first[1]) <= 3
+            && p[2].abs_diff(first[2]) <= 3
+            && p[3].abs_diff(first[3]) <= 3
+    })
+}
+
 fn gate_responsive(io: &Io, state: &mut Value, min: f64, out_dir: &str, artifact: Option<&str>, renderer: Option<&dyn EntryRenderer>) -> Gate {
     let pending = Gate::fail(vec!["responsive comparison has not completed".into()]);
     if let Err(e) = unavailable_report(io, out_dir, &pending, "responsive") {
@@ -2458,7 +2490,14 @@ fn gate_responsive(io: &Io, state: &mut Value, min: f64, out_dir: &str, artifact
     }
     let native=match prepare_native_capture(io,state,artifact,renderer,EntryStage::Responsive) {Ok(value)=>value,Err(gate)=>{let _=unavailable_report(io,out_dir,&gate,"responsive");return gate;}};
     let mut gate = gate_responsive_inner(io, state, min, out_dir, native.as_ref());
-    if let Some(native)=&native {finish_native_capture(io,out_dir,&mut gate,native);}
+    if let Some(native)=&native {
+        let reflow = if crate::comp_spec::spec_is_portrait(load_spec(&abs(io, SPEC_PATH)).as_ref()) {
+            "desktop"
+        } else {
+            "mobile"
+        };
+        finish_native_capture(io,out_dir,&mut gate,native,Some(reflow));
+    }
     if gate.report.is_none() {
         if let Err(e) = unavailable_report(io, out_dir, &gate, "responsive") {
             gate.ok = false;
@@ -2487,16 +2526,18 @@ fn gate_responsive_inner(io: &Io, state: &mut Value, min: f64, out_dir: &str, na
     if !spec_gate.ok { return spec_gate; }
     let spec = load_spec(&abs(io, SPEC_PATH));
     if let Some(failure) = revalidate_plates(io, state, spec.as_ref()) { return failure; }
+    let portrait = crate::comp_spec::spec_is_portrait(spec.as_ref());
+    let (scored_name, scored_path) = if portrait { ("mobile", mobile) } else { ("desktop", desktop) };
     let comp_path = state.get("comp").and_then(Value::as_str).unwrap_or("");
-    let (mut report, mut measured) = match hero_diff_labeled(io, comp_path, desktop, spec.as_ref(), out_dir, "desktop") {
+    let (mut report, mut measured) = match hero_diff_labeled(io, comp_path, scored_path, spec.as_ref(), out_dir, scored_name) {
         Ok(r) => r,
-        Err(e) => return Gate::fail(vec![format!("comp-diff failed on {desktop}: {e}")]),
+        Err(e) => return Gate::fail(vec![format!("comp-diff failed on {scored_path}: {e}")]),
     };
     let mut regions: Vec<Value> = report.get("regions").and_then(Value::as_array).cloned().unwrap_or_default();
-    // Where a region went when it is not at its box: the comp, and the capture at
+    // Where a region went when it is not at its box: the comp, and the scored capture at
     // the comp's width with its full height (a full-page capture keeps what lies
     // below the first viewport; a native frame is the first viewport alone).
-    let images = load_raster(io, comp_path).ok().zip(load_raster(io, desktop).ok());
+    let images = load_raster(io, comp_path).ok().zip(load_raster(io, scored_path).ok());
     let frame = images.as_ref().map(|(comp, capture)| {
         let k = capture.width as f64 / comp.width as f64;
         let tall = r::resize(capture, comp.width as f64, round(capture.height as f64 / k));
@@ -2539,7 +2580,7 @@ fn gate_responsive_inner(io: &Io, state: &mut Value, min: f64, out_dir: &str, na
         if kind == "texture" || !(verdict == "missing" || (verdict == "contradicted" && matches!(kind.as_str(), "text" | "control" | "chrome"))) {
             continue;
         }
-        // A plate that passed its asset gate and renders at desktop width is present;
+        // A plate that passed its asset gate and renders at the scored width is present;
         // where it sits is placement, which the overall bar and the native frame check guard.
         let present_plate = plate && verdict == "missing" && passed(&id)
             && rscore_opt(region, "detailRaw").map(|v| v >= 0.3).unwrap_or(rscore(region, "detail") >= 0.3);
@@ -2550,7 +2591,7 @@ fn gate_responsive_inner(io: &Io, state: &mut Value, min: f64, out_dir: &str, na
         }
         match locate(region) {
             Some(d) if d.beyond_frame() => {
-                let message = displaced_message(&id, &d, k, &frame_size);
+                let message = displaced_message(&id, &d, k, &frame_size, scored_name);
                 region["verdict"] = json!("displaced");
                 region["verdictReason"] = json!("present, but displaced past the first viewport");
                 region["displacement"] = displacement_json(&d, k);
@@ -2560,49 +2601,81 @@ fn gate_responsive_inner(io: &Io, state: &mut Value, min: f64, out_dir: &str, na
                 region["verdict"] = json!("drift");
                 region["verdictReason"] = json!("present, displaced inside the first viewport");
                 region["displacement"] = displacement_json(&d, k);
-                advisories.push(format!("(advisory, still inside the first viewport) at desktop width, region {id} sits {} than in the comp", offset_words(d.dx * k, d.dy * k)));
+                advisories.push(format!("(advisory, still inside the first viewport) at {scored_name} width, region {id} sits {} than in the comp", offset_words(d.dx * k, d.dy * k)));
             }
             None if present_plate => {
                 region["verdict"] = json!("drift");
-                region["verdictReason"] = json!("current plate passed asset validation and renders at desktop width away from its comp box");
-                advisories.push(format!("(advisory) at desktop width, plate {id} renders but not at its comp box (structure {}%): size and position it to the spec box", pct0(rscore(region, "structure"))));
+                region["verdictReason"] = json!(format!("current plate passed asset validation and renders at {scored_name} width away from its comp box"));
+                advisories.push(format!("(advisory) at {scored_name} width, plate {id} renders but not at its comp box (structure {}%): size and position it to the spec box", pct0(rscore(region, "structure"))));
             }
-            None if verdict == "missing" => missing_reasons.push((id.clone(), format!("at desktop width, region {id} is missing"))),
+            None if verdict == "missing" => missing_reasons.push((id.clone(), format!("at {scored_name} width, region {id} is missing"))),
             None => {}
         }
     }
     let overall = report.get("overall").and_then(Value::as_f64).unwrap_or(0.0);
     let mut reasons = Vec::new();
-    // The approved first viewport at the desktop frame's own size. Its regions that
+    // On a portrait comp, mobile is scored against the phone comp while desktop
+    // reflows cleanly; still verify desktop decoded as a non-blank rendered frame.
+    if portrait {
+        match load_raster(io, desktop) {
+            Ok(img) if image_is_blank(&img) => {
+                let size = format!("{}x{}", img.width, img.height);
+                report["desktopCheck"] = json!({"file": desktop, "size": size, "ok": false, "reason": "blank"});
+                reasons.push(format!("desktop capture {desktop} ({size}) is blank: render the page cleanly at desktop width as well as mobile"));
+            }
+            Ok(img) => {
+                report["desktopCheck"] = json!({
+                    "file": desktop,
+                    "size": format!("{}x{}", img.width, img.height),
+                    "ok": true,
+                    "note": "portrait comp: mobile is scored against the comp; desktop is checked for capture and render integrity without requiring phone pixel agreement"
+                });
+            }
+            Err(e) => {
+                report["desktopCheck"] = json!({"file": desktop, "ok": false, "error": e});
+                reasons.push(format!("desktop capture {desktop} is unreadable: {e}"));
+            }
+        }
+    }
+    // The approved first viewport at the scored frame's own size. Its regions that
     // still render as accepted (text, control, chrome) carry their acceptance here.
     let accepted_view = native.and_then(|n| n.capture.approved_reference().map(|a| (n, a)))
-        .and_then(|(n, a)| approved_at_frame(io, &n.path("human-approved"), desktop, spec.as_ref(), &format!("{out_dir}/human-reviewed")).ok().map(|(r, _)| (r, a.proof.clone())));
+        .and_then(|(n, a)| approved_at_frame(io, &n.path("human-approved"), scored_path, spec.as_ref(), &format!("{out_dir}/human-reviewed")).ok().map(|(r, _)| (r, a.proof.clone())));
     let review = accepted_view.as_ref().map(|(comparison, _)| json!({"comparison": comparison}));
     let viewport_accepted = human_accepted_viewport(review.as_ref());
     let carried = human_accepted_regions(review.as_ref(), &regions);
-    let mut lapse = lapsed_viewport(review.as_ref(), "desktop capture");
+    let mut lapse = lapsed_viewport(review.as_ref(), &format!("{scored_name} capture"));
     if let Some((comparison, proof)) = &accepted_view {
         report["humanTextReview"] = json!({"proof": proof, "comparison": comparison, "viewportAccepted": viewport_accepted,
-            "referenceScale": "the approved screenshot resampled once to the desktop frame; the capture is compared at its own size"});
+            "referenceScale": format!("the approved screenshot resampled once to the {scored_name} frame; the capture is compared at its own size")});
     }
     if overall < min && viewport_accepted {
-        advisories.push(format!("(advisory, first viewport accepted) the desktop capture scores {}% against the comp, under {}%", pct0(overall), pct0(min)));
+        advisories.push(format!("(advisory, first viewport accepted) the {scored_name} capture scores {}% against the comp, under {}%", pct0(overall), pct0(min)));
     } else if overall < min && lapse.is_some() {
-        advisories.push(format!("(measured) the desktop capture scores {}% against the comp, under {}%", pct0(overall), pct0(min)));
+        advisories.push(format!("(measured) the {scored_name} capture scores {}% against the comp, under {}%", pct0(overall), pct0(min)));
         reasons.push(lapse.take().unwrap());
     } else if overall < min {
         let bp = state.get("breakpoint").and_then(Value::as_str).map(String::from).unwrap_or_else(|| "the comp size".into());
-        reasons.push(format!(
-            "the desktop capture ({}; its first viewport, the top {} rows at the comp's width, is compared) scores {}% against the comp, under {}%: the first viewport does not survive a common desktop width. The hero passed at {bp}; the layout must hold from ~1280 up, not only at the comp's exact width (grid columns in fr / minmax, not fixed px that overflow and wrap).",
-            report.get("buildSize").and_then(Value::as_str).unwrap_or(""),
-            report.get("compSize").and_then(Value::as_str).unwrap_or(""),
-            pct0(overall), pct0(min)
-        ));
+        if portrait {
+            reasons.push(format!(
+                "the mobile capture ({}; its first viewport, the top {} rows at the comp's width, is compared) scores {}% against the portrait comp, under {}%: the first viewport does not survive phone width (390px). The hero passed at {bp}; the layout must hold at 390 wide, not only at the comp's exact width (fluid sizing in % / fr / clamp, not fixed px that overflow or push content below the fold).",
+                report.get("buildSize").and_then(Value::as_str).unwrap_or(""),
+                report.get("compSize").and_then(Value::as_str).unwrap_or(""),
+                pct0(overall), pct0(min)
+            ));
+        } else {
+            reasons.push(format!(
+                "the desktop capture ({}; its first viewport, the top {} rows at the comp's width, is compared) scores {}% against the comp, under {}%: the first viewport does not survive a common desktop width. The hero passed at {bp}; the layout must hold from ~1280 up, not only at the comp's exact width (grid columns in fr / minmax, not fixed px that overflow and wrap).",
+                report.get("buildSize").and_then(Value::as_str).unwrap_or(""),
+                report.get("compSize").and_then(Value::as_str).unwrap_or(""),
+                pct0(overall), pct0(min)
+            ));
+        }
     }
     let mut accepted_ids: Vec<Value> = Vec::new();
     for (id, message) in missing_reasons {
         // A text, control or chrome region the accepted first viewport lacks too, and
-        // that the desktop frame renders as that screenshot does, was accepted without it.
+        // that the scored frame renders as that screenshot does, was accepted without it.
         if carried.contains(&id) {
             advisories.push(format!("(advisory, accepted in the first-viewport review) {message}; the first viewport the user accepted lacks it too, so the acceptance covers it"));
             accepted_ids.push(json!(id));
@@ -2613,7 +2686,7 @@ fn gate_responsive_inner(io: &Io, state: &mut Value, min: f64, out_dir: &str, na
     let contradicted_direction: Vec<Value> = regions.iter().filter(|r| r.get("verdict").and_then(Value::as_str) == Some("contradicted") && matches!(r.get("kind").and_then(Value::as_str), Some("text" | "control"))).cloned().collect();
     for r in &contradicted_direction {
         let id = r["id"].as_str().unwrap_or("");
-        let message = format!("at desktop width, region {id} ({}) is contradicted (structure {}%)", r["kind"].as_str().unwrap_or(""), pct0(rscore(r, "structure")));
+        let message = format!("at {scored_name} width, region {id} ({}) is contradicted (structure {}%)", r["kind"].as_str().unwrap_or(""), pct0(rscore(r, "structure")));
         if carried.contains(id) {
             accepted_ids.push(json!(id));
             advisories.push(format!("(advisory, accepted in the first-viewport review) {message}"));
@@ -2631,8 +2704,9 @@ fn gate_responsive_inner(io: &Io, state: &mut Value, min: f64, out_dir: &str, na
     if let Some(lapse) = lapse {
         if reasons.is_empty() { advisories.insert(0, format!("(advisory) {lapse}")); } else { reasons.insert(0, lapse); }
     }
-    let mut g = if reasons.is_empty() { Gate::ok(format!("desktop {}% ({})", pct0(overall), report.get("verdict").and_then(Value::as_str).unwrap_or(""))) } else { Gate::fail(reasons) };
-    g.summary = Some(format!("desktop {}% ({})", pct0(overall), report.get("verdict").and_then(Value::as_str).unwrap_or("")));
+    let summary = format!("{scored_name} {}% ({})", pct0(overall), report.get("verdict").and_then(Value::as_str).unwrap_or(""));
+    let mut g = if reasons.is_empty() { Gate::ok(summary.clone()) } else { Gate::fail(reasons) };
+    g.summary = Some(summary);
     g.score = Some(overall);
     g.verdict = report.get("verdict").and_then(Value::as_str).map(String::from);
     g.side_by_side = report.pointer("/files/sideBySide").and_then(Value::as_str).map(String::from);
@@ -2663,13 +2737,13 @@ fn displacement_json(d: &Displacement, k: f64) -> Value {
     json!({"dx": (d.dx * k).round(), "dy": (d.dy * k).round(), "visible": util::num((d.visible * 1000.).round() / 1000.), "inferred": d.inferred, "unit": "capture px"})
 }
 
-fn displaced_message(id: &str, d: &Displacement, k: f64, frame: &str) -> String {
+fn displaced_message(id: &str, d: &Displacement, k: f64, frame: &str, scored_name: &str) -> String {
     let fix = "Restore it into the first viewport: size what sits above it in proportion to the viewport (the comp's own ratios), not with fixed px or a px floor that grows it at this width";
     if d.inferred {
-        return format!("at desktop width, region {id} is displaced, not missing: the content above it in its column sits {} than in the comp, which pushes {id} out of the {frame} first viewport. {fix}.", offset_words(d.dx * k, d.dy * k));
+        return format!("at {scored_name} width, region {id} is displaced, not missing: the content above it in its column sits {} than in the comp, which pushes {id} out of the {frame} first viewport. {fix}.", offset_words(d.dx * k, d.dy * k));
     }
     let shown = (d.visible * 100.).round() as i64;
-    format!("at desktop width, region {id} is displaced, not missing: it renders {} than in the comp, and {} of it stays inside the {frame} first viewport. {fix}.",
+    format!("at {scored_name} width, region {id} is displaced, not missing: it renders {} than in the comp, and {} of it stays inside the {frame} first viewport. {fix}.",
         offset_words(d.dx * k, d.dy * k), if shown == 0 { "none".to_string() } else { format!("{shown}%") })
 }
 
@@ -2743,7 +2817,7 @@ fn run_gate(io: &Io, state: &mut Value, phase: &str, opts: &GateOpts, organic_sc
             let min = opts.min.unwrap_or(HERO_MIN);
             gate_hero(io, state, &build_path, min, ".impeccable/review/diff/hero", opts.artifact.as_deref(), organic_scan, renderer)
         }
-        "responsive" => gate_responsive(io, state, opts.min.unwrap_or(RESPONSIVE_MIN), ".impeccable/review/diff/desktop", opts.artifact.as_deref(), renderer),
+        "responsive" => gate_responsive(io, state, opts.min.unwrap_or(RESPONSIVE_MIN), responsive_diff_dir(io), opts.artifact.as_deref(), renderer),
         // No measurement here, but the build still stands on the approved comp.
         _ => match comp_refusal(io) { Some(why) => Gate::fail(vec![why]), None => Gate::ok("no mechanical gate".into()) },
     }
@@ -2888,7 +2962,8 @@ fn advance(io: &Io, state: &mut Value, force: bool, reason: Option<&str>, opts: 
     }
     if phase == "responsive" && gate.score.is_some() {
         let s = self_cmd(io);
-        if let Some(stuck) = responsive_loop_verdict(state, &gate, first_viewport_accepted(io), &s) {
+        let portrait = crate::comp_spec::spec_is_portrait(load_spec(&abs(io, SPEC_PATH)).as_ref());
+        if let Some(stuck) = responsive_loop_verdict(state, &gate, first_viewport_accepted(io), portrait, &s) {
             gate.reasons.insert(0, stuck);
         }
     }
@@ -3000,15 +3075,36 @@ fn next_instruction(io: &Io, state: &Value) -> String {
         "sections" => format!("Build the remaining sections inside the spec system (same corner language, rules, and palette; nothing the comp does not show). The hero passed with the comp's words verbatim; from here, content beyond the comp is yours to author at full fidelity, and any change to words the comp showed is a stated decision in your report, never silent. Then {s} build-phase advance."),
         "motion" => format!("Add the signature interaction, reveals, and motion. Then {s} build-phase advance."),
         "responsive" => {
-            // The desktop frame keeps the comp's aspect at 1440 wide.
-            let frame = bp.and_then(|b| b.split_once('x')).and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?)))
-                .filter(|(w, h)| *w > 0. && *h > 0.).map(|(w, h)| format!("1440x{}", (h * 1440. / w).ceil() as i64)).unwrap_or_else(|| "1440 wide at the comp's aspect".into());
-            let compared = if native_capture(io, state) {
-                format!("The gate renders the page itself, a {frame} desktop first viewport and a 390-wide mobile frame, and diffs that desktop first viewport against the comp (scaled to the comp's width); captures you save are for your own inspection.")
+            let bp_dims = bp
+                .and_then(|b| b.split_once('x'))
+                .and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?)))
+                .filter(|(w, h)| *w > 0. && *h > 0.);
+            let spec = load_spec(&abs(io, SPEC_PATH));
+            let portrait = if spec.is_some() {
+                crate::comp_spec::spec_is_portrait(spec.as_ref())
             } else {
-                format!("Capture desktop.png (1440 wide, full page) and mobile.png (390 wide, full page) into .impeccable/review/; the gate diffs the first viewport of desktop.png (its top {frame}, scaled to the comp's width) against the comp.")
+                bp_dims.is_some_and(|(w, h)| h > w)
             };
-            format!("Build the other viewports (mobile first if the surface is mobile). The first viewport must hold at common desktop widths (1280 to 1600), not only at the comp's exact size: fluid columns, no fixed-px grid that wraps 96px narrower, and sizes that scale with the viewport so nothing the comp shows in the first viewport is pushed below it. Settle or disable entrance motion before capturing (an element mid-animation reads as missing). {compared} Then {s} build-phase advance. When it fails, open the region crops it lists first; after three failed attempts it names the route to the user instead of more edits.")
+            if portrait {
+                let frame = bp_dims
+                    .map(|(w, h)| format!("390x{}", (h * 390. / w).ceil() as i64))
+                    .unwrap_or_else(|| "390 wide at the comp's aspect".into());
+                let compared = if native_capture(io, state) {
+                    format!("The gate renders the page itself, a 1440x900 desktop frame and a {frame} mobile first viewport, and diffs that mobile first viewport against the portrait comp (scaled to the comp's width); captures you save are for your own inspection.")
+                } else {
+                    format!("Capture desktop.png (1440 wide, full page) and mobile.png (390 wide, full page) into .impeccable/review/; the gate diffs the first viewport of mobile.png (its top {frame}, scaled to the comp's width) against the portrait comp.")
+                };
+                format!("Build the other viewports (adapt desktop cleanly to wider screens without forcing it into the phone layout). The mobile first viewport must hold at 390 wide, not only at the comp's exact size: fluid sizing in % / fr / clamp, no fixed-px overflow, and sizes that scale with the viewport so nothing the portrait comp shows in the first viewport is pushed below it. Settle or disable entrance motion before capturing (an element mid-animation reads as missing). {compared} Then {s} build-phase advance. When it fails, open the region crops it lists first; after three failed attempts it names the route to the user instead of more edits.")
+            } else {
+                // The desktop frame keeps the comp's aspect at 1440 wide.
+                let frame = bp_dims.map(|(w, h)| format!("1440x{}", (h * 1440. / w).ceil() as i64)).unwrap_or_else(|| "1440 wide at the comp's aspect".into());
+                let compared = if native_capture(io, state) {
+                    format!("The gate renders the page itself, a {frame} desktop first viewport and a 390-wide mobile frame, and diffs that desktop first viewport against the comp (scaled to the comp's width); captures you save are for your own inspection.")
+                } else {
+                    format!("Capture desktop.png (1440 wide, full page) and mobile.png (390 wide, full page) into .impeccable/review/; the gate diffs the first viewport of desktop.png (its top {frame}, scaled to the comp's width) against the comp.")
+                };
+                format!("Build the other viewports (mobile first if the surface is mobile). The first viewport must hold at common desktop widths (1280 to 1600), not only at the comp's exact size: fluid columns, no fixed-px grid that wraps 96px narrower, and sizes that scale with the viewport so nothing the comp shows in the first viewport is pushed below it. Settle or disable entrance motion before capturing (an element mid-animation reads as missing). {compared} Then {s} build-phase advance. When it fails, open the region crops it lists first; after three failed attempts it names the route to the user instead of more edits.")
+            }
         }
         "review" => format!("Spawn the finish reviewer with the state file, the hero diff report, and the captures; record its disposition with {s} build-phase finish --disposition <word>. Make every fix before ship: {}, and any edit after it, a fix for a hook finding included, needs ship recorded again.", ship_recheck(io, state)),
         _ => String::new(),
@@ -3233,7 +3329,7 @@ mod transparency_guidance_tests {
         let mut gate = Gate::fail(vec![]);
         gate.ok = true;
         gate.report = Some("review/report.json".into());
-        finish_native_capture(&io, "review", &mut gate, &capture);
+        finish_native_capture(&io, "review", &mut gate, &capture, None);
         assert!(!gate.ok);
         assert!(gate.reasons.join(" ").contains("entry bytes changed"));
         let report: Value =
@@ -3737,7 +3833,7 @@ pub fn run_with_renderer(argv: &[String],io: &mut Io,organic_scan: OrganicScan,r
             // a new hash alongside historical gates or model-supplied screenshots.
             if disposition == "ship" && native_capture(io, &state) {
                 let gate = gate_responsive(io, &mut state, RESPONSIVE_MIN,
-                    ".impeccable/review/diff/desktop", arg(argv, "artifact"), renderer);
+                    responsive_diff_dir(io), arg(argv, "artifact"), renderer);
                 let at = now();
                 let responsive = &mut state["phases"]["responsive"];
                 responsive["attempts"] = json!(responsive["attempts"].as_u64().unwrap_or(0) + 1);
