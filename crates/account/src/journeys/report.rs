@@ -40,17 +40,36 @@ pub(super) fn step(say: &Say, io: &mut Io, step: &Step) {
 }
 
 /// Why a journey stopped partway for the page's, the tab's or the person's
-/// reason, in the words the journey's page uses. `None` leaves the code to
-/// the lines for Impeccable's own failures.
-pub(super) fn stopped_line(code: &str) -> Option<&'static str> {
+/// reason. `who` is the persona the service named, `page` the journey's
+/// page and `step` the last step taken. `None` leaves the code to the lines
+/// for Impeccable's own failures and Chrome's.
+pub(super) fn stopped_line(code: &str, who: Option<&str>, page: Option<&str>, step: Option<u64>) -> Option<String> {
+    let see = |words: &str| page.map_or(String::new(), |p| format!(" {words}: {p}"));
     Some(match code {
-        "left-site" => "The page tried to leave the site, so the journey stopped there. Run it again.",
-        "tab-closed" => "The journey's tab was closed. Run it again and leave the tab open.",
-        "browser-gone" => "The journey's tab was closed, or debugging was cancelled in Chrome. Run it again and leave the tab open.",
-        "hub-closed" => "The connection to your Chrome dropped partway through. Run the journey again.",
-        "held-too-long" => "The journey was paused or in your hands for more than ten minutes, so it ended. Run it again.",
-        "unanswered" => "Nobody answered the persona's Yes or No in Chrome's side panel, so the journey ended. Run it again.",
-        "walk-paused" => "The journey paused in Chrome before it could read the page, so it ended. Run it again.",
+        "left-site" => format!(
+            "Partway through, your page sent the journey to another website, so it stopped there.{}",
+            see("See where")
+        ),
+        "tab-closed" => "The journey's tab was closed, so it stopped. Leave the tab open, then run this again.".into(),
+        "held-too-long" => {
+            "The journey waited on you for over ten minutes, so it ended. No credit was used. Run this again when you're ready.".into()
+        }
+        "unanswered" => format!(
+            "No answer within five minutes, so {} stopped. No credit was used.{}",
+            who.unwrap_or("the persona"),
+            see("See the steps so far")
+        ),
+        "walk-paused" => {
+            "The journey paused in Chrome before it could read the page, so it ended. No credit was used. Run this again.".into()
+        }
+        "sign-in" | "sign-in-wall" => format!(
+            "The first page asked to sign in, and {} had no working sign-in for it. 1. Add or check the app's sign-in in Impeccable. 2. Run this again.",
+            who.unwrap_or("the persona")
+        ),
+        "off-plan" => format!(
+            "{} the page tried a change the plan didn't include, so the journey stopped there. Nothing was sent.",
+            step.map_or("Partway through,".to_string(), |n| format!("At step {n}"))
+        ),
         _ => return None,
     })
 }
@@ -243,10 +262,18 @@ pub(super) fn print(
     if let Some(failure) = failure {
         // Chrome never taking it says why, when the service knows.
         let why = raw["why"].as_str().filter(|_| failure == "no-browser").and_then(super::approve::why_line);
-        match stopped_line(failure).map(str::to_string).or(why) {
+        let last = status.steps.iter().map(|s| s.n).max();
+        match stopped_line(failure, who, ctx.page.as_deref(), last).or(why) {
             Some(line) => say.out(io, &line),
-            None => say.out(io, &super::failure_line(failure, ctx)),
+            None => say.out(io, &super::failure_line(failure, ctx, who)),
         }
+    }
+    // The persona gave up before trying anything: the task wasn't clear to them.
+    if outcome.get("stoppedEarly") == Some(&Value::Bool(true)) {
+        say.out(io, &format!(
+            "{} stopped before trying the page. No credit was used. Say more exactly what to try, then run this again.",
+            who.unwrap_or("The persona")
+        ));
     }
     // What the persona answered, when the goal asked a question.
     let answer = one_line(outcome.get("answer").and_then(Value::as_str).unwrap_or(""), MAX_ANSWER);
@@ -276,8 +303,11 @@ pub(super) fn print(
         };
         say.out(io, &line);
     }
-    if let Some(replay) = outcome.get("replayUrl").and_then(Value::as_str) {
-        say.out(io, &format!("Watch it again: {}", plain(replay)));
+    match (outcome.get("replayUrl").and_then(Value::as_str), &ctx.page) {
+        (Some(replay), _) => say.out(io, &format!("Watch it again: {}", plain(replay))),
+        // Called off, with no replay to watch: where to see how far it got.
+        (None, Some(page)) if status.state == "cancelled" => say.out(io, &format!("See how far it got: {page}")),
+        _ => {}
     }
     if say.steps {
         say.out(io, &say.dim(&format!("Journey id: {}", status.id)));
