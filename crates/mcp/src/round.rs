@@ -171,22 +171,39 @@ impl Round {
         !self.looks.is_empty()
             && self.looks.iter().all(|l| !l.has_html && l.from_comp && matches!(l.picture, Shot::Ready(_)))
     }
-    /// Whether this round has all files and capabilities needed to publish a Studio artifact.
+    /// Whether this round has all files and capabilities needed to publish a Studio artifact (all HTML sketches,
+    /// all generated comps, or a mix of HTML sketches and ready generated comps).
     pub fn can_publish_studio(&self, artifact_asset: bool) -> bool {
-        (self.has_all_sketches() && (artifact_asset || !self.has_sketch_assets()))
-            || (artifact_asset && self.is_comp_round())
+        if self.looks.is_empty() {
+            return false;
+        }
+        let mut needs_asset_tool = self.has_sketch_assets();
+        let mut total_html_bytes = 0usize;
+        for (at, look) in self.looks.iter().enumerate() {
+            let entry_len = if at == 0 { "index.html".len() } else { "x.html".len() };
+            if look.has_html {
+                let Some(sketch) = &look.sketch else { return false };
+                total_html_bytes = total_html_bytes.saturating_add(entry_len + sketch.html.len());
+            } else if look.from_comp && matches!(look.picture, Shot::Ready(_)) {
+                needs_asset_tool = true;
+                total_html_bytes = total_html_bytes.saturating_add(
+                    entry_len + comp_variant_html(&look.name, &look.sentence, &"0".repeat(64)).len(),
+                );
+            } else {
+                return false;
+            }
+        }
+        total_html_bytes <= MAX_ARTIFACT_HTML_BYTES && (!needs_asset_tool || artifact_asset)
     }
-    /// Build `artifact.create` arguments for a ready HTML-sketch or generated-comp round: one variant per direction
-    /// (`index.html`, `b.html`, `c.html`, `d.html`), pick votes, and all uploaded asset keys.
+    /// Build `artifact.create` arguments for a ready HTML-sketch, generated-comp, or mixed round: one variant per
+    /// direction (`index.html`, `b.html`, `c.html`, `d.html`), pick votes, and all uploaded asset keys.
     pub fn artifact_request(
         &self,
         previews: &[Option<String>],
         workspace: Option<&Value>,
         from: Option<&Value>,
     ) -> Option<Value> {
-        let html_mode = self.has_all_sketches();
-        let comp_mode = !html_mode && self.is_comp_round();
-        if !html_mode && !comp_mode {
+        if self.looks.is_empty() {
             return None;
         }
         let mut files = Vec::with_capacity(self.looks.len());
@@ -205,18 +222,20 @@ impl Round {
             } else {
                 format!("{}.html", LETTERS[at].to_ascii_lowercase())
             };
-            let html = if html_mode {
+            let html = if look.has_html {
                 let sketch = look.sketch.as_ref()?;
                 for key in &sketch.asset_keys {
                     push_asset(key);
                 }
                 sketch.html.clone()
-            } else {
+            } else if look.from_comp && matches!(look.picture, Shot::Ready(_)) {
                 let Some(Some(preview)) = previews.get(at) else {
                     return None;
                 };
                 push_asset(preview);
                 comp_variant_html(&look.name, &look.sentence, preview)
+            } else {
+                return None;
             };
             total_html_bytes = total_html_bytes.saturating_add(entry.len() + html.len());
             if total_html_bytes > MAX_ARTIFACT_HTML_BYTES {
@@ -409,9 +428,18 @@ pub fn read_with_sketches_pinned(
         });
     }
     let title = payload["title"].as_str().map(|t| cut(t, 120)).filter(|t| !t.is_empty());
-    // Retain only assets referenced by complete sketches so a skipped sketch or budget overflow never uploads unused bytes.
+    // Retain completed sketches and their assets when every look is Studio-eligible (HTML sketch or ready comp);
+    // discard all sketches on budget overflow or any incomplete HTML look so unused bytes are never uploaded.
     let mut sketch_assets = asset_budget.assets;
-    if asset_budget.overflowed || !looks.iter().all(|l| l.sketch.is_some()) {
+    let all_studio_eligible = !looks.is_empty()
+        && looks.iter().all(|l| {
+            if l.has_html {
+                l.sketch.is_some()
+            } else {
+                l.from_comp && matches!(l.picture, Shot::Ready(_))
+            }
+        });
+    if asset_budget.overflowed || !all_studio_eligible {
         for look in &mut looks {
             look.sketch = None;
         }
@@ -1333,7 +1361,7 @@ struct PublishedStudio {
 #[derive(Debug, PartialEq, Eq)]
 pub enum EagerStudio {
     /// An artifact already published (or just finished publishing) for this exact round, content, and identity.
-    Reuse(String, String),
+    Reuse(u64, String, String),
     /// Caller owns an exclusive in-flight publish token; finish with [`Watching::finish_studio`].
     Publish(u64),
     /// Another publish for this round is still in flight past `settle`; omit the eager Studio link rather than duplicating.
@@ -1395,22 +1423,29 @@ impl Watching {
         }
     }
 
-    /// Drop only active drawing watchers matching `card_id` or `question_key`, preserving completed/in-flight Studio
-    /// publish state so a ready re-post does not lose its deduplication record.
-    pub fn clear_drawing(&self, card_id: Option<&str>, question_key: Option<&str>) {
+    /// Bind an eager or reused Studio record (`keep_token`) to the posted `card_id` and remove any older tracked
+    /// entries for the same `card_id` or `question_key` so subsequent `loop.answer` calls attach the newest artifact.
+    pub fn bind_card(&self, keep_token: Option<u64>, card_id: Option<&str>, question_key: Option<&str>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let before = inner.rounds.len();
+        let mut changed = false;
+        if let Some(tok) = keep_token {
+            if let Some(entry) = inner.rounds.iter_mut().find(|r| r.token == tok) {
+                if let Some(cid) = card_id {
+                    entry.card_id = Some(cid.to_string());
+                    changed = true;
+                }
+            }
+        }
         inner.rounds.retain(|r| {
-            if r.looks.iter().all(|l| l.state == WatchState::Sent)
-                && matches!(r.studio, StudioState::Publishing | StudioState::Done(Some(_)))
-            {
+            if keep_token == Some(r.token) {
                 return true;
             }
             let same_card = card_id.is_some() && r.card_id.as_deref() == card_id;
             let same_key = question_key.is_some() && r.question_key.as_deref() == question_key;
             !(same_card || same_key)
         });
-        if inner.rounds.len() != before {
+        if changed || inner.rounds.len() != before {
             self.changed.notify_all();
         }
     }
@@ -1514,7 +1549,7 @@ impl Watching {
                 match &inner.rounds[pos].studio {
                     StudioState::Done(Some(pub_art)) => {
                         if inner.rounds[pos].content_fingerprint.as_deref() == Some(content_fingerprint) {
-                            return EagerStudio::Reuse(pub_art.id.clone(), pub_art.url.clone());
+                            return EagerStudio::Reuse(inner.rounds[pos].token, pub_art.id.clone(), pub_art.url.clone());
                         }
                         // Content was rewritten since the earlier artifact: fall through to publish fresh.
                     }
@@ -2721,7 +2756,7 @@ mod tests {
                 Some(&json!("acme")),
                 std::time::Duration::ZERO,
             );
-            assert_eq!(reused, EagerStudio::Reuse("art-9".into(), "https://app.impeccable.style/app/-/artifacts/art-9".into()));
+            assert_eq!(reused, EagerStudio::Reuse(token, "art-9".into(), "https://app.impeccable.style/app/-/artifacts/art-9".into()));
 
             // Item E: rewritten content (different fingerprint) does NOT reuse stale art-9.
             let rewritten = watch.begin_or_reuse_eager(

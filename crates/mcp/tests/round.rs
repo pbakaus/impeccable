@@ -818,7 +818,10 @@ impl Upstream for StudioService {
                         if let Some(next_login) = self.switch_login_after_create {
                             *self.login.lock().unwrap() = Some(next_login);
                         }
-                        let answer = json!({ "id": "art-42", "version": 1, "url": self.artifact_url });
+                        let seq = 41 + self.calls.lock().unwrap().iter().filter(|c| c["name"] == "artifact.create").count();
+                        let aid = format!("art-{seq}");
+                        let url = self.artifact_url.replace("art-42", &aid);
+                        let answer = json!({ "id": aid, "version": 1, "url": url });
                         json!({ "content": [{ "type": "text", "text": answer.to_string() }] })
                     }
                     Some("artifact.can") => {
@@ -1630,7 +1633,7 @@ fn unscoped_or_other_account_answer_never_receives_artifact_and_ready_repost_reu
         "unchanged ready re-post must reuse existing Studio artifact instead of creating a duplicate"
     );
 
-    // 4. Item E: rewriting a sketch invalidates reuse and publishes a fresh artifact.
+    // 4. Item E: rewriting a sketch invalidates reuse, publishes a fresh artifact (art-43), and binds card-1 to art-43.
     std::fs::write(decision.join("ed.html"), "<!doctype html><body>Editorial v2</body>").unwrap();
     let repost_v2 = session.send(post(6, json!({
         "round": ".impeccable/mocks/decision/payload.json",
@@ -1639,20 +1642,22 @@ fn unscoped_or_other_account_answer_never_receives_artifact_and_ready_repost_reu
         "question_key": "shared-qk"
     })));
     assert_ne!(repost_v2["result"]["isError"], true, "{repost_v2}");
+    let r2_body: Value = serde_json::from_str(repost_v2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r2_body["artifact"], json!({ "id": "art-43", "url": "https://app.impeccable.style/app/-/artifacts/art-43" }));
     assert_eq!(
         service.calls.lock().unwrap().iter().filter(|c| c["name"] == "artifact.create").count(),
         2,
         "rewritten sketch must not reuse stale Studio artifact"
     );
 
-    // 5. Item F: an error loop.answer does NOT consume the deferred artifact; the next successful answer receives it.
+    // 5. Item F: an error loop.answer does NOT consume the updated artifact; the next successful answer receives art-43 (not stale art-42).
     *service.fail_answer_once.lock().unwrap() = true;
     let err_ans = session.send(answer_call(7, json!({ "id": "card-1", "workspace": "acme", "wait_seconds": 0 })));
     assert_eq!(err_ans["result"]["isError"], true, "{err_ans}");
 
     let scoped = session.send(answer_call(8, json!({ "id": "card-1", "workspace": "acme", "wait_seconds": 0 })));
     let s_body: Value = serde_json::from_str(scoped["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(s_body["artifact"], json!({ "id": "art-42", "url": "https://app.impeccable.style/app/-/artifacts/art-42" }));
+    assert_eq!(s_body["artifact"], json!({ "id": "art-43", "url": "https://app.impeccable.style/app/-/artifacts/art-43" }));
 
     session.close();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1704,6 +1709,44 @@ fn account_switch_between_eager_publish_and_loop_post_drops_studio_link() {
         !loop_post["arguments"]["notes"].as_str().unwrap_or("").contains("Studio"),
         "switched account's Loop card must not carry account 1's Studio link: {loop_post}"
     );
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mixed_html_sketch_and_comp_round_publishes_studio_artifact() {
+    let dir = project("studio-mixed");
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::create_dir_all(decision.join("assets")).unwrap();
+    std::fs::write(decision.join("assets/logo.png"), b"logo-bytes").unwrap();
+    std::fs::write(decision.join("sketch.html"), "<!doctype html><body><img src=\"assets/logo.png\"><h1>Sketch</h1></body>").unwrap();
+    image::RgbImage::from_pixel(120, 80, image::Rgb([30, 60, 90])).save(decision.join("sketch.png")).unwrap();
+    image::RgbImage::from_pixel(120, 80, image::Rgb([200, 120, 40])).save(decision.join("comp.webp")).unwrap();
+    write_payload_older(&decision, json!({
+        "title": "Mixed round",
+        "options": [
+            { "id": "live", "label": "Live HTML", "thesis": "Interactive sketch.", "picture": "sketch.png", "html": "sketch.html" },
+            { "id": "visual", "label": "Visual Comp", "thesis": "Generated comp.", "comp": "comp.webp" }
+        ]
+    }));
+
+    let service = StudioService::new(true, false);
+    let session = Interactive::start(service.clone(), &dir, Limits::default());
+    session.send(tools_list(1));
+    let reply = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "from": "claude" })));
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    let body: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["artifact"], json!({ "id": "art-42", "url": "https://app.impeccable.style/app/-/artifacts/art-42" }));
+
+    let calls = service.calls.lock().unwrap().clone();
+    let create = calls.iter().find(|c| c["name"] == "artifact.create").expect("mixed round creates Studio artifact");
+    let files = create["arguments"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    let html_a = files[0]["text"].as_str().unwrap();
+    let html_b = files[1]["text"].as_str().unwrap();
+    assert!(html_a.contains("<h1>Sketch</h1>") && html_a.contains("@assets/") && !html_a.contains("assets/logo.png"), "{html_a}");
+    assert!(html_b.contains("<figure>") && html_b.contains("Visual Comp") && html_b.contains("@assets/"), "{html_b}");
 
     session.close();
     let _ = std::fs::remove_dir_all(&dir);

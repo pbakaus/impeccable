@@ -1103,7 +1103,7 @@ fn rounded(
     // generated comps), reuse an in-flight/completed artifact for this exact round and content or publish once and link
     // it from the Loop card's notes. Fails open: any Studio error still posts the Loop looks card untouched.
     let eager_login = upstream.signed_in_as();
-    let eager_artifact = if caps.artifact_create && !looks.drawing() && looks.can_publish_studio(caps.artifact_asset) {
+    let (eager_token, eager_artifact) = if caps.artifact_create && !looks.drawing() && looks.can_publish_studio(caps.artifact_asset) {
         match watching.begin_or_reuse_eager(
             question_key.as_deref(),
             &path,
@@ -1114,9 +1114,9 @@ fn rounded(
             workspace.as_ref(),
             Duration::from_secs(5),
         ) {
-            round::EagerStudio::Reuse(aid, aurl) => Some((aid, aurl)),
-            round::EagerStudio::Skip => None,
-            round::EagerStudio::Publish(eager_token) => {
+            round::EagerStudio::Reuse(tok, aid, aurl) => (Some(tok), Some((aid, aurl))),
+            round::EagerStudio::Skip => (None, None),
+            round::EagerStudio::Publish(tok) => {
                 struct EagerGuard<'a> {
                     watching: &'a round::Watching,
                     token: u64,
@@ -1127,7 +1127,7 @@ fn rounded(
                         self.watching.finish_studio(self.token, self.result.take(), None);
                     }
                 }
-                let mut guard = EagerGuard { watching: watching.as_ref(), token: eager_token, result: None };
+                let mut guard = EagerGuard { watching: watching.as_ref(), token: tok, result: None };
                 let created = publish_studio_artifact_as(
                     request,
                     upstream,
@@ -1138,36 +1138,36 @@ fn rounded(
                     caps.artifact_asset,
                 );
                 guard.result = created.clone();
-                created
+                (created.as_ref().map(|_| tok), created)
             }
         }
     } else {
-        None
+        (None, None)
     };
     // When the post carries an eager Studio link, pin the post to `eager_login` inside the call path so an account
     // switch between publish and post never puts the prior account's link on another account's card. On mismatch or
     // re-auth, drop the Studio link and fall back to posting the plain card normally.
-    let (studio_artifact, reply, post_login) = if let Some((aid, aurl)) = eager_artifact {
+    let (keep_token, studio_artifact, reply, post_login) = if let Some((aid, aurl)) = eager_artifact {
         let mut post_with_link = post_plain.clone();
         round::with_studio_link(&mut post_with_link, &aurl);
         let mut ask_with_link = request.clone();
         ask_with_link["params"]["arguments"] = Value::Object(post_with_link);
         match upstream.call_pinned(&ask_with_link, eager_login) {
-            Ok(reply) => (Some((aid, aurl)), reply, eager_login),
+            Ok(reply) => (eager_token, Some((aid, aurl)), reply, eager_login),
             Err(Failure::Unavailable(line)) => return said(&id, request, &line),
             Err(Failure::Other(why)) => return failed(&id, Failure::Other(why)),
             Err(Failure::Auth | Failure::InsufficientScope(_)) => {
                 let mut ask_plain = request.clone();
                 ask_plain["params"]["arguments"] = Value::Object(post_plain);
                 let (reply, login) = held_with_login(&ask_plain, key, tx, upstream);
-                (None, reply, login)
+                (None, None, reply, login)
             }
         }
     } else {
         let mut ask_plain = request.clone();
         ask_plain["params"]["arguments"] = Value::Object(post_plain);
         let (reply, login) = held_with_login(&ask_plain, key, tx, upstream);
-        (None, reply, login)
+        (None, None, reply, login)
     };
     let Some(result) = reply.get("result") else { return reply };
     if result.get("isError") == Some(&Value::Bool(true)) {
@@ -1227,7 +1227,7 @@ fn rounded(
             std::thread::spawn(move || land_one(file, named, root, since, url, upstream.as_ref(), late_budget, &watching, token, at));
         }
     } else {
-        watching.clear_drawing(card_id.as_deref(), question_key.as_deref());
+        watching.bind_card(keep_token, card_id.as_deref(), question_key.as_deref());
     }
     let artifact_can_why = if !open && studio_artifact.is_none() && !caps.artifact_create {
         probe_artifact_can(request, upstream, post_login)
