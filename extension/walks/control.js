@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, redactWalkText, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView } from './store.js';
 import { ON_TAB, detachAction, isLive } from './view.js';
 
@@ -64,7 +64,7 @@ async function stillAtSignIn() {
   // After the last read, still the page it paused on as it is told: else the picture and its title may be of the next
   // one, and neither goes.
   const still = taken && on() ? taken : null;
-  const title = typeof tab?.title === 'string' && tab.title ? { title: tab.title.slice(0, 200) } : {};
+  const title = typeof tab?.title === 'string' && tab.title ? { title: redactWalkText(tab.title).slice(0, 200) } : {};
   const message = { event: 'sign-in-page' };
   // Each picture only while the message still fits what the server rejoins: past that the walk would end, without
   // them the page is a step all the same.

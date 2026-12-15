@@ -284,7 +284,7 @@ describe('agent session', () => {
     },
     offscreen: { async createDocument() {} },
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; } },
-    scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
+    scripting: { async executeScript({ func }) { if (func?.name === 'coverEchoes') return [{ frameId: 0, result: { covered: 0, bare: 0, learned: [] } }]; return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
     declarativeNetRequest: { rules: [], async getSessionRules() { return this.rules; }, async updateSessionRules({ removeRuleIds = [], addRules = [] }) { this.rules = [...this.rules.filter((r) => !removeRuleIds.includes(r.id)), ...addRules]; } },
   };
   const loaded = (async () => {
@@ -880,6 +880,54 @@ describe('agent session', () => {
 
     await call('browser_end');
     toExtension({ type: 'agent-gone' });
+  });
+
+  // Remembered walk secrets are redacted from tab titles, navigated URLs, and buffered console logs (including logs
+  // recorded before the tree read learned the secret, and URL-encoded / base64 forms).
+  it('redacts copied secrets from page titles, URLs, and console logs in agent sessions', async () => {
+    const { current, driver } = await loaded;
+    const prevGet = chrome.tabs.get;
+    const prevNav = answers['Page.navigate'];
+    let tabTitle = 'Issues';
+    try {
+      chrome.tabs.get = async () => ({ id: 11, windowId: 1, width: 800, height: 600, active: true, title: tabTitle });
+      // Open a page with a secret in the title and URL (plain + base64) whose tree carries secret fields (hunter22, 918273).
+      tabTitle = 'Verify 918273 — hunter22';
+      const opening = call('browser_open', { url: `http://app.localhost:5173/verify?c=918273&b=${btoa('hunter22')}` });
+      await until(() => current().ask?.kind === 'site', 'site ask for app.localhost');
+      assert.deepEqual(await press('once'), { ok: true });
+      const opened = await opening;
+      assert.equal(opened.isError, undefined, said(opened));
+      const textOut = said(opened);
+      assert.ok(!textOut.includes('918273'), `title/url leaked 918273: ${textOut}`);
+      assert.ok(!textOut.includes('hunter22'), `title/url leaked hunter22: ${textOut}`);
+      assert.ok(!textOut.includes(btoa('hunter22')), `url leaked base64 secret: ${textOut}`);
+      assert.match(textOut, /Verify \(number hidden\) — \(hidden\)/);
+      assert.match(textOut, /http:\/\/app\.localhost:5173\/verify\?c=\(number hidden\)&b=\(hidden\)/);
+
+      // Console errors echoing remembered secrets (plain, encoded, and buffered) are redacted too.
+      fire('Runtime.executionContextCreated', { context: { id: 91, origin: 'http://app.localhost:5173', auxData: { isDefault: true } } });
+      fire('Runtime.consoleAPICalled', {
+        type: 'error',
+        executionContextId: 91,
+        args: [{ type: 'string', value: `Code rejected: 918273 / ${btoa('hunter22')} / hun%74er22` }],
+        stackTrace: { callFrames: [{ url: 'http://app.localhost:5173/app.js', lineNumber: 9 }] },
+      });
+      // Simulate an entry buffered before the secret was known: read-time redaction still scrubs it.
+      driver.walk.consoleErrors.push({ kind: 'error', message: 'Early log: 918273 and hunter22', page: driver.walk.url });
+      const consoleRes = await call('browser_look', { kind: 'console' });
+      assert.equal(consoleRes.isError, undefined, said(consoleRes));
+      const consoleDump = said(consoleRes);
+      for (const secret of ['918273', 'hunter22', btoa('hunter22'), 'hun%74er22']) {
+        assert.equal(consoleDump.includes(secret), false, `console leaked ${secret}: ${consoleDump}`);
+      }
+
+      await call('browser_end');
+      toExtension({ type: 'agent-gone' });
+    } finally {
+      chrome.tabs.get = prevGet;
+      answers['Page.navigate'] = prevNav;
+    }
   });
 
   // Catches Chrome MV3 rejecting sidePanel.open() without a user gesture: opens a focused extension popup window

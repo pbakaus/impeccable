@@ -608,7 +608,7 @@ describe('walk worker', () => {
     // The walked tab's frames: the top document alone, unless a test gives it more.
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; }, onCommitted: event('committed') },
     // The extension's own cover, and its blank fields for a sign-in's still, run in the top document (frame 0); nothing else answers.
-    scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
+    scripting: { async executeScript({ func }) { if (func?.name === 'coverEchoes') return [{ frameId: 0, result: { covered: 0, bare: 0, learned: [] } }]; return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
     // Chrome's session rules (net-hold.js), with the two a walk left before this worker restarted.
     declarativeNetRequest: {
       rules: [{ id: 20541 }, { id: 20542 }],
@@ -1367,6 +1367,263 @@ describe('walk worker', () => {
     }
   });
 
+  // Walk-lifetime persistence, nested AX metadata, encoded echoes, cross-control splits, short secrets (CVV + single-digit
+  // OTP inputs), paragraph boundary separation, URL/dialog/evaluate redaction, and screenshot/filmstrip echo cover.
+  it('redacts remembered secrets across snapshots, iframes, nested metadata, encodings, split controls, short codes, and non-tree outputs', async () => {
+    const { ops } = await walked();
+    const { walk: now, coverEchoes } = await import('../extension/walks/driver.js');
+    const clearSecrets = () => {
+      now.secretValues?.clear();
+      now.secretByField?.clear();
+      now.secretMatcher = null;
+    };
+    const was = { ...answers };
+    const prevExec = chrome.scripting.executeScript;
+    const prevUrl = now.url;
+    try {
+      clearSecrets();
+      // Snapshot 1: teaches a 6-digit OTP from 6 single-digit inputs, a 3-digit CVV, and a token with special chars.
+      const snap1 = [
+        { nodeId: 'r1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, backendDOMNodeId: 3001, childIds: ['grp', 'cvv', 'tok'] },
+        { nodeId: 'grp', role: { value: 'group' }, name: { value: 'Verification code' }, childIds: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'] },
+        ...['7', '3', '9', '1', '0', '4'].map((digit, i) => ({
+          nodeId: `d${i + 1}`, role: { value: 'textbox' }, name: { value: `Digit ${i + 1}` }, value: { value: digit }, backendDOMNodeId: 310 + i, childIds: [],
+        })),
+        { nodeId: 'cvv', role: { value: 'textbox' }, name: { value: 'Security code' }, value: { value: '842' }, backendDOMNodeId: 320, childIds: [] },
+        { nodeId: 'tok', role: { value: 'textbox' }, name: { value: 'Access token' }, value: { value: 'My Pass&1' }, backendDOMNodeId: 321, childIds: [] },
+      ];
+      const dom1 = {
+        310: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        311: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        312: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        313: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        314: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        315: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        320: { nodeName: 'INPUT', attributes: ['type', 'text', 'autocomplete', 'cc-csc'] },
+        321: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'accessToken'] },
+      };
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-s1', url: `${SITE}/checkout` }, childFrames: [] } }),
+        'Accessibility.getFullAXTree': () => ({ nodes: snap1 }),
+        'DOM.describeNode': (params) => ({ node: dom1[params.backendNodeId] ?? { nodeName: 'DIV', attributes: [] } }),
+        'Runtime.evaluate': (params) => (params?.returnByValue === false && String(params?.expression ?? '').includes('data-impeccable-secret-field') ? { result: { value: null } } : was['Runtime.evaluate'](params)),
+      });
+      const first = await ops.hear({ what: 'tree' });
+      assert.ok(!JSON.stringify(first.value).includes('842'));
+      assert.ok(!JSON.stringify(first.value).includes('My Pass&1'));
+
+      // Snapshot 2: all secret fields are GONE (0 fields on the page!), yet echoes appear in:
+      // - plain text, nested link properties (url, roledescription, sources, relatedNodes),
+      // - URL-encoded, double-URL-encoded, base64, base64url, embedded base64, HTML entity, whitespace & zero-width split, hex,
+      // - split across two buttons,
+      // - a same-origin iframe,
+      // while separate paragraphs (<p>739</p><p>104</p>) and longer numbers (#18429) remain intact.
+      const snap2Top = [
+        { nodeId: 'r2', role: { value: 'RootWebArea' }, name: { value: 'Done' }, backendDOMNodeId: 3002, childIds: ['lnk', 'enc1', 'enc2', 'enc3', 'enc4', 'enc5', 'enc6', 'enc7', 'enc8', 'enc9', 'enc10', 'btns', 'p1', 'p2', 'safe1', 'safe2', 'frm'] },
+        {
+          nodeId: 'lnk', role: { value: 'link' }, name: { value: 'Continue' }, backendDOMNodeId: 401, childIds: [],
+          properties: [
+            { name: 'url', value: { type: 'string', value: 'https://shop.test/done?otp=739104&tok=My%20Pass%261' } },
+            { name: 'roledescription', value: { type: 'string', value: 'Link for 739104', relatedNodes: [{ text: 'Ref My Pass&1' }], sources: [{ attributeValue: { value: '842' }, nativeSourceValue: { value: '739104' } }] } },
+          ],
+        },
+        { nodeId: 'enc1', role: { value: 'StaticText' }, name: { value: 'URL: My%20Pass%261 / My+Pass%261 / %37%33%39%31%30%34 / %2537%2533%2539%2531%2530%2534' }, childIds: [] },
+        { nodeId: 'enc2', role: { value: 'StaticText' }, name: { value: `B64: ${btoa('739104')} / ${btoa('My Pass&1').replace(/=+$/, '')} / ${btoa('otp=739104')} / ${btoa('842')}` }, childIds: [] },
+        { nodeId: 'enc3', role: { value: 'StaticText' }, name: { value: 'Ent: &#55;&#51;&#57;&#49;&#48;&#52; / My Pass&amp;1 / &amp;#55;&#51;&#57;&#49;&#48;&#52;' }, childIds: [] },
+        { nodeId: 'enc4', role: { value: 'StaticText' }, name: { value: 'Split: 7\u200b3\u200b9\u200b1\u200b0\u200b4 / M y P a s s & 1 / MY PASS&1' }, childIds: [] },
+        { nodeId: 'enc5', role: { value: 'StaticText' }, name: { value: 'CVV: 842 and 8 4 2 and %38%34%32' }, childIds: [] },
+        { nodeId: 'enc6', role: { value: 'StaticText' }, name: { value: 'Hex: 373339313034' }, childIds: [] },
+        { nodeId: 'enc7', role: { value: 'StaticText' }, name: { value: 'B64Split: NzM5 MTA0' }, childIds: [] },
+        { nodeId: 'enc8', role: { value: 'StaticText' }, name: { value: 'URLB64: TXklMjBQYXNzJTI2MQ%3D%3D / TXkgUGFzcyYx%3D%3D' }, childIds: [] },
+        { nodeId: 'enc9', role: { value: 'StaticText' }, name: { value: 'Page 7 of 9' }, childIds: [] },
+        { nodeId: 'enc10', role: { value: 'paragraph' }, childIds: ['pSame1', 'pSame2'] },
+        { nodeId: 'pSame1', role: { value: 'StaticText' }, name: { value: 'Same para 739' }, childIds: [] },
+        { nodeId: 'pSame2', role: { value: 'StaticText' }, name: { value: '104 ok' }, childIds: [] },
+        { nodeId: 'btns', role: { value: 'generic' }, childIds: ['b1', 'bsp', 'b2'] },
+        { nodeId: 'b1', role: { value: 'button' }, name: { value: 'Use 739' }, backendDOMNodeId: 402, childIds: ['b1t'] },
+        { nodeId: 'b1t', role: { value: 'StaticText' }, name: { value: 'Use 739' }, childIds: [] },
+        { nodeId: 'bsp', role: { value: 'StaticText' }, name: { value: ' ' }, childIds: [] },
+        { nodeId: 'b2', role: { value: 'button' }, name: { value: '104 now' }, backendDOMNodeId: 403, childIds: ['b2t'] },
+        { nodeId: 'b2t', role: { value: 'StaticText' }, name: { value: '104 now' }, childIds: [] },
+        { nodeId: 'p1', role: { value: 'paragraph' }, childIds: ['p1t'] },
+        { nodeId: 'p1t', role: { value: 'StaticText' }, name: { value: '739' }, childIds: [] },
+        { nodeId: 'p2', role: { value: 'paragraph' }, childIds: ['p2t'] },
+        { nodeId: 'p2t', role: { value: 'StaticText' }, name: { value: '104' }, childIds: [] },
+        { nodeId: 'safe1', role: { value: 'StaticText' }, name: { value: 'Order #18429' }, childIds: [] },
+        { nodeId: 'safe2', role: { value: 'StaticText' }, name: { value: 'Top assist' }, childIds: [] },
+        { nodeId: 'frm', role: { value: 'Iframe' }, backendDOMNodeId: 410, childIds: [] },
+      ];
+      const snap2Frame = [
+        { nodeId: 'fr', role: { value: 'RootWebArea' }, name: { value: 'Receipt' }, backendDOMNodeId: 3003, childIds: ['ft'] },
+        { nodeId: 'ft', role: { value: 'StaticText' }, name: { value: 'Receipt code 739104 / My Pass&1 / CVV 842' }, childIds: [] },
+      ];
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-s2', url: `${SITE}/done?otp=739104&tok=My%20Pass%261` }, childFrames: [{ frame: { id: 'child-1', url: `${SITE}/receipt` } }] } }),
+        'Accessibility.getFullAXTree': (params) => ({ nodes: params?.frameId === 'child-1' ? snap2Frame : snap2Top }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 410 ? { nodeName: 'IFRAME', frameId: 'child-1', attributes: [] } : { nodeName: 'DIV', attributes: [] } }),
+      });
+      const second = await ops.hear({ what: 'tree' });
+      const byId2 = new Map(second.value.nodes.map((n) => [n.nodeId, n]));
+      const dumped2 = JSON.stringify(second.value);
+      for (const secret of ['739104', 'My Pass&1', 'My%20Pass%261', 'My+Pass%261', '%37%33%39', btoa('739104'), btoa('My Pass&1').replace(/=+$/, ''), btoa('otp=739104'), btoa('842'), '&#55;', 'My Pass&amp;1', '373339313034', 'NzM5 MTA0', 'TXkgUGFzcyYx', 'Use 739', '104 now', 'CVV: 842', '8 4 2', '%38%34%32', 'CVV 842']) {
+        assert.equal(dumped2.includes(secret), false, `must not leak ${secret}`);
+      }
+      // Link stays clickable with host/path intact and secret scrubbed from nested properties.
+      assert.equal(byId2.get('lnk')?.backendDOMNodeId, 401);
+      assert.equal(byId2.get('lnk')?.properties?.[0]?.value?.value, 'https://shop.test/done?otp=(number hidden)&tok=(hidden)');
+      // Split buttons stay clickable and their child StaticText is removed.
+      assert.equal(byId2.get('b1')?.backendDOMNodeId, 402);
+      assert.equal(byId2.get('b1')?.name?.value, 'Use (number hidden)');
+      assert.equal(byId2.has('b1t'), false);
+      assert.equal(byId2.has('bsp'), false);
+      assert.equal(byId2.get('b2')?.backendDOMNodeId, 403);
+      assert.equal(byId2.get('b2')?.name?.value, '(number hidden) now');
+      assert.equal(byId2.has('b2t'), false);
+      // Same-paragraph split IS redacted, while separate paragraphs, Order #18429, and single-digit counts stay intact.
+      assert.equal(byId2.get('pSame1')?.name?.value, 'Same para (number hidden) ok');
+      assert.equal(byId2.has('pSame2'), false);
+      assert.equal(byId2.get('p1t')?.name?.value, '739');
+      assert.equal(byId2.get('p2t')?.name?.value, '104');
+      assert.equal(byId2.get('safe1')?.name?.value, 'Order #18429');
+      assert.equal(byId2.get('safe2')?.name?.value, 'Top assist');
+      assert.equal(byId2.get('enc9')?.name?.value, 'Page 7 of 9');
+      // Same-origin iframe echoed values are redacted too.
+      assert.equal(second.value.frames[0][1].find((n) => n.nodeId === 'ft')?.name?.value, 'Receipt code (number hidden) / (hidden) / CVV (number hidden)');
+
+      // Reverse cross-frame: secret field inside a same-origin iframe redacts its echo in the top frame on the first read.
+      clearSecrets();
+      const topEcho = [
+        { nodeId: 'tr', role: { value: 'RootWebArea' }, name: { value: 'Host' }, backendDOMNodeId: 3010, childIds: ['tt', 'tf'] },
+        { nodeId: 'tt', role: { value: 'StaticText' }, name: { value: 'Echoed iframe token: frmSecret88' }, childIds: [] },
+        { nodeId: 'tf', role: { value: 'Iframe' }, backendDOMNodeId: 411, childIds: [] },
+      ];
+      const childSecret = [
+        { nodeId: 'cr', role: { value: 'RootWebArea' }, name: { value: 'Inner' }, backendDOMNodeId: 3011, childIds: ['cf'] },
+        { nodeId: 'cf', role: { value: 'textbox' }, name: { value: 'API key' }, value: { value: 'frmSecret88' }, backendDOMNodeId: 412, childIds: [] },
+      ];
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-cf', url: `${SITE}/host` }, childFrames: [{ frame: { id: 'child-2', url: `${SITE}/inner` } }] } }),
+        'Accessibility.getFullAXTree': (params) => ({ nodes: params?.frameId === 'child-2' ? childSecret : topEcho }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 411 ? { nodeName: 'IFRAME', frameId: 'child-2', attributes: [] } : params.backendNodeId === 412 ? { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'apiKey'] } : { nodeName: 'DIV', attributes: [] } }),
+      });
+      const cross = await ops.hear({ what: 'tree' });
+      assert.equal(cross.value.nodes.find((n) => n.nodeId === 'tt')?.name?.value, 'Echoed iframe token: (hidden)');
+
+      // Non-tree outputs: URL op, url event, dialog event, evaluate return value, and screenshot/filmstrip echo cover.
+      const heard = told.length;
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-cf', url: `${SITE}/done?k=frmSecret88&b=${btoa('frmSecret88')}` }, childFrames: [] } });
+      const u = await ops.url();
+      assert.equal(u.value, `${SITE}/done?k=(hidden)&b=(hidden)`);
+      assert.equal(told.slice(heard).find((m) => m.event === 'url')?.url, `${SITE}/done?k=(hidden)&b=(hidden)`);
+      fire('Page.javascriptDialogOpening', { type: 'alert', message: 'Confirmed frmSecret88' });
+      assert.equal(told.slice(heard).find((m) => m.event === 'dialog')?.message, 'Confirmed (hidden)');
+      answers['Runtime.evaluate'] = (params) => (params.expression.includes('documentTitle') ? { result: { value: 'Title frmSecret88' } } : was['Runtime.evaluate'](params));
+      const titleRes = await ops.evaluate({ helper: 'documentTitle', args: [] });
+      assert.equal(titleRes.value, 'Title (hidden)');
+
+      // Screenshot & filmstrip pass remembered secrets into coverEchoes, fail closed on bare > 0, and restore on off.
+      const echoCalls = [];
+      chrome.scripting.executeScript = async ({ func, args }) => {
+        if (func === coverEchoes) {
+          echoCalls.push({ on: args[0], needles: args[2] });
+          return [{ frameId: 0, result: { covered: 1, bare: 0, learned: [] } }];
+        }
+        return prevExec({ func, args });
+      };
+      await ops.screenshot({ format: 'png' });
+      assert.ok(echoCalls.some((c) => c.on === true && c.needles.includes('frmSecret88')), 'screenshot passes remembered secrets to coverEchoes');
+      assert.equal(echoCalls.at(-1)?.on, false, 'screenshot takes echo cover off afterwards');
+      const filmFrom = echoCalls.length;
+      await ops.cdp({ method: 'Page.startScreencast', params: { maxWidth: 50 } });
+      await settle(120);
+      await ops.cdp({ method: 'Page.stopScreencast' });
+      assert.ok(echoCalls.slice(filmFrom).some((c) => c.on === true && c.needles.includes('frmSecret88')), 'filmstrip passes remembered secrets to coverEchoes');
+      assert.equal(echoCalls.at(-1)?.on, false, 'filmstrip takes echo cover off when stopped');
+      chrome.scripting.executeScript = async ({ func, args }) => {
+        if (func === coverEchoes) return [{ frameId: 0, result: { covered: 1, bare: 1, learned: [] } }];
+        return prevExec({ func, args });
+      };
+      await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed when an echo stays bare');
+    } finally {
+      clearSecrets();
+      now.url = prevUrl;
+      chrome.scripting.executeScript = prevExec;
+      Object.assign(answers, was);
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.evaluate', 'Page.getFrameTree']) if (!(key in was)) delete answers[key];
+    }
+  });
+
+  // Real headless Chrome verification of coverEchoes: covers plain, split-slot, split-button, encoded, shadow-DOM,
+  // same-origin iframe, and live-input echoes without covering separate paragraphs or unrelated numbers, then restores.
+  it('covers non-field secret echoes in a real headless Chrome page and restores styles when taken off', async () => {
+    const { coverEchoes } = await import('../extension/walks/driver.js');
+    const { default: puppeteer } = await import('puppeteer');
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+      const p = await browser.newPage();
+      await p.setContent(`<!doctype html><body>
+        <input id="live-otp" autocomplete="one-time-code" value="554433" />
+        <div id="e-plain">Code: 918273</div>
+        <div id="e-live">Echo: 554433</div>
+        <div id="e-slots"><span id="s1">9</span><span id="s2">1</span><span id="s3">8</span><span id="s4">2</span><span id="s5">7</span><span id="s6">3</span></div>
+        <div id="e-btns"><button id="btn1">918</button><button id="btn2">273</button></div>
+        <div id="e-b64">${btoa('hunter22')}</div>
+        <div id="e-url">hun%74er22</div>
+        <div id="e-ent">&#57;&#49;&#56;&#50;&#55;&#51;</div>
+        <div id="e-cvv">CVV 842</div>
+        <div id="sh-host"></div>
+        <iframe id="inner-frame" srcdoc="<div id='f-echo'>Frame 918273</div><p id='f-safe'>Frame safe</p>"></iframe>
+        <p id="p-a">918</p><p id="p-b">273</p>
+        <p id="p-order">Order #18429</p>
+        <p id="p-safe" style="color: rgb(10, 20, 30)">Safe text</p>
+      </body>`);
+      await p.evaluate(() => {
+        const root = document.getElementById('sh-host').attachShadow({ mode: 'open' });
+        root.innerHTML = '<span id="sh-echo">Shadow hunter22</span><span id="sh-safe">Shadow ok</span>';
+      });
+      await p.waitForFunction(() => Boolean(document.getElementById('inner-frame')?.contentDocument?.getElementById('f-echo')));
+
+      const onRes = await p.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842']);
+      assert.equal(onRes.bare, 0);
+      assert.ok(onRes.learned.includes('554433'), 'learns live secret input values directly from the page');
+
+      const stateOn = await p.evaluate(() => {
+        const isCovered = (el) => {
+          const cs = el.ownerDocument.defaultView.getComputedStyle(el);
+          return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
+        };
+        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'p-a', 'p-b', 'p-order', 'p-safe'];
+        const top = Object.fromEntries(ids.map((id) => [id, isCovered(document.getElementById(id))]));
+        const sh = document.getElementById('sh-host').shadowRoot;
+        const fr = document.getElementById('inner-frame').contentDocument;
+        return {
+          ...top,
+          shEcho: isCovered(sh.getElementById('sh-echo')),
+          shSafe: isCovered(sh.getElementById('sh-safe')),
+          frEcho: isCovered(fr.getElementById('f-echo')),
+          frSafe: isCovered(fr.getElementById('f-safe')),
+        };
+      });
+      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'shEcho', 'frEcho']) {
+        assert.equal(stateOn[id], true, `${id} must be covered`);
+      }
+      for (const id of ['p-a', 'p-b', 'p-order', 'p-safe', 'shSafe', 'frSafe']) {
+        assert.equal(stateOn[id], false, `${id} must NOT be covered`);
+      }
+
+      const offRes = await p.evaluate(coverEchoes, false, 5000, []);
+      assert.equal(offRes.covered, 0);
+      const stateOff = await p.evaluate(() => ({
+        marked: document.querySelectorAll('[data-impeccable-echo-cover]').length,
+        plainFilter: getComputedStyle(document.getElementById('e-plain')).filter,
+        safeColor: getComputedStyle(document.getElementById('p-safe')).color,
+      }));
+      assert.deepEqual(stateOff, { marked: 0, plainFilter: 'none', safeColor: 'rgb(10, 20, 30)' });
+    } finally {
+      await browser.close();
+    }
+  });
+
   it('never moves or clicks the pointer while a film’s picture is being taken, nor takes one while the pointer acts', async () => {
     const { ops } = await walked();
     page.seen = {};
@@ -2028,6 +2285,7 @@ describe('walk worker', () => {
           cardBox = args[0];
           return [{ frameId: 0, result: 1 }, { frameId: 7, result: 1 }]; }
         if (func.name === 'frameIndex') return [{ frameId: 0, result: -1 }, { frameId: 7, result: 0 }];
+        if (func.name === 'coverEchoes') return [{ frameId: 0, result: { covered: 0, bare: 0, learned: [] } }, { frameId: 7, result: { covered: 0, bare: 0, learned: [] } }];
         if (func === helpers.coverHolds) return [{ frameId: 0, result: 0 }, { frameId: 7, result: 0 }];
         assert.deepEqual(target.frameIds, [0]);
         return [{ frameId: 0, result: vm.runInContext(`(${func})(${JSON.stringify(args[0])})`, world) }];
@@ -4011,6 +4269,57 @@ describe('walk worker', () => {
       assert.deepEqual([first.sent.filter((m) => m.id === 7), second.sent.filter((m) => m.id === 7)], [[], []]);
     } finally {
       chrome.tabs.create = create;
+      await ops.close();
+    }
+  });
+
+  // Worker socket replies redact remembered secrets from `url`, and closing a walk forgets all remembered secrets.
+  it('redacts remembered secrets from worker socket reply URLs and forgets them on walk close', async () => {
+    const { ops } = await ownTab();
+    const before = sockets.length;
+    await new Promise((resolve) => { for (const listener of listeners.message) listener({ handoff: JSON.stringify(block({ ticket: 'ticket-redact-00000' })) }, fromPage, resolve); });
+    for (let turn = 0; turn < 50 && sockets.length === before; turn++) await settle(1);
+    const ws = sockets.at(-1);
+    ws.readyState = 1;
+    const replySent = [];
+    ws.send = (text) => replySent.push(JSON.parse(text));
+    const was = { ...answers };
+    try {
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-w1', url: `${SITE}/done?tok=sockSecret77` }, childFrames: [] } }),
+        'Accessibility.getFullAXTree': () => ({
+          nodes: [
+            { nodeId: 'wr', role: { value: 'RootWebArea' }, name: { value: 'Auth' }, backendDOMNodeId: 4001, childIds: ['wf'] },
+            { nodeId: 'wf', role: { value: 'textbox' }, name: { value: 'Access token' }, value: { value: 'sockSecret77' }, backendDOMNodeId: 4002, childIds: [] },
+          ],
+        }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 4002 ? { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'accessToken'] } : { nodeName: 'DIV', attributes: [] } }),
+        'Runtime.evaluate': (params) => (params?.returnByValue === false && String(params?.expression ?? '').includes('data-impeccable-secret-field') ? { result: { value: null } } : was['Runtime.evaluate'](params)),
+      });
+      await ops.hear({ what: 'tree' });
+      ws.onmessage({ data: JSON.stringify({ op: 'url', id: 991 }) });
+      for (let turn = 0; turn < 50 && !replySent.some((m) => m.id === 991); turn++) await settle(5);
+      const reply = replySent.find((m) => m.id === 991);
+      assert.equal(reply?.ok, true);
+      assert.equal(reply?.url, `${SITE}/done?tok=(hidden)`);
+      assert.equal(reply?.value, `${SITE}/done?tok=(hidden)`);
+
+      // Closing the walk clears remembered secrets so the next walk does not carry them over.
+      await ops.close();
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      answers['Accessibility.getFullAXTree'] = () => ({
+        nodes: [
+          { nodeId: 'wr2', role: { value: 'RootWebArea' }, name: { value: 'Next' }, backendDOMNodeId: 4010, childIds: ['wt2'] },
+          { nodeId: 'wt2', role: { value: 'StaticText' }, name: { value: 'sockSecret77' }, childIds: [] },
+        ],
+      });
+      answers['DOM.describeNode'] = () => ({ node: { nodeName: 'DIV', attributes: [] } });
+      const nextTree = await ops.hear({ what: 'tree' });
+      assert.equal(nextTree.value.nodes.find((n) => n.nodeId === 'wt2')?.name?.value, 'sockSecret77');
+    } finally {
+      Object.assign(answers, was);
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.evaluate', 'Page.getFrameTree']) if (!(key in was)) delete answers[key];
       await ops.close();
     }
   });
