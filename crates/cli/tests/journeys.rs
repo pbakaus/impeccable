@@ -654,7 +654,7 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
         assert_eq!(out.status.code(), Some(0), "{word}");
         assert_eq!(fake.record.lock().unwrap().bodies.last().cloned(), Some((ANSWER.to_string(), json!({ "answer": word }))), "{word}");
     }
-    for (status, code) in [(409, "nothing-needed"), (404, "no-outing"), (400, "bad-request"), (503, "not-started")] {
+    for (status, code) in [(409, "nothing-needed"), (404, "no-outing"), (400, "bad-request"), (409, "answer-in-chrome"), (503, "not-started")] {
         answer(&fake, "POST", ANSWER, status, json!({ "error": code }));
         let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
         assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!(code)));

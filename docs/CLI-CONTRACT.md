@@ -4070,8 +4070,10 @@ Impeccable.
   older service, or a failed read, sends the answer without one). Refusals:
   `nothing-needed` (it isn't waiting on the person: started, ended, or
   answered already), `no-outing`, `bad-request` (a missing `q` among its
-  causes), and 503 `not-started` (the answer couldn't be kept just now; its
-  line says to try again in a minute), each with its own line, exit 2.
+  causes), 409 `answer-in-chrome` (the question has no `q`, or the person's
+  extension can't take answers from elsewhere: it is answered in Chrome's
+  side panel), and 503 `not-started` (the answer couldn't be kept just now;
+  its line says to try again in a minute), each with its own line, exit 2.
   `question-changed` (the journey moved on to another question before the
   answer got there) reads the journey again and says the question open now
   with the commands that answer it, exit 3 as a journey waiting on the
@@ -4239,7 +4241,7 @@ Requests, all on the account service with the CLI grant:
 - `POST /cli/v1/journeys/<id>/answer` with `{answer: yes | no, q?}` or
   `{answer: continue}` answers `{id, state, answered: {kind, value},
   chrome}`; refusals 400 `bad-request` (a missing `q` among its causes), 404
-  `no-outing`, 409 `nothing-needed`, 409 or 412 `question-changed` (its body
+  `no-outing`, 409 `nothing-needed`, 409 `answer-in-chrome`, 409 or 412 `question-changed` (its body
   carries the fresh `needs`; the CLI reads the journey again for them), 503
   `not-started`. A bare 404 where the journey itself
   reads is `not-built` (a service without the route), never "update the

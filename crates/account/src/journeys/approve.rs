@@ -463,6 +463,7 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
         "no-outing" => Stop::Said("no-outing", "Impeccable can't find one of your journeys with that id.".into()),
         "bad-request" => Stop::Said("bad-request", "Impeccable couldn't take that answer. Check the command and try again.".into()),
         "question-changed" => Stop::Said("question-changed", "The journey moved on to another question, so that answer wasn't used.".into()),
+        "answer-in-chrome" => Stop::Said("answer-in-chrome", "This question can only be answered in Chrome, in the side panel.".into()),
         _ => Stop::Unknown,
     })
 }
