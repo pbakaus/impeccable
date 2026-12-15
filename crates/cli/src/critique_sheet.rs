@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine;
-use impeccable_browser::acquire::{file_url, launch_for_target, settle};
+use impeccable_browser::acquire::{file_url, is_local_target, launch, launch_for_target, settle};
 use impeccable_browser::cdp::{Browser, Viewport};
 use impeccable_common::Io;
 use impeccable_comp::png_io;
@@ -246,9 +246,11 @@ const DEFECT_PROBE_JS: &str = r#"(() => {
     return true;
   };
 
+  const ignored = new Set(__IGNORED_RULES__);
   const defects = [];
   const seen = new Set();
   const push = (d) => {
+    if (ignored.has(String(d.rule || '').toLowerCase())) return;
     const key = `${d.rule}:${d.selector}`;
     if (seen.has(key) || defects.length >= 12) return;
     seen.add(key);
@@ -310,19 +312,35 @@ const DEFECT_PROBE_JS: &str = r#"(() => {
     }
 
     const clipX = (st.overflowX === 'hidden' || st.overflowX === 'clip') && el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 2;
-    if (clipX && r.width > 4 && r.height > 4 && (el.innerText || '').trim().length > 0) {
-      const dx = Math.round(el.scrollWidth - el.clientWidth);
-      const s = sel(el);
-      push({
-        severity: 'P1',
-        rule: 'clipped-text',
-        viewport: 'desktop',
-        title: `Horizontally clipped content on ${s}`,
-        selector: s,
-        evidence: `Clipped by +${dx}px (${Math.round(el.clientWidth)}px box)`,
-        diagnosis: 'Visible text exceeds its hidden-overflow container and gets cut off silently.',
-        rect: [r.x, r.y, r.width, r.height],
-      });
+    if (clipX && r.width > 4 && r.height > 4) {
+      let textClipped = false;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let tn;
+      while ((tn = walker.nextNode())) {
+        if (!tn.nodeValue || !tn.nodeValue.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(tn);
+        const tr = range.getBoundingClientRect();
+        if (tr.width < 1 && tr.height < 1) continue;
+        if (tr.right > r.right + 1.5 || tr.left < r.left - 1.5) {
+          textClipped = true;
+          break;
+        }
+      }
+      if (textClipped) {
+        const dx = Math.round(el.scrollWidth - el.clientWidth);
+        const s = sel(el);
+        push({
+          severity: 'P1',
+          rule: 'clipped-text',
+          viewport: 'desktop',
+          title: `Horizontally clipped content on ${s}`,
+          selector: s,
+          evidence: `Clipped by +${dx}px (${Math.round(el.clientWidth)}px box)`,
+          diagnosis: 'Visible text exceeds its hidden-overflow container and gets cut off silently.',
+          rect: [r.x, r.y, r.width, r.height],
+        });
+      }
     }
 
     const role = el.getAttribute('role') || '';
@@ -383,6 +401,11 @@ const PHONE_OVERFLOW_PROBE_JS: &str = r#"(() => {
   };
 })()"#;
 
+struct TrackedAfter {
+    rect: [f64; 4],
+    matched_after_selectors: Vec<String>,
+}
+
 struct SurfaceCapture {
     desktop_img: Image,
     desktop_scale: f64,
@@ -390,14 +413,25 @@ struct SurfaceCapture {
     phone_scale: f64,
     title: String,
     defects: Vec<Value>,
-    resolved_rects: HashMap<String, [f64; 4]>,
+    resolved_after: HashMap<String, TrackedAfter>,
 }
 
-fn resolve_rects_script(selectors: &[String]) -> String {
+fn defect_probe_script(ignored_rules: &HashSet<String>) -> String {
+    let list: Vec<&String> = ignored_rules.iter().collect();
+    let json_list = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+    DEFECT_PROBE_JS.replace("__IGNORED_RULES__", &json_list)
+}
+
+fn resolve_rects_script(selectors: &[String], after_selectors: &[String]) -> String {
     let json_sels = serde_json::to_string(selectors).unwrap_or_else(|_| "[]".to_string());
+    let json_after = serde_json::to_string(after_selectors).unwrap_or_else(|_| "[]".to_string());
     format!(
         r#"(() => {{
   const sels = {json_sels};
+  const afterSels = {json_after};
+  const afterEls = afterSels.map((as) => {{
+    try {{ return [as, document.querySelector(as)]; }} catch {{ return [as, null]; }}
+  }}).filter((pair) => pair[1] !== null);
   const out = {{}};
   for (const s of sels) {{
     try {{
@@ -407,7 +441,8 @@ fn resolve_rects_script(selectors: &[String]) -> String {
       const r = el.getBoundingClientRect();
       if (r.width < 1 || r.height < 1 || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) < 0.05) continue;
       if (r.bottom < 0 || r.top > window.innerHeight) continue;
-      out[s] = [r.x, r.y, r.width, r.height];
+      const matched = afterEls.filter(([, ael]) => ael === el).map(([as]) => as);
+      out[s] = {{ rect: [r.x, r.y, r.width, r.height], matched }};
     }} catch {{}}
   }}
   return out;
@@ -418,34 +453,49 @@ fn resolve_rects_script(selectors: &[String]) -> String {
 fn capture_surface(
     browser: &mut Browser,
     url: &str,
+    ignored_rules: &HashSet<String>,
     track_selectors: &[String],
     capture_phone_shot_always: bool,
 ) -> Result<SurfaceCapture, String> {
-    // 1. Desktop capture + defect probe (+ optional selector rect tracking for --after).
+    // 1. Desktop capture + defect probe (+ optional DOM-identity tracking for --after).
+    let probe_js = defect_probe_script(ignored_rules);
     let mut page = browser.new_page().map_err(|e| e.message)?;
-    let desktop_res: Result<(Image, f64, Value, HashMap<String, [f64; 4]>), String> = (|| {
+    let desktop_res: Result<(Image, f64, Value, HashMap<String, TrackedAfter>), String> = (|| {
         page.set_viewport(DESKTOP_VP).map_err(|e| e.message)?;
         page.goto(url, "load", NAV_TIMEOUT).map_err(|e| e.message)?;
         settle(&mut page);
         let _ = page.evaluate("window.scrollTo({ left: 0, top: 0, behavior: 'instant' })");
-        let probe = page.evaluate_value(DEFECT_PROBE_JS).map_err(|e| e.message)?;
+        let probe = page.evaluate_value(&probe_js).map_err(|e| e.message)?;
+        let after_sels: Vec<String> = probe
+            .get("defects")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().map(|d| str_val(d, "selector")).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
         let mut resolved = HashMap::new();
         if !track_selectors.is_empty() {
             let rv = page
-                .evaluate_value(&resolve_rects_script(track_selectors))
+                .evaluate_value(&resolve_rects_script(track_selectors, &after_sels))
                 .map_err(|e| e.message)?;
             if let Some(obj) = rv.as_object() {
                 for (k, v) in obj {
-                    if let Some(a) = v.as_array() {
+                    if let Some(a) = v.get("rect").and_then(Value::as_array) {
                         if a.len() == 4 {
+                            let matched = v
+                                .get("matched")
+                                .and_then(Value::as_array)
+                                .map(|m| m.iter().filter_map(Value::as_str).map(String::from).collect())
+                                .unwrap_or_default();
                             resolved.insert(
                                 k.clone(),
-                                [
-                                    a[0].as_f64().unwrap_or(0.0),
-                                    a[1].as_f64().unwrap_or(0.0),
-                                    a[2].as_f64().unwrap_or(120.0),
-                                    a[3].as_f64().unwrap_or(48.0),
-                                ],
+                                TrackedAfter {
+                                    rect: [
+                                        a[0].as_f64().unwrap_or(0.0),
+                                        a[1].as_f64().unwrap_or(0.0),
+                                        a[2].as_f64().unwrap_or(120.0),
+                                        a[3].as_f64().unwrap_or(48.0),
+                                    ],
+                                    matched_after_selectors: matched,
+                                },
                             );
                         }
                     }
@@ -461,7 +511,7 @@ fn capture_surface(
         Ok((image, scale, probe, resolved))
     })();
     page.close();
-    let (desktop_img, desktop_scale, probe, resolved_rects) = desktop_res?;
+    let (desktop_img, desktop_scale, probe, resolved_after) = desktop_res?;
 
     // 2. Phone overflow check (390x844) + real phone screenshot when needed.
     let mut phone = browser.new_page().map_err(|e| e.message)?;
@@ -514,7 +564,7 @@ fn capture_surface(
         .cloned()
         .unwrap_or_default();
 
-    if phone_overflow_px > 0 {
+    if phone_overflow_px > 0 && !ignored_rules.contains("mobile-overflow") {
         defects.push(json!({
             "severity": "P1",
             "rule": "mobile-overflow",
@@ -534,7 +584,7 @@ fn capture_surface(
         phone_scale,
         title,
         defects,
-        resolved_rects,
+        resolved_after,
     })
 }
 
@@ -999,17 +1049,12 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
         .map(|r| r.to_ascii_lowercase())
         .collect();
 
-    let is_remote = |u: &str| {
-        !u.starts_with("file://")
-            && !u.contains("://127.0.0.1")
-            && !u.contains("://localhost")
-            && !u.contains("://[::1]")
-    };
-    let launch_target = match &after_url {
-        Some(au) if is_remote(au) => au.as_str(),
-        _ => url.as_str(),
-    };
-    let mut browser = match launch_for_target(&io.env, launch_target) {
+    let all_local = is_local_target(&url) && after_url.as_deref().map_or(true, is_local_target);
+    let mut browser = match if all_local {
+        launch_for_target(&io.env, &url)
+    } else {
+        launch(&io.env)
+    } {
         Ok(b) => b,
         Err(e) => {
             io.err(&format!("critique-sheet needs Chrome or Chromium and found none: {e}\n"));
@@ -1018,10 +1063,7 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
     };
 
     let capture_res = (|| -> Result<(SurfaceCapture, Option<SurfaceCapture>), String> {
-        let mut before = capture_surface(&mut browser, &url, &[], false)?;
-        before.defects.retain(|d| {
-            !ignored_rules.contains(&str_val(d, "rule").to_ascii_lowercase())
-        });
+        let before = capture_surface(&mut browser, &url, &ignored_rules, &[], false)?;
         let has_phone_defect = before
             .defects
             .iter()
@@ -1034,10 +1076,7 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
             .filter(|s| !s.is_empty())
             .collect();
         let after_data = if let Some(ref au) = after_url {
-            let mut after = capture_surface(&mut browser, au, &track_selectors, has_phone_defect)?;
-            after.defects.retain(|d| {
-                !ignored_rules.contains(&str_val(d, "rule").to_ascii_lowercase())
-            });
+            let after = capture_surface(&mut browser, au, &ignored_rules, &track_selectors, has_phone_defect)?;
             Some(after)
         } else {
             None
@@ -1140,7 +1179,8 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
                     encode_data_url(&ac, 560).ok()
                 })
             } else {
-                acap.resolved_rects.get(&selector).and_then(|new_rect| {
+                acap.resolved_after.get(&selector).and_then(|tracked| {
+                    let new_rect = tracked.rect;
                     let ac = crop_image(
                         &acap.desktop_img,
                         new_rect[0] * acap.desktop_scale,
@@ -1157,16 +1197,29 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
         };
 
         let after_evidence = after_data.as_ref().map(|acap| {
-            if let Some(still) = acap
-                .defects
-                .iter()
-                .find(|ad| str_val(ad, "rule") == rule && str_val(ad, "selector") == selector)
-            {
-                format!("Still failing: {}", str_val(still, "evidence"))
-            } else if viewport != "phone" && !acap.resolved_rects.contains_key(&selector) {
-                "Element removed or moved off-viewport".to_string()
+            if viewport == "phone" {
+                if let Some(still) = acap.defects.iter().find(|ad| str_val(ad, "rule") == rule) {
+                    format!("Still failing: {}", str_val(still, "evidence"))
+                } else {
+                    "Resolved".to_string()
+                }
             } else {
-                "Resolved".to_string()
+                let tracked = acap.resolved_after.get(&selector);
+                let still = acap.defects.iter().find(|ad| {
+                    if str_val(ad, "rule") != rule {
+                        return false;
+                    }
+                    let ad_sel = str_val(ad, "selector");
+                    ad_sel == selector
+                        || tracked.is_some_and(|t| t.matched_after_selectors.contains(&ad_sel))
+                });
+                if let Some(s) = still {
+                    format!("Still failing: {}", str_val(s, "evidence"))
+                } else if tracked.is_none() {
+                    "Element removed or moved off-viewport".to_string()
+                } else {
+                    "Resolved".to_string()
+                }
             }
         });
 
