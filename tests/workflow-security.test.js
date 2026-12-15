@@ -18,6 +18,19 @@ describe('workflow execution boundaries', () => {
     }
   });
 
+  test('release engine builds never restore or seed Rust build caches before approval', () => {
+    const job = workflows['release.yml'].jobs['build-engine'];
+    expect(JSON.stringify(job)).not.toMatch(/secrets\.|"environment"|"permissions"/);
+    const cacheSteps = job.steps.filter((step) => (
+      step.uses?.startsWith('namespacelabs/nscloud-cache-action@')
+      || step.uses?.startsWith('Swatinem/rust-cache@')
+      || step.uses?.startsWith('actions/cache@')
+    ));
+    expect(cacheSteps).toEqual([]);
+    const cross = job.steps.find((step) => step.if === 'matrix.cross');
+    expect(cross?.run).toBe('cargo install cross --locked');
+  });
+
   test('CI uses a read-only repository token without job-level escalation', () => {
     const ci = workflows['ci.yml'];
     expect(ci.permissions).toEqual({ contents: 'read' });
@@ -66,6 +79,31 @@ describe('workflow execution boundaries', () => {
       }
     }
     expect(release.jobs['publish-plan'].if).toContain('inputs.dry_run == false');
+    // The 128-cell Loop & fallback matrix runs on the built Linux engine binary and gates publish + publish-plan.
+    const matrixJob = release.jobs['loop-fallback-matrix'];
+    expect(matrixJob).toBeDefined();
+    expect(matrixJob.needs).toEqual(['gates', 'build-engine']);
+    expect(matrixJob.permissions).toBeUndefined();
+    expect(matrixJob.environment).toBeUndefined();
+    const matrixCheckout = matrixJob.steps.find((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+    expect(matrixCheckout?.with?.ref).toBe('${{ github.sha }}');
+    const matrixDownload = matrixJob.steps.find((st) => String(st.uses ?? '').startsWith('actions/download-artifact@'));
+    expect(matrixDownload?.with?.name).toBe('impeccable-linux-x64');
+    const matrixRun = matrixJob.steps.find((st) => String(st.run ?? '').includes('loop-fallback-matrix.mjs'));
+    expect(matrixRun).toBeDefined();
+    expect(matrixRun?.['continue-on-error']).toBeUndefined();
+    expect(publish.needs).toContain('loop-fallback-matrix');
+    expect(publish.if).toContain("needs.loop-fallback-matrix.result == 'success'");
+    expect(release.jobs['publish-plan'].needs).toContain('loop-fallback-matrix');
+    // release-engine.yml also gates both Windows signing and GitHub Release publication on loop-fallback-matrix.
+    const engineMatrix = workflows['release-engine.yml'].jobs['loop-fallback-matrix'];
+    expect(engineMatrix).toBeDefined();
+    expect(engineMatrix.needs).toBe('build');
+    expect(engineMatrix.permissions).toBeUndefined();
+    expect(engineMatrix.environment).toBeUndefined();
+    expect(JSON.stringify(engineMatrix)).not.toMatch(/secrets\./);
+    expect(workflows['release-engine.yml'].jobs['sign-windows'].needs).toContain('loop-fallback-matrix');
+    expect(workflows['release-engine.yml'].jobs.publish.needs).toContain('loop-fallback-matrix');
     // The tools that hold signing, app and npm credentials come from main at
     // the dispatched commit; the release branch is a separate, pinned,
     // read-only checkout (matching promote.yml).
@@ -152,9 +190,10 @@ describe('workflow execution boundaries', () => {
     expect(job.steps[0].env?.GITHUB_TOKEN).toBe('${{ github.token }}');
     const promoteGatesStep = promote.jobs.gates.steps.find((st) => String(st.run ?? '').includes('release-promote.mjs gates'));
     expect(promoteGatesStep?.env?.GITHUB_TOKEN).toBe('${{ github.token }}');
+    expect(job.permissions).toEqual({ actions: 'read', contents: 'read', 'id-token': 'write' });
     for (const [name, j] of Object.entries(promote.jobs)) {
-      expect(j.permissions, name).toBeUndefined();
       if (name !== 'promote') {
+        expect(j.permissions, name).toBeUndefined();
         expect(JSON.stringify(j), name).not.toMatch(/secrets\./);
         expect(j.environment, name).toBeUndefined();
       }

@@ -707,7 +707,8 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
   - `NEXT read ${skillDir}/reference/visualize.md now, before writing any decision comp prompt; it and the MODE RULES block concept-seed printed for this surface govern every card's image. Then generate each declared comp into its slot, lead first, and record the exact prompt in its sidecar, the image's full file name plus .json (a.png gets a.png.json).` The path is the provider's skill dir (`IMPECCABLE_SKILL_DIR`, else the one found beside the binary); with neither it reads `reference/visualize.md`. Printed by `--start` between the `Open the URL` line and the `Then collect` line, and by `--update` after `next round delivered`, when `buildPath.value` is not `code` (a code-led round's slots are a flip reserve) and some declared comp is not this hand's yet; and by `--wait` right after `BUILD PATH FLIPPED`, when the state has no `comps` or one of them is not this hand's. The engine cannot see a harness-native image tool, so a slot without this hand's comp is the signal that comps are about to be written. So a fresh decision round (serve first, generate after) gets the line even when an earlier round left files at its slots; a restart of the same hand after its comps landed does not; a re-roll through `--update` that reuses slot paths does, and so does a restart of that re-roll before its comps land; the comp round, whose comps sit directly in `mocks/`, does not.
   - **World cards** (engine addition): when the hand was dealt catalog worlds, that same `NEXT` line continues, before its newline, with ` The catalog worlds dealt in this roll have card images, listed at the end of this line: when a card's direction builds on one of these worlds, attach that world's board and hero as reference images to that card's comp (the harness image tool's input images, or \`${impeccable} generate-image --ref <board> --ref <hero>\`${unfetched}), as style inspiration only, never to copy layout or content; a card for a direction you invented yourself has no card images and gets none. WORLD CARDS: ${worlds joined by " | "}` where each world is `${id} board ${board} hero ${hero}` and `${unfetched}` is `; any image listed as a URL could not be fetched, so download it into the workspace first when the tool takes files` when some image is named by URL, else empty. The list closes the line so no path or URL touches sentence punctuation. Models skip the prose rule that says to open the card images and follow an engine line, and a harness image tool takes reference images only as workspace files, so the engine fetches them. **Which worlds**: a new hand copies the roll record's `worlds` (**Roll record** under concept-seed; the record text read once before the gate, since the page then removes it) when the payload carries a non-null `buildPath` (the page that takes the roll), the record parses, its `scope` is `"direction"`, and its `at` is less than one hour old. A surface roll hands over none: its challengers change topology under an identity already committed. An entry is kept only when its `id` is 1 to 120 characters of `[A-Za-z0-9._-]` not starting with a dot (it becomes a file name) and `board` and `hero` are `http://` or `https://` URLs of at most 500 characters with no whitespace, control character, `|` or backtick. The payload is never consulted for which card builds on which world (its `hero` / `board` fields are model-authored and optional), so every dealt world is listed once. The worlds live in the hand file, so a `--start` restart of the same hand and the `--wait` flip line name them too. **Fetching**: right before the line prints, each listed world's board and hero go to `.impeccable/mocks/worlds/<id>-board.<ext>` and `<id>-hero.<ext>` (`<ext>` is `webp`, `png` or `jpg`, from the fetched bytes' signature, so a later `--ref` of the path sends the right type). A file already there under `webp`, `png`, `jpg` or `jpeg` (looked for in that order) is kept and not requested. The rest download in parallel, each one GET under an 8 s timeout through the shared agent (OS trust store, env proxies), following no redirect, accepted like a `generate-image --ref` URL (2xx, non-empty, at most 30 MB, a PNG, WebP or JPEG by signature, so an HTML page served at a card URL is never kept as a card), written to a temp file and renamed. **Which URLs the engine requests unasked**: the record is a project file, so a crafted one must not turn `--start` into a probe of loopback, link-local or private services. A URL is requested only when it starts with the configured card base plus `/` (`IMPECCABLE_CARD_BASE`, else `https://impeccable.style/worlds/cards`), or is `https` to a named host with a dot in it whose last label is letters only or punycode (so no IP address in any spelling: `127.0.0.1`, `127.1`, `0x7f.1`, a bracketed IPv6), carries no userinfo, and is not `localhost` or under `.localhost`, `.local`, `.internal`, `.lan` or `.home.arpa`. Any other URL is never requested and is listed by URL. (`generate-image --ref <url>` is an explicit request and stays unrestricted.) Best effort: a failed, blocked or refused download changes no exit code and prints nothing; that image is named by its URL instead of its path. With `IMPECCABLE_IMAGE_GEN_FAKE` set no request is made: files already there are named by path, the rest by URL. With no world to list (no roll record, an unreadable or expired one, a surface or degraded roll, a page without `buildPath`) the line is exactly the one above and nothing is fetched or created.
   - `COMP SIDECAR MISSING: ${paths joined by ", "} landed with no prompt sidecar. Every decision comp records the exact prompt that produced it in its sidecar, the image's full file name plus .json (a.png gets a.png.json), as {"prompt": "..."} (generate-image writes it itself, a harness image tool does not), and that prompt is written under the comp rules in ${visualize path}. Write each missing sidecar now, and read that file before the next comp prompt if you have not.` Printed by `--wait` as the last line of a WAITING (exit 3) or answered (exit 0) return when a state `comps` path is this hand's comp and has no `<path>.json`. Comps that have not landed, and stale files, are skipped. It is a warning: exit codes and the answer are unchanged, because the user is mid-decision in the browser and blocking `--wait` would strand their answer.
-  - `SKETCH STALE: these sketch files predate this round, so the page is still waiting on them: ${paths joined by ", "}. Rewrite each now; the page shows a sketch only once it is written after the round was served.` Printed by a WAITING return for every path in the hand's `sketches` that exists and is not this hand's (written after the hand's `startedAt`, or differing from its `pre` fingerprint).
+  - `SKETCH STALE: these sketch files predate this round, so the page is still waiting on them: ${paths joined by ", "}. Rewrite each now; the page shows a sketch only once it is written after the round was served.` Printed by `--start` (between `Open the URL` / `NEXT` and `Then collect`), by `--update` (after `next round delivered` / `NEXT`), and by a `--wait` WAITING return for every path in the hand's `sketches` that already exists and is not this hand's (written after the hand's `startedAt`, differing from its `pre` fingerprint, or served under `--start --ready`).
+  - `SKETCH IMAGE BLOCKED: these sketch files reference images outside the file, which the sketch CSP (img-src data: blob:) blocks: ${entries joined by "; "}. Inline each picture as a data: URL (or inline SVG) and rewrite the sketch now.` Each entry is `${path} (${refs joined by ", "})` (capped at 5 displayed refs per file with `,+N more`). Printed by `--start` and `--update` for any declared sketch already on disk with non-`data:`/`blob:` image `src`/`srcset`/SVG `<image href>`/`<video poster>`/`<input type="image" src>` or CSS `url(...)`/`image-set(...)` references (ignoring HTML/CSS comments, `#fragment` refs, `@font-face` and `@import`), and by a `--wait` WAITING return for any such sketch that is this hand's.
   - `COMP STALE: files left from an earlier round sit at this hand's slots, and the page is showing them: ${paths joined by ", "}. Regenerate each into its slot now under the comp rules in ${visualize path}, with its prompt sidecar, before the user decides.` Printed by `--wait` as the last line of a WAITING return (after `COMP SIDECAR MISSING` when both apply) when a state `comps` path is stale. Never on an answered return: once the user picks, the image they saw is the one they chose.
   - `NEXT open each decision comp once and run ${visualize path}'s render checks (shipped screen, one dominant move); regenerate any that fail before the user answers.` Printed by `--wait` as the last line of a WAITING return (after `COMP SIDECAR MISSING` and `COMP STALE` when they apply) when at least one state `comps` path outside `.impeccable/mocks/` itself (a decision comp, not a comp-round comp) is this hand's comp and has its `<path>.json` sidecar. Once per hand: the first such return writes the hand's `id` (else its `digest`, else the empty string with no hand file) to `<key>.render-check`, and a later return finds that id there and stays quiet; a new hand carries a new id, so its round prints the line again. A code-led round's slots stay empty or stale until a flip to comp, so it gets no line. Never on an answered return. `--stop` and a closing answer remove `<key>.render-check` with the hand file.
 - **Payload processing** (`loadRound`): options decorated with `heroSrc`/`boardSrc` (http(s) URL passthrough; local path must exist → `/img/<i>`), `htmlSrc` (`html`, a local path only, registered even if missing → `/sketch/<i>`; URLs ignored), `compSrc` (`comp` or legacy `sketch`; local path registered even if missing); `verdict==='declined'` cards moved to the end; `canonCard` appended as `{...card, id:'canon', isCanon:true}` before declined; `buildPath` `{value:'comp'|'code', toggle:bool}`.
@@ -932,7 +933,7 @@ Tier 1 `collectBootFindings(ctx, extras)` order:
 1. `checkProduct(product, productPath||'PRODUCT.md')`: for each deprecated heading present (`/^##\s+Register\s*$/im`): `product-deprecated-register` (mention, artifact `PRODUCT.md`, summary ``PRODUCT.md still carries a `## Register` section. <reason>``, fix ``Treat `## Register` as absent for every decision this session. Offer to delete the section; do not let its value influence the work either way.``). Then unstamped AND none of the V4 sections -> `product-schema-legacy` (route, summary `PRODUCT.md has no schema stamp and none of the sections the current record adds (Positioning, Operating Context, Evidence on Hand, Product Principles), so it predates this version of the product record.`, fix ``Offer `init`, which preserves confirmed answers and fills the gaps by interview. Do not rewrite the file from inference.``); stamped < 1 -> `product-schema-outdated` (route).
 2. Only when product exists: `checkNativePlatformEvidence({projectRoot, platform, product, productPath})`: skip if platform is non-null and not `'web'`. Evidence: files `pubspec.yaml`(adaptive, "a Flutter pubspec.yaml"), `ios/Podfile`(ios), `android/build.gradle`(android), `android/build.gradle.kts`(android), `ios/Runner.xcodeproj`(ios); package.json deps/devDeps `react-native`, `expo`, `@react-native/metro-config` (all adaptive). Suggested = `adaptive` if >1 platform or any adaptive, else the one. `platform-native-evidence` (mention, path productPath): summary `<PRODUCT.md declares \`## Platform: web\` | PRODUCT.md has no \`## Platform\` section, so the project resolves to web | no PRODUCT.md declares a platform, so the project resolves to web>, but the project carries <reasons joined ' and '>. Web guidance is being applied to a native codebase, and the iOS and Android references never load.`; fix ``Ask the user whether `## Platform` should be `<suggested>`. If it should, write the value and load the matching native reference before designing.``
 3. `checkDesignSidecar({designPath(abs), sidecarCandidates, projectRoot})`: first existing candidate. Not canonical -> `design-sidecar-legacy-path` (auto, path rel present, summary `The design sidecar sits at <rel>, a location kept only for backward compatibility.`, fix `Move it to <rel canonical> the next time the sidecar is written. No user decision is needed.`). Parsed JSON with schemaVersion null or < 2 -> `design-sidecar-schema-outdated` (route; summary `<rel> is schemaVersion <unset|n>; the current sidecar is 2. Token primitives moved to the DESIGN.md frontmatter, so the old shape carries values that are now read from two places.`; fix ``Offer `document` to regenerate the sidecar. It reads the existing DESIGN.md, so no interview is needed.``). DESIGN.md mtime > sidecar mtime -> `design-sidecar-stale` (mention).
-4. `checkConfig({projectRoot, repoRoot})`: for each root and `config.json`, `config.local.json` (must parse to a non-array object): unknown top-level keys outside `hook, detector, updateCheck, stalenessCheck, projectRoots, buildPath, $schema, version` -> `config-unknown-keys` (mention); `buildPath` present and not `comp|code` -> `config-invalid-build-path` (mention); `detector` object keys outside `ignoreRules, ignoreFiles, ignoreValues, designSystem, extensions` -> `config-unknown-detector-keys` (mention). Path = rel to projectRoot.
+4. `checkConfig({projectRoot, repoRoot})`: for each root and `config.json`, `config.local.json` (must parse to a non-array object): unknown top-level keys outside `hook, detector, updateCheck, stalenessCheck, projectRoots, buildPath, fingerprintScope, browser, telemetry, reports, $schema, version` -> `config-unknown-keys` (mention); `buildPath` present and not `comp|code` -> `config-invalid-build-path` (mention); `detector` object keys outside `ignoreRules, ignoreFiles, ignoreValues, designSystem, extensions` -> `config-unknown-detector-keys` (mention). Path = rel to projectRoot.
 5. `checkBuildPathUnset`: needs projectRoot and product; any `buildPath` key in any of the four configs -> []; else if `.impeccable/surfaces` or `.impeccable/mocks/decision` exists under projectRoot -> `config-build-path-unset` (mention, path `.impeccable/config.json`).
 6. `checkSurfaceBriefs({candidates, projectRoot})`: briefs whose primaryTarget is a non-URL, non-`route:` string that does not exist under projectRoot -> one `surface-brief-orphaned` (mention, path = joined brief paths, summary `<n> persisted surface brief(s) name a primary target that no longer exists: <path> → <target>; ...`).
 7. When `extras.projectRootPatterns` given (only monorepo root, no target, patterns declared): `checkProjectRoots` -> `config-project-roots-match-nothing` (mention) if any positive pattern and zero candidates.
@@ -2657,10 +2658,11 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   untouched; they also register Chrome's native-messaging host when a verified engine is cached. `loop status`
   reports an entry that isn't exactly the local server for today's account as `different`, so Loop
   shows the agent as not connected, and adds `account` and `signedIn` to its object.
-- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code, Codex and
-  Antigravity (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Antigravity is back under
-  REN-3139: Loop's helper waits in the background and wakes agy through its permission prompt, so Stop no longer holds
-  its TUI. Cursor, GitHub Copilot CLI and opencode get none of Loop:
+- **Loop requires non-blocking wake**: it is offered only where its whole non-blocking lifecycle works: Claude Code,
+  Codex, Antigravity, Grok Build (Cursor), and opencode (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's
+  `loop.offered`). Antigravity wakes through a background wait and its `permit` hook; opencode wakes non-blocking
+  through `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`). GitHub Copilot CLI gets none
+  of Loop:
   - `loop connect --agent <one of them>` prints `Loop doesn't support <label> yet.` (the `--json` form as its
     `error`), exits 1 and writes nothing; connecting every agent prints that line for each one installed and writes
     none of Loop's hooks, line or record there (`result: "unsupported"` in `--json`).
@@ -2668,14 +2670,16 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     `supported` (false for these, with no other fields), and login's Loop offer never names them.
   - `switches-refresh` first takes out what an earlier connect wrote there, signed in or not: the Loop line in its
     rule files, Loop's hooks and wake plugin, and Loop's record for that folder; its `impeccable` MCP server stays.
-    No rule file those harnesses read (Copilot's, opencode's, `~/.gemini/GEMINI.md`, Cursor's personal rule) gets
+    No rule file an unoffered harness reads (Copilot's `copilot-instructions.md`) gets
     the Loop line from the page's set. Claude Code is strictly hook-only: `login`, `loop connect` and
     `switches-refresh` wire our user-level `SessionStart` hook in `<config-dir>/settings.json` for every Claude
     config folder touched (`$CLAUDE_CONFIG_DIR`, `~/.claude`, and sibling `~/.claude*` folders), never write a
     block to `CLAUDE.md`, and strip any legacy Impeccable block from `CLAUDE.md` once the hook is wired.
-  - `loop connect --mcp-only` and login still give them the `impeccable` MCP server; `impeccable mcp` lists and forwards
-    Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) to every MCP client regardless of
-    `clientInfo.name`, so cloud, remote, and non-hooked harnesses can use Loop via `loop.answer` long-poll.
+  - `loop connect --mcp-only` and login still give unoffered harnesses the `impeccable` MCP server (Impeccable's
+    other tools); `impeccable mcp` lists and forwards Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either
+    spelling) only to clients with proven non-blocking wake (`LOOP_CLIENTS`, Antigravity `agy`/`antigravity*`, and
+    Grok Build `grok*`), or when `IMPECCABLE_LOOP_WAKE=1` is set alongside `impeccable loop listen`. Blocking-only
+    and unknown clients keep Impeccable's other tools and get a one-line refusal if they call a Loop tool directly.
   - A supported agent on a Loop too old to wake it (Codex below 0.1.4, Antigravity and Cursor below 0.2.6) is
     connected not at all: no MCP entry, record, Loop line or hooks (Paul, 4 Dec: "Pull Loop from them until they
     can be woken"). Connect prints `<label>: not connected. Update Loop to use it with <label>: impeccable loop
@@ -2686,7 +2690,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     for when one passes its lifecycle walk.
 - `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode, Antigravity) the
   `impeccable` MCP server, Loop's hooks and, in the Impeccable block of its rule file
-  (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again." An installation an older CLI made, whose engine-managed
+  (see **The Impeccable block** below), the loop switch's line: `"Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."` Where a background `designer --wait` can wake the agent, Claude Code's session hook appends `"When you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again."` and Antigravity's shared `~/.gemini/GEMINI.md` appends `"In Antigravity, when you start a dev server ..."` so Gemini CLI does not run it. Other harnesses (Codex, Grok Build) receive the base line without that sentence. An installation an older CLI made, whose engine-managed
   block (`<!-- impeccable:impeccable-loop start -->`) carried that line, loses that
   block through the engine on the next connect, and the line moves into the
   Impeccable block. Disconnect takes the line out with the hooks. For Codex it also sets
@@ -4004,11 +4008,116 @@ asks something), a line under that prints it after the persona's name
 ("Mira's answer: …"): one line, whitespace runs as one space, control characters
 dropped, at most 600 characters.
 
+The result leads with how it ended, then the task (`task`), a failed
+journey's line, the answer, the done-when checks (`met: null`, not judged,
+shows as `?`), then the things to fix: the review's `findings` when the
+service sends them, worst first (P0 before P1 before P2), each with its
+severity, step, title and its `fix` on the line under it; else the outcome's
+`issues`. Why the journey stopped is a line of its own and never counted:
+`outcome.stop` when the service sends it, else a first issue of a journey that
+didn't get there saying the persona left or ran out of time. `reviewing:
+true` adds a line that the review is still running. Then the replay link and
+the journey's id, with the `journeys status <id> --steps` command. The first
+line is "Got through" or "With friction" by the service's `verdict` when it
+sends one, else by whether the outcome has issues. Steps
+print as they land only while a journey is followed: `status` on a journey
+that has already ended prints none. `--steps` prints every step with what the
+persona said (`said`), then their recap, liked and friction lines (`debrief`).
+A failed journey whose code is the page's, the tab's or the person's
+(`left-site`, `tab-closed`, `browser-gone`, `hub-closed`, `held-too-long`,
+`unanswered`, `walk-paused`) gets a line saying so, never one blaming
+Impeccable.
+
 - `journeys personas` lists the app's personas by slug, name and role.
 - `journeys saved` lists the app's saved journeys.
-- `journeys status <id> [--wait <seconds>]` reads where a journey stands,
-  following it for at most that long first.
+- `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
+  lists the person's own journeys, newest first: id, when it started, who
+  took it, how it ended and the task. `--limit` is 1 to 50. A page shorter
+  than asked that carries `older` is read on from `older` (at most five
+  reads); when `older` is left, the last line names `journeys list --before
+  <older>`. With `--pr <n>` (the repository from `--repo`, else the
+  checkout) it lists everyone's journeys Impeccable ran on that pull
+  request, every push, each with the commit it ran on (`head`, short), how
+  many things its review kept to fix (`findings`; nothing when null) and
+  its replay link.
+- `journeys status <id | run id | link> [--wait <seconds>] [--steps]` reads how a
+  journey went or where it stands, following it for at most that long first.
+  A link to the journey's page (`…/outings/<id>`) is read by the id in it;
+  any other link (a replay or a share link) is looked up. The id may be in
+  any case. A pull request run's id (`i<digits>-…`, from the check's links)
+  is sent as it is and read as the journey the answer names. Without `--wait` it is one read with a 10-second deadline, tried
+  once more if it goes unanswered; with `--wait`, no read starts after that
+  time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
+- `journeys allow <id> [--always | --no]` lets Chrome open the journey's site
+  for this journey (or from now on), or calls the journey off (`--no`).
+- `journeys answer <id> yes|no` answers the Yes or No a journey stands on.
+  Both take the id or a link to the journey's page, and exit 0 once the
+  answer is taken. Refusals: `nothing-needed` (it isn't waiting on the
+  person: started, ended, or answered already), `no-outing`, `own-site`
+  (one of the service's own pages, its pull request previews included; its
+  line says Chrome can't open it and to start at another address),
+  `bad-request`, and 503
+  `not-started` (the answer couldn't be kept just now; its line says to try
+  again in a minute), each with its own line, exit 2. When the answer's
+  `chrome.grants` is false (an extension that takes answers only in Chrome),
+  a taken Yes or No says it was noted but must be given in Chrome.
+
+Waiting on the person. While a journey is followed (a start, or `status
+--wait`), an answer carrying `needs` says what it waits for (plain `status`
+prints it and exits 3, as for any journey still going): `site` (Chrome may not
+open `origin` yet) or `answer` (Chrome stands on the Yes or No `question`
+before a risky step). A terminal start has no plan to confirm: each risky
+step is its own `answer` need. When someone is at the terminal (stdin and
+stdout are terminals, not `CI`, not `--json`) the command asks right there
+and sends the reply, still following the journey while the question is
+open: answered in Chrome, or started by Chrome, the question closes. A
+reply that is no answer leaves it for later; an answer the service refuses
+is said and the journey followed on. Otherwise it never
+asks: a `needs` of kind `answer`, or `site` with `asked: true` or standing
+45 seconds (by `since`, else by how long the command has seen it; before
+that Chrome may start it by itself on a site the person always allows),
+ends the command with exit 3, the journey left waiting, never called off.
+Text prints what it waits for and the commands that answer it; `--json`
+puts `needs` in the object and that line on stderr. When the last read's
+`chrome.grants` is false, the extension takes answers only in Chrome: no
+command is offered and the line says to press Start on the journey's page
+(`site`) or answer in Chrome (`answer`), and a person at the terminal is not
+asked a Yes or No, only told once to answer it in Chrome. `--allow-site` (or
+`--allow-site=always`) on a Chrome start allows the site up front. `--yes`
+is deliberately missing:
+each risky step (send, delete, pay) gets its own answer.
+
+Chrome. A Chrome start and `status` on a journey not yet walking print one
+line from `chrome` (`connected`, `seenAt`, `grants`; on a start, the older
+`extension` when `chrome` is absent): connected and when last seen, not
+connected (open Chrome and sign in to the extension), or connected but on an
+extension version that needs Start pressed. A journey that failed
+`no-browser` with `why` (`no-extension`, `extension-offline`,
+`site-not-allowed`, `not-picked-up`) prints why Chrome never took it in
+place of the general line. When the command's own 2-minute wait for Chrome
+runs out (error `no-browser`, the journey called off), its line comes from
+the last read: Chrome not connected keeps the general line; no `chrome` sent
+says the journey didn't start in Chrome (nobody pressed Start, or no Chrome
+with the extension picked it up: the read can't tell which) and to run it
+again and press Start, or add `--detach`; connected with `grants` false
+says nobody pressed Start; connected otherwise says nobody allowed the site (a `site` need standing) or that
+Chrome had it but didn't start it, in the words of `why`. That wait doesn't
+run while the last read carries `allowed: true` (the service's word that the
+journey carries the person's allow and Chrome starts it by itself once free)
+and says Chrome is connected and acts on grants, with no `needs`: the
+journey waits for Chrome to finish another one, and the command follows it
+on, within the 20-minute limit, until it starts or the service's own wait
+ends it (`failed`, `no-browser`, with `why`). After 30 seconds of that, text
+mode prints once that Chrome is still busy and the journey starts when it is
+free (nothing with `--json`). Without `allowed` the 2-minute wait runs as
+above, whatever `chrome` says.
+
+`--pr`: a start refused `no-preview` is asked again (after 2 s, then
+doubling to every 15 s) for up to 3 minutes, with progress on stderr; a
+retry starts only with at least 5 seconds left and never runs past the 3
+minutes. `--no-wait-preview` refuses at once. `--as default:<slug>` is passed on as
+it is.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
 the app is `--app <key>`, else `main`. `status` and `stop` need neither.
@@ -4016,20 +4125,31 @@ the app is `--app <key>`, else `main`. `status` and `stop` need neither.
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
 command stopped watching (20 minutes, Ctrl-C, not started in Chrome within
-2 minutes);
-3 (`status` only) still going; 4 no sign-in the service takes. With several
+2 minutes); 3 waiting on the person (above), or for `status`, still going;
+4 no sign-in the service takes. With several
 `--device` values the journeys run one after another: 2 if any couldn't
 start, else 1 if any didn't get there, else 0. `--detach` exits 0 once the
 journey has started.
 
 With `--json`, stdout carries exactly one JSON object and every line goes to
-stderr: the result (`finished`, `steps`, `ms`, `doneWhen`, `issues`,
-`replayUrl`, `id`, `state`, `device`, and `error` for a failed journey);
-`{id, state, device, page}` for `--detach`; `{id, state, steps, issues,
-device, page}` for a journey still going; `{journeys: [...]}` for several
-devices; `{error, device?, id?}` for anything that stopped the command, where
-`error` is the service's refusal code or one of `bad-usage`, `not-signed-in`,
-`timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`.
+stderr: the result (the outcome's fields: `finished`, `steps` (a count), `ms`,
+`doneWhen`, `issues`, `replayUrl`, and `answer`, `stoppedEarly`, `stop` when
+sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
+`transcript`, the service's steps as sent (`[{n, did, said, issue?,
+refused?, ...}]`); then every other field of the status answer under its own
+name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer
+service adds reaches a script without a new CLI); `{id, state, device, page}`
+for `--detach` (with `needs` and `chrome` when sent); `{id, state, steps,
+issues, transcript, device, page, needs?, chrome?}` for a journey still
+going or waiting on the person; the service's answer as sent for `journeys
+allow` and `answer`; `{journeys: [...]}` for several devices; the service's
+answer as sent for `journeys list` (several pages read on: `{journeys,
+older?}`); `{shared}` for a share link;
+`{error, device?, id?}` for anything that stopped the command, where `error`
+is the service's refusal code or one of `bad-usage`, `not-signed-in`,
+`timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`,
+`not-built` (the service has no list, link lookup or answer route yet),
+`no-share` (no journey at that link), `nothing-needed`, `own-site`.
 
 Sign-in is `impeccable login`. It requests `journeys:start` only when the
 service lists it in `scopes_supported`. The command never starts a sign-in:
@@ -4040,7 +4160,8 @@ signed out, expired, or holding a grant without the scope (403
 Requests, all on the account service with the CLI grant:
 
 - `POST /cli/v1/journeys` with `{repo, app, errand | (goal, doneWhen), url |
-  pr, persona, browser, visitMode, device?}`. `persona` is a slug or `auto`;
+  pr, persona, browser, visitMode, device?, allow?}`. `persona` is a slug or `auto`;
+  `allow` (from `--allow-site`) is `once` or `always`;
   `browser` is `chrome` or `cloud`; `visitMode` is `new` or `returning`;
   `device` is `desktop`, `mobile` or `tablet`. The answer is `{id, state,
   device, page, persona}`, where `persona` is `{slug, name, role}` (`role`
@@ -4052,6 +4173,30 @@ Requests, all on the account service with the CLI grant:
 - `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
   device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
   `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.
+  Each step is `{n, did, said, issue?, refused?}`. Read when present, never
+  needed: `task`, `findings: [{severity, title, by, step, detail?, fix?,
+  still}]`, `debrief: {recap, liked, friction}`, `reviewing`,
+  `outcome.stop: {step, page, what}`, `needs: {kind: site | answer, origin?,
+  asked?, question?, step?, since}`, `chrome: {connected, seenAt, grants}`,
+  `why`. The start answer may carry `needs` and `chrome` too.
+- `GET /cli/v1/journeys?repo=<owner/name>&pr=<n>&limit=<n>&before=<time>`
+  (each optional; `pr` with `repo`, rows then also carrying `head` and
+  `findings`) answers `{journeys: [{id, persona, task, url, device, state,
+  verdict, error?, createdAt, startedAt, finishedAt, page}], older?}`
+  (`more`, a count, from older services is still read).
+- `POST /cli/v1/journeys/<id>/answer` with `{allow: once | always | no}` or
+  `{answer: yes | no}` answers `{id, state, answered: {kind, value},
+  chrome}`; refusals 400 `bad-request`, 404 `no-outing`, 409
+  `nothing-needed`, 422 `own-site`, 503 `not-started`. A bare 404 where the journey itself
+  reads is `not-built` (a service without the route), never "update the
+  CLI".
+- `GET /cli/v1/journeys/lookup?link=<link>` answers `{id}` for the person's
+  own journey or `{shared}` (the shared read) for a share link; refusals
+  `no-outing` (not theirs, gone) and `no-share` (404). On a service without
+  the list, a bare 404 is `not-built` with a line saying it can't do that
+  yet, never "journeys aren't on" or "update the CLI". A service without the
+  lookup reads `lookup` as a journey's id and answers `no-outing`; the CLI
+  then asks for the list, and a bare 404 there makes it `not-built` too.
 - `POST /cli/v1/journeys/<id>/cancel` with `{}` answers `{id, state}`.
 - `GET /cli/v1/workflows?repo=&app=` answers `{errands: [...]}`;
   `POST /cli/v1/workflows` saves one for `--save` and answers `{errand}`.
@@ -4071,12 +4216,24 @@ service names, and only when that is https (http between a loopback service
 and a loopback page), carries no credentials, and is on the service's own
 host or the site above it. A start answer without such a page is `outdated`.
 For a journey in Chrome that the command is following, it opens the page with
-`from=terminal` added to the query. `IMPECCABLE_NO_BROWSER=1` opens nothing;
-the link is printed either way. Text from the service is printed without its
-control characters.
+`from=terminal` added to the query, and the replay at the end, only when
+someone is at the terminal: never under `CI`, with `--json`, or when stdout
+is not a terminal. `IMPECCABLE_NO_BROWSER=1` opens nothing either (`--help`
+says both). A start whose answer carries `allowed: true`, with Chrome
+connected and acting on grants (`chrome.connected` and `chrome.grants` true,
+no `needs`), opens nothing: Chrome starts it with no page once it isn't
+walking another journey, and the line above the link says so. Without
+`allowed` the page opens, `--allow-site` or not: a service that doesn't send
+it can't be told from one saying Chrome won't start the journey by itself. The link is printed either way, with a line saying the journey
+waits in Chrome for that page to be opened when it was not. Followed with
+`--json`, stderr carries the start line, the link, the press-Start line
+below and one line at the end saying how it ended. While a journey followed
+in Chrome waits for it (not on a question open at the terminal, and not
+while it waits, allowed, for a busy Chrome), the command says once to press
+Start on that page if it doesn't start on its own. Text from the service is
+printed without its control characters.
 
 Ctrl-C, the 20-minute limit and a journey not started in Chrome within 2
-minutes (`error` `no-browser`: nobody pressed Start, or no Chrome with the
-extension picked it up; the status can't tell which) each post the cancel
-(three-second deadline, best effort) before the command exits. On Windows
-Ctrl-C ends the command without the cancel.
+minutes (`error` `no-browser`, its line from the last read as above) each
+post the cancel (three-second deadline, best effort) before the command
+exits. On Windows Ctrl-C ends the command without the cancel.
