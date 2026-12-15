@@ -1817,6 +1817,10 @@ describe('walk worker', () => {
           <span>-</span>
           <div><input id="sp4" maxlength="1" /><input id="sp5" maxlength="1" /><input id="sp6" maxlength="1" /></div>
         </div>
+        <div class="labelled-three-twins">
+          <div role="group" aria-label="Security code"><input id="sg1a" maxlength="1" /><input id="sg1b" maxlength="1" /><input id="sg1c" maxlength="1" /></div>
+          <div role="group" aria-label="Security code"><input id="sg2a" maxlength="1" /><input id="sg2b" maxlength="1" /><input id="sg2c" maxlength="1" /></div>
+        </div>
         <div class="initials">
           <h3>P1</h3><input id="mi1" maxlength="1" value="A" />
           <h3>P2</h3><input id="mi2" maxlength="1" value="B" />
@@ -1843,6 +1847,8 @@ describe('walk worker', () => {
         <div id="otp-echo">Code 482910 and 619205</div>
         <div id="hr-echo-a">First 246801</div>
         <div id="hr-echo-b">Second 135792</div>
+        <div id="sg-echo-1">First code 357</div>
+        <div id="sg-echo-2">Second code 864</div>
         <button id="done">Done</button>
       </body>`);
       const driverSrc = readFileSync(new URL('../extension/walks/driver.js', import.meta.url), 'utf8');
@@ -1874,6 +1880,14 @@ describe('walk worker', () => {
       }
       await p2.click('#done');
       assert.ok(learnedByFeel.some((m) => m.value === '718293' && m.settled === true), '3-dash-3 split OTP boxes must learn settled composite 718293');
+      // Two explicitly labelled sibling 3-box secret groups must stay separate so each 3-digit value and echo is covered.
+      for (const [id, ch] of [['sg1a', '3'], ['sg1b', '5'], ['sg1c', '7'], ['sg2a', '8'], ['sg2b', '6'], ['sg2c', '4']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '357' && m.settled === true), 'first labelled 3-box secret group must learn settled 357');
+      assert.ok(learnedByFeel.some((m) => m.value === '864' && m.settled === true), 'second labelled 3-box secret group must learn settled 864');
+      assert.equal(learnedByFeel.some((m) => m.value === '357864'), false, 'sibling labelled 3-box secret groups must NOT merge into one 6-digit value');
 
       // Simulate LOOKOUT running coverSecrets (populating LOOKOUT's map, then clearing this world's secret-cover-kept
       // so coverEchoes runs as in Chrome's separate scripting world) to verify autocomplete-only fields never stay black.
@@ -1884,20 +1898,21 @@ describe('walk worker', () => {
       });
       const otpCoverOn = await p2.evaluate(coverEchoes, true, 5000, []);
       assert.equal(otpCoverOn.bare, 0);
-      for (const code of ['482910', '619205', '112233', '556677', '831742', '718293', '246801', '135792', '528491', '904112', '337281']) {
+      for (const code of ['482910', '619205', '112233', '556677', '831742', '718293', '357', '864', '246801', '135792', '528491', '904112', '337281']) {
         assert.ok(otpCoverOn.learned.includes(code), `coverEchoes learns ${code}`);
       }
+      assert.equal(otpCoverOn.learned.includes('357864'), false, 'sibling labelled 3-box secret groups must NOT merge in coverEchoes');
       assert.equal(otpCoverOn.learned.includes('246801135792'), false, 'hr-separated OTP runs under one parent must keep distinct keys');
       assert.equal(otpCoverOn.learned.includes('ada@example.com'), false, 'ordinary email input with verification-code hint must NOT be learned as secret');
-      assert.equal((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205', '246801', '135792'])).bare, 0, 'live-DOM coverEchoes check passes while all covers hold');
+      assert.equal((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205', '246801', '135792', '357', '864'])).bare, 0, 'live-DOM coverEchoes check passes while all covers hold');
       const otpStateOn = await p2.evaluate(() => {
         const isCovered = (el) => {
           const cs = getComputedStyle(el);
           return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
         };
-        return Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'safe-email', 'safe-city', 'mi1', 'mi4', 'pw-pre', 'ac-otp'].map((id) => [id, isCovered(document.getElementById(id))]));
+        return Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'sg1a', 'sg1c', 'sg2a', 'sg2c', 'sg-echo-1', 'sg-echo-2', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'safe-email', 'safe-city', 'mi1', 'mi4', 'pw-pre', 'ac-otp'].map((id) => [id, isCovered(document.getElementById(id))]));
       });
-      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'pw-pre', 'ac-otp']) {
+      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'sg1a', 'sg1c', 'sg2a', 'sg2c', 'sg-echo-1', 'sg-echo-2', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'pw-pre', 'ac-otp']) {
         assert.equal(otpStateOn[id], true, `${id} must be covered`);
       }
       for (const id of ['safe-email', 'safe-city', 'mi1', 'mi4']) {
@@ -1941,9 +1956,11 @@ describe('walk worker', () => {
       // Parity check: COVER_SECRETS_SEL in coverEchoes must stay identical to the selector built by helpers.coverSecrets.
       const coverSel = vm.runInNewContext(`(() => { ${String(pageHelpers.coverSecrets).slice(String(pageHelpers.coverSecrets).indexOf('{') + 1, String(pageHelpers.coverSecrets).indexOf('const rule ='))}; return fields; })()`);
       const echoSelMatch = /const COVER_SECRETS_SEL = '([^']+)';/.exec(String(coverEchoes));
-      assert.equal(echoSelMatch?.[1], coverSel, 'COVER_SECRETS_SEL must match helpers.coverSecrets selector exactly');
+      assert.ok(echoSelMatch?.[1], 'COVER_SECRETS_SEL must be extracted from coverEchoes');
+      assert.equal(echoSelMatch[1], coverSel, 'COVER_SECRETS_SEL must match helpers.coverSecrets selector exactly');
       const feelSecretRe = /const SECRET_RE = (\/.+\/);/.exec(driverSrc.slice(feelStart, feelEnd))?.[1];
       const echoSecretRe = /const SECRET_RE = (\/.+\/);/.exec(String(coverEchoes))?.[1];
+      assert.ok(feelSecretRe, 'SECRET_RE must be extracted from feelInput');
       assert.equal(feelSecretRe, echoSecretRe, 'SECRET_RE must stay identical between feelInput and coverEchoes');
       await p2.close();
     } finally {

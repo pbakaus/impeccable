@@ -821,6 +821,16 @@ function feelInput(binding, secretBinding) {
     }
     return null;
   };
+  const isLabelledGroup = (node) => Boolean(
+    node?.matches?.('fieldset, [role="group"]') && (
+      node.getAttribute?.('aria-label')?.trim()
+      || node.getAttribute?.('aria-labelledby')?.trim()
+      || node.getAttribute?.('aria-description')?.trim()
+      || node.getAttribute?.('aria-describedby')?.trim()
+      || node.getAttribute?.('title')?.trim()
+      || node.querySelector?.('legend')?.textContent?.trim()
+    ),
+  );
   const isOtpAutocomplete = (el) => String(el?.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/).includes('one-time-code');
   const isOtpBox = (el, peerHasOtp) => {
     if (!el || String(el.tagName ?? '').toUpperCase() !== 'INPUT') return false;
@@ -843,7 +853,7 @@ function feelInput(binding, secretBinding) {
   const hasSepBetween = (a, b) => {
     if (!a || !b || a === b || a.parentElement !== b.parentElement) return false;
     for (let cur = a.nextElementSibling; cur && cur !== b; cur = cur.nextElementSibling) {
-      if (SEP_BLOCK_RE.test(String(cur.tagName ?? '').toUpperCase())) return true;
+      if (SEP_BLOCK_RE.test(String(cur.tagName ?? '').toUpperCase()) || isLabelledGroup(cur)) return true;
     }
     return false;
   };
@@ -862,7 +872,7 @@ function feelInput(binding, secretBinding) {
       }
       return c;
     };
-    const wrapped = visCount(p1) <= 3 && p1.parentElement;
+    const wrapped = visCount(p1) <= 3 && !isLabelledGroup(p1) && p1.parentElement;
     const scope = wrapped ? p1.parentElement : p1;
     const allInputs = Array.from(scope.querySelectorAll?.('input') ?? []);
     const peerHasOtp = allInputs.some(isOtpAutocomplete);
@@ -875,7 +885,7 @@ function feelInput(binding, secretBinding) {
       const pt = String(peer.getAttribute?.('type') ?? '').toLowerCase();
       if (pt === 'hidden') continue;
       if (wrapped) {
-        if (peer.parentElement?.parentElement !== scope || visCount(peer.parentElement) > 3) { const hit = checkRun(); if (hit) return hit; run = []; continue; }
+        if (peer.parentElement?.parentElement !== scope || visCount(peer.parentElement) > 3 || isLabelledGroup(peer.parentElement)) { const hit = checkRun(); if (hit) return hit; run = []; continue; }
       } else if (peer.parentElement !== scope) {
         const hit = checkRun(); if (hit) return hit; run = []; continue;
       }
@@ -1544,6 +1554,16 @@ export function coverEchoes(on, forMs, needles) {
     }
     return null;
   };
+  const isLabelledGroup = (node) => Boolean(
+    node?.matches?.('fieldset, [role="group"]') && (
+      node.getAttribute?.('aria-label')?.trim()
+      || node.getAttribute?.('aria-labelledby')?.trim()
+      || node.getAttribute?.('aria-description')?.trim()
+      || node.getAttribute?.('aria-describedby')?.trim()
+      || node.getAttribute?.('title')?.trim()
+      || node.querySelector?.('legend')?.textContent?.trim()
+    ),
+  );
   const isOtpAutocomplete = (el) => String(el?.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/).includes('one-time-code');
   const isOtpBox = (el, peerHasOtp) => {
     if (String(el.tagName ?? '').toUpperCase() !== 'INPUT') return false;
@@ -1566,7 +1586,7 @@ export function coverEchoes(on, forMs, needles) {
   const hasSepBetween = (a, b) => {
     if (!a || !b || a === b || a.parentElement !== b.parentElement) return false;
     for (let cur = a.nextElementSibling; cur && cur !== b; cur = cur.nextElementSibling) {
-      if (SEP_BLOCK_RE.test(String(cur.tagName ?? '').toUpperCase())) return true;
+      if (SEP_BLOCK_RE.test(String(cur.tagName ?? '').toUpperCase()) || isLabelledGroup(cur)) return true;
     }
     return false;
   };
@@ -1600,7 +1620,7 @@ export function coverEchoes(on, forMs, needles) {
       const t = String(el.getAttribute?.('type') ?? '').toLowerCase();
       if (t === 'hidden') continue;
       const p1 = el.parentElement;
-      const wrapped = Boolean(p1 && visByParent.get(p1) <= 3 && p1.parentElement);
+      const wrapped = Boolean(p1 && visByParent.get(p1) <= 3 && !isLabelledGroup(p1) && p1.parentElement);
       const scope = wrapped ? p1.parentElement : p1;
       const peerHasOtp = Boolean((scope && otpByScope.has(scope)) || (p1 && otpByScope.has(p1)));
       if (!isOtpBox(el, peerHasOtp)) { flush(); continue; }
