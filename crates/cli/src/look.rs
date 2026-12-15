@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine;
-use impeccable_browser::acquire::{file_url, launch, settle};
+use impeccable_browser::acquire::{file_url, launch_for_target, settle};
 use impeccable_browser::cdp::{Browser, Viewport};
 use impeccable_common::Io;
 use impeccable_comp::png_io;
@@ -51,6 +51,13 @@ pub struct PanelDigest {
     pub viewport: String,
     pub scheme: String,
     pub overflow_px: u32,
+    pub elements_checked: usize,
+    pub elements_total: usize,
+    pub truncated: bool,
+    pub contrast_fail_count: usize,
+    pub small_target_count: usize,
+    pub clipped_text_count: usize,
+    pub error_count: usize,
     pub contrast_fails: Vec<ContrastFail>,
     pub small_targets: Vec<SmallTarget>,
     pub clipped_text: Vec<ClippedText>,
@@ -65,12 +72,17 @@ pub struct DigestSummary {
     pub small_targets: usize,
     pub clipped_text: usize,
     pub errors: usize,
+    pub incomplete_panels: usize,
     pub clean: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DigestDiff {
     pub verdict: String,
+    pub compared_panels: Vec<String>,
+    pub skipped_prev_panels: Vec<String>,
+    pub skipped_curr_panels: Vec<String>,
+    pub scope_changed: bool,
     pub max_overflow_delta: i64,
     pub contrast_fails_delta: i64,
     pub small_targets_delta: i64,
@@ -97,6 +109,8 @@ impl DigestSummary {
             "smallTargets": self.small_targets,
             "clippedText": self.clipped_text,
             "errors": self.errors,
+            "incompletePanels": self.incomplete_panels,
+            "complete": self.incomplete_panels == 0,
             "clean": self.clean,
         })
     }
@@ -111,9 +125,67 @@ impl DigestSummary {
             small_targets: u("smallTargets")? as usize,
             clipped_text: u("clippedText")? as usize,
             errors: u("errors")? as usize,
+            incomplete_panels: s.get("incompletePanels").and_then(Value::as_u64).unwrap_or(0) as usize,
             clean: s.get("clean").and_then(Value::as_bool).unwrap_or(false),
         })
     }
+}
+
+fn panels_from_digest_json(v: &Value) -> Result<Vec<PanelDigest>, String> {
+    let arr = v
+        .get("panels")
+        .and_then(Value::as_array)
+        .ok_or("missing panels array")?;
+    let mut out = Vec::with_capacity(arr.len());
+    for p in arr {
+        let id = p
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("panel missing id")?
+            .to_string();
+        let overflow_px = p.get("overflowPx").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let truncated = p.get("truncated").and_then(Value::as_bool).unwrap_or(false);
+        let elements_checked = p.get("elementsChecked").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let elements_total = p.get("elementsTotal").and_then(Value::as_u64).unwrap_or(elements_checked as u64) as usize;
+        let contrast_fail_count = p
+            .get("contrastFailCount")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or_else(|| p.get("contrastFails").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0));
+        let small_target_count = p
+            .get("smallTargetCount")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or_else(|| p.get("smallTargets").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0));
+        let clipped_text_count = p
+            .get("clippedTextCount")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or_else(|| p.get("clippedText").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0));
+        let error_count = p
+            .get("errorCount")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or_else(|| p.get("errors").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0));
+        out.push(PanelDigest {
+            id,
+            viewport: str_field(p, "viewport"),
+            scheme: str_field(p, "scheme"),
+            overflow_px,
+            elements_checked,
+            elements_total,
+            truncated,
+            contrast_fail_count,
+            small_target_count,
+            clipped_text_count,
+            error_count,
+            contrast_fails: Vec::new(),
+            small_targets: Vec::new(),
+            clipped_text: Vec::new(),
+            errors: Vec::new(),
+        });
+    }
+    Ok(out)
 }
 
 impl LookDigest {
@@ -127,6 +199,13 @@ impl LookDigest {
                     "viewport": p.viewport,
                     "scheme": p.scheme,
                     "overflowPx": p.overflow_px,
+                    "elementsChecked": p.elements_checked,
+                    "elementsTotal": p.elements_total,
+                    "truncated": p.truncated,
+                    "contrastFailCount": p.contrast_fail_count,
+                    "smallTargetCount": p.small_target_count,
+                    "clippedTextCount": p.clipped_text_count,
+                    "errorCount": p.error_count,
                     "contrastFails": p.contrast_fails.iter().map(|c| json!({
                         "selector": c.selector,
                         "ratio": c.ratio,
@@ -160,6 +239,10 @@ impl LookDigest {
         if let Some(ref d) = self.diff {
             obj["diff"] = json!({
                 "verdict": d.verdict,
+                "comparedPanels": d.compared_panels,
+                "skippedPrevPanels": d.skipped_prev_panels,
+                "skippedCurrPanels": d.skipped_curr_panels,
+                "scopeChanged": d.scope_changed,
                 "maxOverflowDelta": d.max_overflow_delta,
                 "contrastFailsDelta": d.contrast_fails_delta,
                 "smallTargetsDelta": d.small_targets_delta,
@@ -221,11 +304,41 @@ const GEOMETRY_PROBE_JS: &str = r#"(() => {
       : '';
     return cls ? `${tag}.${cls}` : tag;
   };
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = 1;
+  colorCanvas.height = 1;
+  const colorCtx = colorCanvas.getContext('2d', { willReadFrequently: true });
+  const colorCache = new Map();
   const parseRgba = (s) => {
     if (!s) return null;
-    const m = s.match(/rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/i);
-    if (!m) return null;
-    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+    if (colorCache.has(s)) return colorCache.get(s);
+    const trimmed = s.trim();
+    if (trimmed === 'transparent') {
+      const z = [0, 0, 0, 0];
+      colorCache.set(s, z);
+      return z;
+    }
+    const m = trimmed.match(/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i);
+    if (m) {
+      let a = 1;
+      if (m[4] !== undefined) {
+        a = m[4].endsWith('%') ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
+      }
+      const res = [Number(m[1]), Number(m[2]), Number(m[3]), Math.max(0, Math.min(1, a))];
+      colorCache.set(s, res);
+      return res;
+    }
+    if (!colorCtx || (typeof CSS !== 'undefined' && CSS.supports && !CSS.supports('color', trimmed))) {
+      colorCache.set(s, null);
+      return null;
+    }
+    colorCtx.clearRect(0, 0, 1, 1);
+    colorCtx.fillStyle = trimmed;
+    colorCtx.fillRect(0, 0, 1, 1);
+    const d = colorCtx.getImageData(0, 0, 1, 1).data;
+    const res = [d[0], d[1], d[2], d[3] / 255];
+    colorCache.set(s, res);
+    return res;
   };
   const over = (fg, bg) => {
     const a = fg[3];
@@ -240,9 +353,13 @@ const GEOMETRY_PROBE_JS: &str = r#"(() => {
     const chain = [];
     let cur = el;
     while (cur && cur.nodeType === 1) {
-      const c = parseRgba(getComputedStyle(cur).backgroundColor);
-      if (c && c[3] > 0.01) chain.push(c);
-      if (c && c[3] >= 0.999) break;
+      const cs = getComputedStyle(cur);
+      if (cs.backgroundImage && cs.backgroundImage !== 'none') return null;
+      if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') return null;
+      const c = parseRgba(cs.backgroundColor);
+      if (c === null) return null;
+      if (c[3] > 0.01) chain.push(c);
+      if (c[3] >= 0.999) break;
       cur = cur.parentElement;
     }
     let bg = [255, 255, 255, 1];
@@ -263,7 +380,18 @@ const GEOMETRY_PROBE_JS: &str = r#"(() => {
   const hex = ([r, g, b]) => '#' + [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
   const visible = (el, st, r) => {
     if (!r || r.width < 1 || r.height < 1) return false;
-    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) < 0.05) return false;
+    if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return false;
+    let effOpacity = 1;
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const cst = cur === el ? st : getComputedStyle(cur);
+      const op = Number(cst.opacity);
+      if (!Number.isNaN(op)) {
+        effOpacity *= op;
+        if (effOpacity < 0.05) return false;
+      }
+      cur = cur.parentElement;
+    }
     return true;
   };
 
@@ -288,10 +416,10 @@ const GEOMETRY_PROBE_JS: &str = r#"(() => {
       }
     }
     directText = directText.trim();
-    if (directText.length > 0 && st.backgroundImage === 'none') {
+    if (directText.length > 0) {
       const fgRaw = parseRgba(st.color);
-      if (fgRaw && fgRaw[3] > 0.05) {
-        const bg = effectiveBg(el);
+      const bg = fgRaw && fgRaw[3] > 0.05 ? effectiveBg(el) : null;
+      if (fgRaw && bg) {
         const fg = over(fgRaw, bg);
         const cr = ratio(fg, bg);
         const fontSize = parseFloat(st.fontSize) || 16;
@@ -309,19 +437,16 @@ const GEOMETRY_PROBE_JS: &str = r#"(() => {
           });
         }
       }
-      if ((st.overflowX === 'hidden' || st.overflowX === 'clip') && el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 0) {
-        clippedText.push({
-          selector: sel(el),
-          overflowX: Math.round(el.scrollWidth - el.clientWidth),
-          overflowY: Math.max(0, Math.round(el.scrollHeight - el.clientHeight)),
-        });
-      } else if ((st.overflowY === 'hidden' || st.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 2 && el.clientHeight > 0) {
-        clippedText.push({
-          selector: sel(el),
-          overflowX: Math.max(0, Math.round(el.scrollWidth - el.clientWidth)),
-          overflowY: Math.round(el.scrollHeight - el.clientHeight),
-        });
-      }
+    }
+
+    const clipX = (st.overflowX === 'hidden' || st.overflowX === 'clip') && el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 2;
+    const clipY = (st.overflowY === 'hidden' || st.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 2 && el.clientHeight > 2;
+    if ((clipX || clipY) && rect.width > 4 && rect.height > 4 && (el.innerText || '').trim().length > 0) {
+      clippedText.push({
+        selector: sel(el),
+        overflowX: clipX ? Math.round(el.scrollWidth - el.clientWidth) : 0,
+        overflowY: clipY ? Math.round(el.scrollHeight - el.clientHeight) : 0,
+      });
     }
 
     const role = el.getAttribute('role') || '';
@@ -346,6 +471,12 @@ const GEOMETRY_PROBE_JS: &str = r#"(() => {
 
   return {
     overflowPx,
+    elementsChecked: limit,
+    elementsTotal: all.length,
+    truncated: all.length > limit,
+    contrastFailCount: contrastFails.length,
+    smallTargetCount: smallTargets.length,
+    clippedTextCount: clippedText.length,
     contrastFails: contrastFails.slice(0, 6),
     smallTargets: smallTargets.slice(0, 6),
     clippedText: clippedText.slice(0, 6),
@@ -371,8 +502,9 @@ fn capture_panel(
         let probe_val = page
             .evaluate_value(GEOMETRY_PROBE_JS)
             .map_err(|e| e.message)?;
-        let raw_errors: Vec<String> = page
-            .page_errors()
+        let all_errors = page.page_errors();
+        let error_count = all_errors.len();
+        let raw_errors: Vec<String> = all_errors
             .into_iter()
             .take(6)
             .map(|e| e.message)
@@ -384,7 +516,7 @@ fn capture_panel(
             .map_err(|e| e.to_string())?;
         let image = png_io::decode_png(&png)?.image;
 
-        let digest = parse_probe(id, vp, scheme, &probe_val, raw_errors);
+        let digest = parse_probe(id, vp, scheme, &probe_val, raw_errors, error_count);
         Ok((image, digest))
     })();
     page.close();
@@ -401,9 +533,13 @@ fn parse_probe(
     scheme: &str,
     val: &Value,
     errors: Vec<String>,
+    error_count: usize,
 ) -> PanelDigest {
     let overflow_px = val.get("overflowPx").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let contrast_fails = val
+    let elements_checked = val.get("elementsChecked").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let elements_total = val.get("elementsTotal").and_then(Value::as_u64).unwrap_or(elements_checked as u64) as usize;
+    let truncated = val.get("truncated").and_then(Value::as_bool).unwrap_or(elements_total > elements_checked);
+    let contrast_fails: Vec<ContrastFail> = val
         .get("contrastFails")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -419,7 +555,7 @@ fn parse_probe(
                 .collect()
         })
         .unwrap_or_default();
-    let small_targets = val
+    let small_targets: Vec<SmallTarget> = val
         .get("smallTargets")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -432,7 +568,7 @@ fn parse_probe(
                 .collect()
         })
         .unwrap_or_default();
-    let clipped_text = val
+    let clipped_text: Vec<ClippedText> = val
         .get("clippedText")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -446,11 +582,34 @@ fn parse_probe(
         })
         .unwrap_or_default();
 
+    let contrast_fail_count = val
+        .get("contrastFailCount")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(contrast_fails.len());
+    let small_target_count = val
+        .get("smallTargetCount")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(small_targets.len());
+    let clipped_text_count = val
+        .get("clippedTextCount")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(clipped_text.len());
+
     PanelDigest {
         id: id.to_string(),
         viewport: format!("{}x{}", vp.width, vp.height),
         scheme: scheme.to_string(),
         overflow_px,
+        elements_checked,
+        elements_total,
+        truncated,
+        contrast_fail_count,
+        small_target_count,
+        clipped_text_count,
+        error_count: error_count.max(errors.len()),
         contrast_fails,
         small_targets,
         clipped_text,
@@ -461,15 +620,17 @@ fn parse_probe(
 pub fn summarize(panels: &[PanelDigest]) -> DigestSummary {
     let overflow_panels = panels.iter().filter(|p| p.overflow_px > 0).count();
     let max_overflow_px = panels.iter().map(|p| p.overflow_px).max().unwrap_or(0);
-    let contrast_fails: usize = panels.iter().map(|p| p.contrast_fails.len()).sum();
-    let small_targets: usize = panels.iter().map(|p| p.small_targets.len()).sum();
-    let clipped_text: usize = panels.iter().map(|p| p.clipped_text.len()).sum();
-    let errors: usize = panels.iter().map(|p| p.errors.len()).sum();
+    let contrast_fails: usize = panels.iter().map(|p| p.contrast_fail_count).sum();
+    let small_targets: usize = panels.iter().map(|p| p.small_target_count).sum();
+    let clipped_text: usize = panels.iter().map(|p| p.clipped_text_count).sum();
+    let errors: usize = panels.iter().map(|p| p.error_count).sum();
+    let incomplete_panels = panels.iter().filter(|p| p.truncated).count();
     let clean = max_overflow_px == 0
         && contrast_fails == 0
         && small_targets == 0
         && clipped_text == 0
-        && errors == 0;
+        && errors == 0
+        && incomplete_panels == 0;
     DigestSummary {
         overflow_panels,
         max_overflow_px,
@@ -477,11 +638,38 @@ pub fn summarize(panels: &[PanelDigest]) -> DigestSummary {
         small_targets,
         clipped_text,
         errors,
+        incomplete_panels,
         clean,
     }
 }
 
-pub fn compute_diff(prev: &DigestSummary, curr: &DigestSummary) -> DigestDiff {
+pub fn compute_diff(prev_panels: &[PanelDigest], curr_panels: &[PanelDigest]) -> Result<DigestDiff, String> {
+    let mut compared_panels = Vec::new();
+    let mut prev_matched = Vec::new();
+    let mut curr_matched = Vec::new();
+    let mut skipped_curr_panels = Vec::new();
+
+    for cp in curr_panels {
+        if let Some(pp) = prev_panels.iter().find(|p| p.id == cp.id) {
+            compared_panels.push(cp.id.clone());
+            prev_matched.push(pp.clone());
+            curr_matched.push(cp.clone());
+        } else {
+            skipped_curr_panels.push(cp.id.clone());
+        }
+    }
+    let skipped_prev_panels: Vec<String> = prev_panels
+        .iter()
+        .filter(|pp| !curr_panels.iter().any(|cp| cp.id == pp.id))
+        .map(|pp| pp.id.clone())
+        .collect();
+
+    if compared_panels.is_empty() {
+        return Err("no matching panels between previous and current captures".to_string());
+    }
+
+    let prev = summarize(&prev_matched);
+    let curr = summarize(&curr_matched);
     let max_overflow_delta = curr.max_overflow_px as i64 - prev.max_overflow_px as i64;
     let contrast_fails_delta = curr.contrast_fails as i64 - prev.contrast_fails as i64;
     let small_targets_delta = curr.small_targets as i64 - prev.small_targets as i64;
@@ -505,14 +693,20 @@ pub fn compute_diff(prev: &DigestSummary, curr: &DigestSummary) -> DigestDiff {
     }
     .to_string();
 
-    DigestDiff {
+    let scope_changed = !skipped_prev_panels.is_empty() || !skipped_curr_panels.is_empty();
+
+    Ok(DigestDiff {
         verdict,
+        compared_panels,
+        skipped_prev_panels,
+        skipped_curr_panels,
+        scope_changed,
         max_overflow_delta,
         contrast_fails_delta,
         small_targets_delta,
         clipped_text_delta,
         errors_delta,
-    }
+    })
 }
 
 /// Stitch Desktop Light, Phone Light, and optional Desktop Dark into a single
@@ -569,7 +763,18 @@ pub fn compose_look_sheet(
         raster::fill_rect(&mut sheet, sx as f64, y2 as f64, ph_w as f64, header_h as f64, [255.0, 186.0, 0.0, 255.0]);
         raster::draw_text(&mut sheet, "GEOMETRY DIGEST", sx as f64 + 10.0, y2 as f64 + 10.0, [11.0, 9.0, 3.0, 255.0], 2.0);
 
-        let status = if summary.clean { "STATUS: CLEAN" } else { "STATUS: ISSUES" };
+        let has_issues = summary.max_overflow_px > 0
+            || summary.contrast_fails > 0
+            || summary.small_targets > 0
+            || summary.clipped_text > 0
+            || summary.errors > 0;
+        let status = if summary.clean {
+            "STATUS: CLEAN"
+        } else if !has_issues && summary.incomplete_panels > 0 {
+            "STATUS: PARTIAL"
+        } else {
+            "STATUS: ISSUES"
+        };
         let status_col = if summary.clean { [120.0, 230.0, 155.0, 255.0] } else { [255.0, 196.0, 64.0, 255.0] };
         let lines = [
             (status.to_string(), status_col),
@@ -632,12 +837,15 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
         }
     };
 
-    let prev_summary = if let Some(ref diff_path) = args.diff {
+    let prev_panels = if let Some(ref diff_path) = args.diff {
         let full = io.cwd.join(diff_path);
         match std::fs::read_to_string(&full)
             .map_err(|e| e.to_string())
             .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
-            .and_then(|v| DigestSummary::from_digest_json(&v))
+            .and_then(|v| {
+                let _ = DigestSummary::from_digest_json(&v)?;
+                panels_from_digest_json(&v)
+            })
         {
             Ok(prev) => Some(prev),
             Err(e) => {
@@ -662,7 +870,7 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
         return 1;
     }
 
-    let mut browser = match launch(&io.env) {
+    let mut browser = match launch_for_target(&io.env, &url) {
         Ok(b) => b,
         Err(e) => {
             io.err(&format!("look needs Chrome or Chromium and found none: {e}\n"));
@@ -706,7 +914,16 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
     }
 
     let summary = summarize(&panels);
-    let diff = prev_summary.as_ref().map(|prev| compute_diff(prev, &summary));
+    let diff = match prev_panels.as_ref() {
+        Some(prev) => match compute_diff(prev, &panels) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                io.err(&format!("Could not compute --diff: {e}\n"));
+                return 2;
+            }
+        },
+        None => None,
+    };
     let digest = LookDigest {
         target: args.page.clone(),
         sheet: shown(&sheet_path, &io.cwd),
@@ -734,26 +951,38 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
         io.out(&format!("sheet: {}\n", digest.sheet));
         io.out(&format!("digest: {}\n", digest.digest));
         for p in &digest.panels {
+            let trunc = if p.truncated {
+                format!(" (partial: {}/{})", p.elements_checked, p.elements_total)
+            } else {
+                String::new()
+            };
             io.out(&format!(
-                "{} ({}): overflow={}px contrast={} targets<44={} clipped={} errors={}\n",
+                "{} ({}): overflow={}px contrast={} targets<44={} clipped={} errors={}{}\n",
                 p.id,
                 p.viewport,
                 p.overflow_px,
-                p.contrast_fails.len(),
-                p.small_targets.len(),
-                p.clipped_text.len(),
-                p.errors.len()
+                p.contrast_fail_count,
+                p.small_target_count,
+                p.clipped_text_count,
+                p.error_count,
+                trunc
             ));
         }
         if let Some(ref d) = digest.diff {
+            let scope_note = if d.scope_changed {
+                format!(" [compared {} matching panels]", d.compared_panels.len())
+            } else {
+                String::new()
+            };
             io.out(&format!(
-                "diff: {} (overflow {}, contrast {}, targets {}, clipped {}, errors {})\n",
+                "diff: {} (overflow {}, contrast {}, targets {}, clipped {}, errors {}){}\n",
                 d.verdict,
                 fmt_delta(d.max_overflow_delta, "px"),
                 fmt_delta(d.contrast_fails_delta, ""),
                 fmt_delta(d.small_targets_delta, ""),
                 fmt_delta(d.clipped_text_delta, ""),
-                fmt_delta(d.errors_delta, "")
+                fmt_delta(d.errors_delta, ""),
+                scope_note
             ));
         }
     }
@@ -770,7 +999,14 @@ mod tests {
             viewport: "1440x900".into(),
             scheme: "light".into(),
             overflow_px,
-            contrast_fails: (0..contrast)
+            elements_checked: 20,
+            elements_total: 20,
+            truncated: false,
+            contrast_fail_count: contrast,
+            small_target_count: targets,
+            clipped_text_count: clipped,
+            error_count: errors,
+            contrast_fails: (0..contrast.min(6))
                 .map(|i| ContrastFail {
                     selector: format!("#c{i}"),
                     ratio: 2.1,
@@ -780,21 +1016,21 @@ mod tests {
                     sample: "low contrast".into(),
                 })
                 .collect(),
-            small_targets: (0..targets)
+            small_targets: (0..targets.min(6))
                 .map(|i| SmallTarget {
                     selector: format!("#b{i}"),
                     width: 28,
                     height: 24,
                 })
                 .collect(),
-            clipped_text: (0..clipped)
+            clipped_text: (0..clipped.min(6))
                 .map(|i| ClippedText {
                     selector: format!("#t{i}"),
                     overflow_x: 42,
                     overflow_y: 0,
                 })
                 .collect(),
-            errors: (0..errors).map(|i| format!("err {i}")).collect(),
+            errors: (0..errors.min(6)).map(|i| format!("err {i}")).collect(),
         }
     }
 
@@ -825,39 +1061,79 @@ mod tests {
     }
 
     #[test]
-    fn summarize_and_diff_classify_verdicts() {
-        let before = summarize(&[
-            sample_panel("desktop-light", 0, 2, 1, 0, 0),
+    fn summarize_and_diff_classify_verdicts_and_full_counts() {
+        let before_panels = vec![
+            sample_panel("desktop-light", 0, 20, 1, 0, 0),
             sample_panel("phone-light", 64, 1, 2, 1, 0),
-        ]);
+        ];
+        let before = summarize(&before_panels);
         assert!(!before.clean);
         assert_eq!(before.overflow_panels, 1);
         assert_eq!(before.max_overflow_px, 64);
-        assert_eq!(before.contrast_fails, 3);
+        assert_eq!(before.contrast_fails, 21); // full count, not capped at 6
+        assert_eq!(before_panels[0].contrast_fails.len(), 6);
         assert_eq!(before.small_targets, 3);
         assert_eq!(before.clipped_text, 1);
 
-        let after_clean = summarize(&[
+        // Improving from 20 -> 7 contrast fails on desktop-light must register as improved (-13)
+        let better_panels = vec![
+            sample_panel("desktop-light", 0, 7, 1, 0, 0),
+            sample_panel("phone-light", 64, 1, 2, 1, 0),
+        ];
+        let partial_imp = compute_diff(&before_panels, &better_panels).unwrap();
+        assert_eq!(partial_imp.verdict, "improved");
+        assert_eq!(partial_imp.contrast_fails_delta, -13);
+        assert!(!partial_imp.scope_changed);
+
+        let after_clean_panels = vec![
             sample_panel("desktop-light", 0, 0, 0, 0, 0),
             sample_panel("phone-light", 0, 0, 0, 0, 0),
-        ]);
+        ];
+        let after_clean = summarize(&after_clean_panels);
         assert!(after_clean.clean);
-        let imp = compute_diff(&before, &after_clean);
+        let imp = compute_diff(&before_panels, &after_clean_panels).unwrap();
         assert_eq!(imp.verdict, "improved");
         assert_eq!(imp.max_overflow_delta, -64);
-        assert_eq!(imp.contrast_fails_delta, -3);
+        assert_eq!(imp.contrast_fails_delta, -21);
         assert_eq!(imp.small_targets_delta, -3);
 
-        let reg = compute_diff(&after_clean, &before);
+        let reg = compute_diff(&after_clean_panels, &before_panels).unwrap();
         assert_eq!(reg.verdict, "regressed");
         assert_eq!(reg.max_overflow_delta, 64);
 
-        let same = compute_diff(&after_clean, &after_clean);
+        let same = compute_diff(&after_clean_panels, &after_clean_panels).unwrap();
         assert_eq!(same.verdict, "unchanged");
 
-        let mixed_state = summarize(&[sample_panel("phone-light", 0, 5, 0, 0, 0)]);
-        let mix = compute_diff(&before, &mixed_state);
+        let mixed_panels = vec![
+            sample_panel("desktop-light", 0, 20, 1, 0, 0),
+            sample_panel("phone-light", 0, 5, 0, 0, 0),
+        ];
+        let mix = compute_diff(&before_panels, &mixed_panels).unwrap();
         assert_eq!(mix.verdict, "mixed");
+
+        // Truncated panel must never claim clean.
+        let mut trunc_panel = sample_panel("desktop-light", 0, 0, 0, 0, 0);
+        trunc_panel.truncated = true;
+        trunc_panel.elements_total = 2400;
+        let trunc_sum = summarize(&[trunc_panel]);
+        assert!(!trunc_sum.clean);
+        assert_eq!(trunc_sum.incomplete_panels, 1);
+
+        // Dropping a dark panel with defects must NOT look like improvement on the remaining clean panels.
+        let prev_with_dark = vec![
+            sample_panel("desktop-light", 0, 0, 0, 0, 0),
+            sample_panel("phone-light", 0, 0, 0, 0, 0),
+            sample_panel("desktop-dark", 0, 9, 0, 0, 0),
+        ];
+        let curr_no_dark = vec![
+            sample_panel("desktop-light", 0, 0, 0, 0, 0),
+            sample_panel("phone-light", 0, 0, 0, 0, 0),
+        ];
+        let scoped = compute_diff(&prev_with_dark, &curr_no_dark).unwrap();
+        assert_eq!(scoped.verdict, "unchanged");
+        assert!(scoped.scope_changed);
+        assert_eq!(scoped.compared_panels, vec!["desktop-light", "phone-light"]);
+        assert_eq!(scoped.skipped_prev_panels, vec!["desktop-dark"]);
     }
 
     #[test]
@@ -894,14 +1170,17 @@ mod tests {
         let broken_html = r#"<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
           body { margin: 0; background: #ffffff; color: #111111; font-family: sans-serif; }
           @media (prefers-color-scheme: dark) { body { background: #121212; color: #eeeeee; } }
-          #bad-contrast { color: #cccccc; background: #ffffff; font-size: 14px; }
+          #bad-oklch { color: oklch(0.84 0.01 90); background: #ffffff; font-size: 14px; }
           #tiny-btn { width: 24px; height: 22px; padding: 0; font-size: 10px; }
           #wide-ribbon { width: 520px; height: 24px; background: #222; color: #fff; }
+          #clip-box { width: 160px; height: 24px; overflow: hidden; }
+          #clip-box p { margin: 0; line-height: 22px; }
         </style></head><body>
           <h1>Broken Page</h1>
-          <p id="bad-contrast">Hard to read low contrast subtitle text</p>
+          <p id="bad-oklch">Hard to read oklch low contrast subtitle text</p>
           <button id="tiny-btn">Go</button>
           <div id="wide-ribbon">Overflowing ribbon on 390px phone viewport</div>
+          <div id="clip-box"><p>Nested paragraph text that definitely overflows a 24px clipped wrapper box.</p></div>
         </body></html>"#;
 
         let clean_html = r#"<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
@@ -909,10 +1188,15 @@ mod tests {
           @media (prefers-color-scheme: dark) { body { background: #121212; color: #f3f3f3; } #good-btn { background: #f3f3f3; color: #121212; } }
           #good-copy { font-size: 16px; }
           #good-btn { min-width: 48px; min-height: 44px; padding: 10px 16px; background: #111111; color: #ffffff; border: 0; }
+          #gradient-hero { background: linear-gradient(135deg, #0b0b0c, #1e2430); color: #ffffff; padding: 24px; }
+          #hidden-slide { opacity: 0; }
+          #hidden-slide p { color: #e5e5e5; background: #ffffff; }
+          #hidden-slide button { width: 14px; height: 14px; }
         </style></head><body>
-          <h1>Clean Page</h1>
+          <section id="gradient-hero"><h1>White text on dark gradient hero</h1></section>
           <p id="good-copy">High contrast readable paragraph text.</p>
           <button id="good-btn">Continue</button>
+          <div id="hidden-slide"><p>Hidden low contrast text</p><button>x</button></div>
         </body></html>"#;
 
         std::fs::write(dir.join("broken.html"), broken_html).unwrap();
@@ -936,8 +1220,9 @@ mod tests {
         let before_sum = DigestSummary::from_digest_json(&before_val).unwrap();
         assert!(!before_sum.clean);
         assert!(before_sum.max_overflow_px >= 100, "expected phone overflow, got {before_sum:?}");
-        assert!(before_sum.contrast_fails >= 1, "expected contrast fail, got {before_val}");
+        assert!(before_sum.contrast_fails >= 1, "expected oklch contrast fail, got {before_val}");
         assert!(before_sum.small_targets >= 1, "expected small target, got {before_val}");
+        assert!(before_sum.clipped_text >= 1, "expected nested clipped text, got {before_val}");
         assert!(out_before.join("look-sheet.png").exists());
 
         let out_after = dir.join("out-after");
@@ -958,7 +1243,7 @@ mod tests {
         let stdout2 = String::from_utf8_lossy(&cap2.stdout.borrow()).into_owned();
         let after_val: Value = serde_json::from_str(&stdout2).unwrap();
         let after_sum = DigestSummary::from_digest_json(&after_val).unwrap();
-        assert!(after_sum.clean, "expected clean after page, got {after_val}");
+        assert!(after_sum.clean, "expected clean after page (gradient hero + opacity:0 hidden slide should not false-fail), got {after_val}");
         assert_eq!(after_val["diff"]["verdict"], "improved");
         assert!(after_val["diff"]["maxOverflowDelta"].as_i64().unwrap() < 0);
 
