@@ -528,7 +528,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      * The check-in: the server hears Chrome is open, and answers the journeys an agent asked for that wait
      * for the person's Start, `[{ id, page, persona, site, task, url? }]` (at most 3), or null. `url`: where the walk
      * starts, when the server says. `auto`: this build can start a journey on its own on a site the person always
-     * allows (REN-3189), which the server tells the agent; it also acts on the person's `grant` given where the journey
+     * allows, which the server tells the agent; it also acts on the person's `grant` given where the journey
      * was started (`{ allow: 'once' | 'always', origin }`, only for the journey's own start) and answers a Yes/No
      * from there (`answer`), which the server tells the agent too.
      */
