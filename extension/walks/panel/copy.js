@@ -18,17 +18,6 @@ export const COPY = {
 
   /** Signed in, and the server says the account has no Impeccable Pro. */
   notPro: { line: 'This account doesn’t have Pro.', getPro: 'Get Pro', other: 'Use another account' },
-  /** Chrome's notice when an agent asks for a journey (account/waiting.js): who, where and what, in one line. */
-  agent: {
-    title: 'Your agent wants to start a journey',
-    line: ({ persona, site, task }) => [`${persona || 'A persona'}${site ? ` on ${site}` : ''}`, task].filter(Boolean).join(': '),
-    start: 'Start',
-    /** On a site not always allowed yet (REN-3189): the press allows it, and journeys there start on their own after. */
-    allowStart: (host) => `Always allow ${host} and start`,
-    /** What that press also does, said on the notice (the floor read): the site joins the list the person's own agent uses too. */
-    allowNote: (host) => `${host} joins the sites your agent may always use. Remove it in Options.`,
-    later: 'Not now',
-  },
   /** A copy loaded from the app's download, which Chrome doesn't update: a newer one is out. */
   update: { line: 'A newer Impeccable is out.', get: 'Get it' },
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', copy: 'This copy of Impeccable can’t sign in. Install Impeccable from the Chrome Web Store.', signingIn: 'Finish in the window Chrome opened.' },
@@ -357,9 +346,6 @@ export const COPY = {
   yourAgent: {
     line: (name) => `${name || 'Your agent'} is using your browser`,
     wants: (name) => `${name || 'Your agent'} wants to use your browser`,
-    /** Chrome's notice while a site question waits: the panel is where it's answered. */
-    notice: (name, host) => `Let ${name || 'your agent'} use ${host}?`,
-    noticeHow: 'Open the Impeccable side panel to answer.',
     first: (name) => `${name || 'Your agent'} is looking at the page.`,
     opened: (where) => `Opened ${where}`,
     back: 'Went back',

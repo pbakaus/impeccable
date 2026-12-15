@@ -4405,7 +4405,7 @@ describe('extension install warnings', () => {
   const hosts = (manifest) => [...(manifest.host_permissions ?? []), ...(manifest.content_scripts ?? []).flatMap((entry) => entry.matches)];
 
   const GAINED = ['debugger', 'downloads', 'tabGroups', 'tabs'];
-  for (const [label, manifest, account] of [['loaded unpacked', MANIFEST, ['nativeMessaging', 'notifications']], ['the store build', storeManifest(MANIFEST), ['nativeMessaging', 'notifications']]]) {
+  for (const [label, manifest, account] of [['loaded unpacked', MANIFEST, ['nativeMessaging']], ['the store build', storeManifest(MANIFEST), ['nativeMessaging']]]) {
     it(`asks for no warning 1.4.0 did not but walks': ${label}`, () => {
       assert.deepEqual(warned(manifest), [...warned(PUBLISHED), ...GAINED, ...account].sort());
       // 1.4.0 has every site, so any content script's pages are already in its warning.

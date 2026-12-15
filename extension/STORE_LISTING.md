@@ -52,7 +52,7 @@ Sign in with Impeccable Pro (starts with 14 days of everything in Pro) to close 
 • Live design previews: Pick any part of your local app and try new visual directions right in the browser, paired with the Impeccable Loop app.
 
 Privacy and permissions
-Free checks run locally in your browser and never upload your pages, screenshots, or findings. Extra Chrome permissions (debugger, tab groups, notifications, native messaging) are only used for Impeccable Pro features and never by free checks. When you run a Pro Journey, marked password, payment card, and one-time code fields are masked in screenshots; keep Journeys off private sites like banking or health.
+Free checks run locally in your browser and never upload your pages, screenshots, or findings. Extra Chrome permissions (debugger, tab groups, native messaging) are only used for Impeccable Pro features and never by free checks. When you run a Pro Journey, marked password, payment card, and one-time code fields are masked in screenshots; keep Journeys off private sites like banking or health.
 
 Privacy policy: https://app.impeccable.style/privacy
 Open source: https://github.com/pbakaus/impeccable
@@ -214,14 +214,6 @@ Used only while the person is signed in with Impeccable Pro. Every 30 seconds it
 ```
 
 Code: `account/waiting.js` (`PERIOD`), `walks/agent.js` (`HOST_ALARM`)
-
-#### notifications (370 of 1,000)
-
-```text
-Tells the person that their coding agent wants to start a journey, or that it wants to use a site. For a journey they can press Start, or Always allow that site and start, or Not now. Always allow also lets their agent use that site from then on, and they can remove it in Options. A request to use a site is answered in the side panel. There are no other notifications.
-```
-
-Code: `account/waiting.js`, `walks/agent.js` (`notice`)
 
 #### declarativeNetRequestWithHostAccess (525 of 1,000)
 

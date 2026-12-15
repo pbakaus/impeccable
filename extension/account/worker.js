@@ -50,8 +50,8 @@ const session = createSession({
 });
 
 /**
- * Journeys the person's own agent asked for, started with no notice and no press on sites they always allow (REN-3189,
- * waiting.js). Only where the agent's own line is on (shared/build.js `agent`): the store build holds it, as it holds
+ * Journeys the person's own agent asked for, started with no question and no press on sites they always allow
+ * (waiting.js). Only where the agent's own line is on (shared/build.js `agent`): the store build holds it, as it holds
  * the bridge, until REN-2053's Pro check. The list is the bridge's own (walks/agent.js `SITES_KEY`), exact origins.
  */
 const SITES = 'agentSites';
@@ -87,7 +87,7 @@ const auto = BUILD.agent ? {
   },
   /**
    * The side panel's site question, for a journey waiting on a site not always allowed yet (waiting.js): asked for the
-   * person's agent, whose list Always allow writes to, as the notice says.
+   * person's agent, whose list Always allow writes to.
    */
   ask: (origin) => askJourney(origin, agentName()),
   withdraw: withdrawJourney,
@@ -107,8 +107,6 @@ const loop = serveLoop({ session, chosen, issuer: () => issuer, live: () => live
 chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === ALARM) void chosen.then(() => agent.checkIn()); });
 // An agent's line to the CLI keeps this worker running, so a Pro that ended is heard of only by asking (`admit`).
 if (!UNPACKED) chrome.alarms?.onAlarm.addListener((alarm) => { if (alarm.name === HOST_ALARM) void status().catch(() => undefined); });
-chrome.notifications?.onButtonClicked.addListener((notice, button) => { void chosen.then(() => agent.pressed(notice, button)).catch(() => undefined); });
-chrome.notifications?.onClicked.addListener((notice) => { void chosen.then(() => agent.pressed(notice)).catch(() => undefined); });
 /** Signed in with Pro, by the server's word now: true, false, or null when it is not known (out of reach). */
 const proOf = (answer) => (answer.signedIn === false || answer.pro === false ? false : answer.signedIn === true && answer.pro === true ? true : null);
 /** A check-in for an `answer` that says signed in with Pro (waiting.js). */

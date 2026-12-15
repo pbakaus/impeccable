@@ -66,7 +66,6 @@ describe('the store build lets an agent in only with Pro', () => {
       },
     },
     alarms: { onAlarm: on('alarm'), async get() {}, async create(name) { alarms.add(name); }, async clear(name) { alarms.delete(name); } },
-    notifications: { onButtonClicked: none, onClicked: none, async create() {}, async clear() {}, async getAll() { return {}; } },
     storage: { local: area({ welcomeSeen: true }), session: area(), sync: area(), onChanged: none },
     tabs: { onCreated: none, onUpdated: none, onRemoved: none, onReplaced: none, async query() { return []; }, async create() { return { id: 1 }; }, async get() { return null; } },
     debugger: { onEvent: none, onDetach: none },

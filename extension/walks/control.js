@@ -212,7 +212,7 @@ export async function askJourney(origin, name) {
 }
 /** Whether the question standing is a waiting journey's: its Stop ends no session of the person's agent (agent.js). */
 export const askingJourney = () => journeyAsking;
-/** A walk taken on, the person's agent opening a page, a notice pressed, or a sign-out: a waiting journey's question gives way, unanswered. */
+/** A walk taken on, the person's agent opening a page, or a sign-out: a waiting journey's question gives way, unanswered. */
 export function withdrawJourney() {
   if (journeyAsking) dispatch({ type: 'unwait' });
 }

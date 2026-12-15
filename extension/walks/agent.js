@@ -112,8 +112,8 @@ async function mayUse(origin) {
   if (session.allowed.includes(origin)) { allow(origin); return 'allowed'; }
   if (!askNext && (await alwaysSites()).includes(origin)) { allow(origin); return 'allowed'; }
   const host = new URL(origin).host;
-  const stopNotice = notice(host);
-  const said = await askSite(host).finally(stopNotice);
+  const unmark = markAsk(host);
+  const said = await askSite(host).finally(unmark);
   if (said === 'once' || said === 'always') askNext = false;
   if (said === 'always') await addSite(origin);
   if (said === 'once' || said === 'always') { allow(origin); return 'allowed'; }
@@ -263,22 +263,19 @@ function endWaiting() {
   leavePanel();
 }
 
-/** The notice, the icon's mark, and a focused approval window (when the side panel didn't open) while a site question waits. */
-const NOTICE = 'impeccable-agent-site';
+/** The icon's mark, and a focused approval window (when the side panel didn't open) while a site question waits. */
 const ASK_BADGE_BG = '#d97706';
 const ASK_BADGE_FG = '#ffffff';
 let promptWindowId = null;
 chrome.windows?.onRemoved?.addListener((id) => {
   if (id === promptWindowId) promptWindowId = null;
 });
-function notice(host) {
+function markAsk(host) {
   let done = false;
   let ownPromptId = null;
   const agent = session?.name ?? 'Your agent';
   // Tell the local MCP relay that Chrome is waiting on a site approval so it can nudge Loop (older relays ignore frames without `id`).
   post(port, { event: 'ask-site', host, agent });
-  void Promise.resolve(chrome.notifications?.create(NOTICE, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon-128.png'), requireInteraction: true,
-    title: COPY.yourAgent.notice(session?.name, host), message: COPY.yourAgent.noticeHow })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeBackgroundColor?.({ color: ASK_BADGE_BG })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeTextColor?.({ color: ASK_BADGE_FG })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeText({ text: '?' })).catch(() => undefined);
@@ -327,30 +324,9 @@ function notice(host) {
       if (promptWindowId === winId) promptWindowId = null;
       void Promise.resolve(chrome.windows?.remove?.(winId)).catch(() => undefined);
     }
-    void Promise.resolve(chrome.notifications?.clear(NOTICE)).catch(() => undefined);
     void Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
   };
 }
-// The person's click on the notice is their press: focus the approval popup if open and open the side panel on the agent's tab.
-chrome.notifications?.onClicked.addListener((id) => {
-  if (id !== NOTICE) return;
-  if (promptWindowId !== null) {
-    void Promise.resolve(chrome.windows?.update?.(promptWindowId, { focused: true })).catch(() => undefined);
-  }
-  const targetTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : Number.isInteger(panelBefore?.tabId) ? panelBefore.tabId : null;
-  if (targetTabId !== null) {
-    if (panelBefore && !(panelBefore.open && targetTabId === panelBefore.tabId)) panelBefore.openedTabs.add(targetTabId);
-    void openTabPanel(targetTabId);
-  } else {
-    void chrome.tabs?.query?.({ active: true, lastFocusedWindow: true }).then(([front]) => {
-      if (!Number.isInteger(front?.id)) return;
-      if (panelBefore && !(panelBefore.open && front.id === panelBefore.tabId)) panelBefore.openedTabs.add(front.id);
-      return openTabPanel(front.id);
-    }).catch(() => undefined);
-  }
-  void Promise.resolve(chrome.notifications.clear(NOTICE)).catch(() => undefined);
-});
-
 /** At the session's start: was the side panel open? If not, it opens for the active tab during the run (where Chrome lets it). */
 async function notePanel() {
   if (panelBefore) return;
