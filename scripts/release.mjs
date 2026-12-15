@@ -22,7 +22,7 @@
 // regenerated harness directories drift from what is committed.
 
 import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkEngineRelease } from './check-engine-release.mjs';
@@ -395,6 +395,30 @@ for (const artifact of cfg.artifacts) {
   const abs = path.join(repoRoot, artifact);
   if (!existsSync(abs)) fail(`Missing artifact: ${artifact}`);
   ok(artifact);
+}
+
+if (process.env.IMPECCABLE_SKIP_LOOP_MATRIX === '1') {
+  step('Skipping Loop & fallback matrix gate (IMPECCABLE_SKIP_LOOP_MATRIX=1)');
+} else {
+  step('Running the 128-cell Loop & fallback release gate');
+  const matrixScript = path.join(repoRoot, 'scripts', 'loop-fallback-matrix.mjs');
+  const matrixArgs = [matrixScript];
+  if (process.env.IMPECCABLE_BIN) {
+    matrixArgs.push('--impeccable', process.env.IMPECCABLE_BIN);
+  }
+  try {
+    const out = execFileSync(process.execPath, matrixArgs, {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const firstLine = out.split('\n').map((l) => l.trim()).find(Boolean) || 'Loop & fallback matrix passed';
+    ok(firstLine);
+  } catch (error) {
+    const details = [error.stdout, error.stderr].filter(Boolean).join('\n').trim();
+    if (details) console.error(details);
+    fail(`Loop & fallback release gate failed for ${cfg.label} ${version}. Fix the failing matrix cell(s) before releasing.`);
+  }
 }
 
 // Sign the final rebuilt bytes before any tag or upload. Dry runs do not

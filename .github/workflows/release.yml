@@ -4,7 +4,7 @@ name: release
 # job builds and publishes that one pinned commit. Stable promotion is a
 # separate workflow.
 #
-#   gates -> build -> publish (environment `release`: Paul's one approval):
+#   gates -> build -> loop-fallback-matrix -> publish (environment `release`: Paul's one approval):
 #   publish-engine -> publish-skill -> pro -> beta-pointer -> checksums
 #
 # Trust: the tools always run from main (so the `release` environment stays
@@ -278,10 +278,42 @@ jobs:
             exit 1
           fi
 
+  loop-fallback-matrix:
+    needs: [gates, build-engine]
+    runs-on: ${{ vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable' }}
+    steps:
+      # The gate script comes from main at the dispatched commit, matching gates and publish.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: impeccable-linux-x64
+          path: engine-bin
+      - name: Run the 128-cell Loop & fallback release gate
+        run: |
+          set -uo pipefail
+          chmod +x engine-bin/impeccable
+          node scripts/loop-fallback-matrix.mjs --impeccable engine-bin/impeccable > matrix.txt
+          status=$?
+          cat matrix.txt
+          {
+            echo "## Loop & fallback release gate (128 cells)"
+            echo
+            echo '```text'
+            cat matrix.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
   # The dry-run path: the approval page's text and every publish step's plan,
   # printed. It runs no publishing code and is the only path a dry run takes.
   publish-plan:
-    needs: [gates, build-engine, build-skill]
+    needs: [gates, build-engine, build-skill, loop-fallback-matrix]
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
     runs-on: ubuntu-latest
     env:
@@ -332,11 +364,11 @@ jobs:
   # already exists is reused (downloaded and verified), never re-signed or
   # rebuilt, and published npm versions are skipped.
   publish:
-    needs: [gates, build-engine, build-skill]
+    needs: [gates, build-engine, build-skill, loop-fallback-matrix]
     # Only an explicit dispatch from main with dry_run false: the tools that
     # hold signing, app and npm credentials always come from main, never from
     # an unmerged release branch.
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main' && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main' && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' && needs.loop-fallback-matrix.result == 'success' }}
     runs-on: windows-latest
     environment: release
     permissions:

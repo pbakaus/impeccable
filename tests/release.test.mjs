@@ -44,10 +44,15 @@ function git(cwd, ...args) {
 }
 
 // The D4 engine release-order guard would otherwise probe the network for
-// published engine assets, and the engine source guard needs an engine tag the
-// fixture does not have. Most scenarios exercise neither, so both start off;
-// the scenarios for each guard switch it back on through `env`.
-const ENGINE_GUARDS_OFF = { IMPECCABLE_SKIP_ENGINE_CHECK: '1', IMPECCABLE_SKIP_ENGINE_SOURCE_CHECK: '1' };
+// published engine assets, the engine source guard needs an engine tag the
+// fixture does not have, and the Loop & fallback matrix gate needs a built
+// engine binary. Most scenarios exercise none of them, so they start off;
+// each guard's own scenarios switch it back on through `env`.
+const ENGINE_GUARDS_OFF = {
+  IMPECCABLE_SKIP_ENGINE_CHECK: '1',
+  IMPECCABLE_SKIP_ENGINE_SOURCE_CHECK: '1',
+  IMPECCABLE_SKIP_LOOP_MATRIX: '1',
+};
 // The pre-launch copy check asks the account server whether sign-in is open.
 // A closed local port answers "no" at once, which is the state before launch.
 const ACCOUNT_OFF = { IMPECCABLE_ACCOUNT_URL: 'http://127.0.0.1:9' };
@@ -98,7 +103,7 @@ describe('release.mjs guards', () => {
     // (and check-engine-release.mjs imports fetch-engine.mjs), so stage them
     // too or the dry runs fail to resolve the modules instead of exercising
     // the guard.
-    for (const dep of ['check-engine-release.mjs', 'fetch-engine.mjs', 'sign-bundle.mjs', 'bundle-signing-keys.json', 'release-gates.mjs']) {
+    for (const dep of ['check-engine-release.mjs', 'fetch-engine.mjs', 'sign-bundle.mjs', 'bundle-signing-keys.json', 'release-gates.mjs', 'loop-fallback-matrix.mjs']) {
       fs.copyFileSync(path.join(REPO_ROOT, 'scripts', dep), path.join(workDir, 'scripts', dep));
     }
     write('.claude-plugin/plugin.json', JSON.stringify({ name: 'impeccable', version: '1.2.3' }));
@@ -714,6 +719,96 @@ describe('release.mjs guards', () => {
     const { code, stderr } = runRelease(workDir, 'skill');
     assert.equal(code, 1);
     assert.match(stderr, /Missing artifact: dist\/universal\.zip/);
+  });
+
+  it('loop-fallback-matrix gate: refuses skill, cli, and extension on failure and passes on green', () => {
+    const pristine = path.join(root, 'pristine-matrix');
+    const pristineOrigin = path.join(root, 'pristine-matrix-origin.git');
+    execFileSync('git', ['init', '--bare', pristineOrigin]);
+    fs.mkdirSync(path.join(pristine, 'src', 'outings'), { recursive: true });
+    git(pristine, 'init', '-b', 'main');
+    git(pristine, 'config', 'user.email', 'test@example.com');
+    git(pristine, 'config', 'user.name', 'Release Test');
+    fs.writeFileSync(path.join(pristine, 'src', 'outings', 'page-helpers.ts'), "export const PAGE_HELPERS_HASH = 'aaaa1111';\n");
+    git(pristine, 'add', '-A');
+    git(pristine, 'commit', '-m', 'helpers');
+    git(pristine, 'remote', 'add', 'origin', pristineOrigin);
+    git(pristine, 'push', '-u', 'origin', 'main');
+
+    write('site/pages/changelog.astro', `${CHANGELOG}<article>\n  <div class="changelog-version-header"><span class="cf-version">Extension v2.0.0</span></div>\n  <ul class="cf-items">\n    <li><strong>Walks.</strong> Fresh helpers.</li>\n  </ul>\n</article>\n`);
+    write('extension/walks/page-helpers.js', "export const HASH = 'aaaa1111';\n");
+    write('dist/extension-reviewer-test.zip', 'zip');
+    write('scripts/loop-fallback-matrix.mjs', 'console.log("CLI/MCP Loop & Fallback Matrix: 127/128 passed (1 failed)");\nprocess.exit(1);\n');
+    git(workDir, 'add', '-A');
+    git(workDir, 'commit', '-m', 'failing matrix stub');
+    git(workDir, 'push', 'origin', 'main');
+
+    const gateEnv = { IMPECCABLE_SKIP_LOOP_MATRIX: '', PRISTINE_DIR: pristine };
+    for (const comp of ['skill', 'cli', 'extension']) {
+      const { code, stdout, stderr } = runReleaseWith(gateEnv, workDir, comp);
+      assert.equal(code, 1, `${comp} should refuse when matrix fails`);
+      assert.match(stderr, /127\/128 passed \(1 failed\)/);
+      assert.match(stderr, /Loop & fallback release gate failed/);
+      assert.doesNotMatch(stdout, /Creating annotated tag|Signing universal\.zip/);
+    }
+
+    write('scripts/loop-fallback-matrix.mjs', 'console.log("CLI/MCP Loop & Fallback Matrix: 128/128 passed (0 failed)");\n');
+    git(workDir, 'add', 'scripts/loop-fallback-matrix.mjs');
+    git(workDir, 'commit', '-m', 'passing matrix stub');
+    git(workDir, 'push', 'origin', 'main');
+
+    for (const comp of ['skill', 'cli', 'extension']) {
+      const { code, stdout, stderr } = runReleaseWith(gateEnv, workDir, comp);
+      assert.equal(code, 0, `${comp} should pass when matrix passes:\n${stdout}\n${stderr}`);
+      assert.match(stdout, /CLI\/MCP Loop & Fallback Matrix: 128\/128 passed \(0 failed\)/);
+    }
+  });
+});
+
+describe('loop-fallback-matrix helpers', async () => {
+  const matrix = await import('../scripts/loop-fallback-matrix.mjs');
+
+  it('evaluates loop-applications status cleanly on Linux and macOS', () => {
+    const linuxOk = matrix.evaluateLoopApplicationsStatus({
+      status: 1,
+      stdout: JSON.stringify({
+        ok: false,
+        error: "Impeccable Loop is only available on macOS.\nYour agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`.",
+      }),
+      platform: 'linux',
+      appInRoot: false,
+      requireSystemApp: false,
+    });
+    assert.equal(linuxOk.ok, true);
+    assert.match(linuxOk.unobserved, /non-macOS host/);
+
+    const linuxRequireApp = matrix.evaluateLoopApplicationsStatus({
+      status: 1,
+      stdout: JSON.stringify({ ok: false, error: 'Impeccable Loop is only available on macOS.' }),
+      platform: 'linux',
+      appInRoot: false,
+      requireSystemApp: true,
+    });
+    assert.equal(linuxRequireApp.ok, false);
+
+    const macPresent = matrix.evaluateLoopApplicationsStatus({
+      status: 0,
+      stdout: JSON.stringify({ loop: { installed: true } }),
+      platform: 'darwin',
+      appInRoot: true,
+      requireSystemApp: true,
+    });
+    assert.equal(macPresent.ok, true);
+    assert.equal(macPresent.unobserved, undefined);
+
+    const macMissing = matrix.evaluateLoopApplicationsStatus({
+      status: 0,
+      stdout: JSON.stringify({ loop: { installed: false } }),
+      platform: 'darwin',
+      appInRoot: true,
+      requireSystemApp: false,
+    });
+    assert.equal(macMissing.ok, false);
   });
 });
 
