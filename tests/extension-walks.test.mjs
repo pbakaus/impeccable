@@ -52,7 +52,7 @@ describe('walk contract with the web app', () => {
     ['close reasons', 'link.js', /const CLOSED = (.+);/, "{ replaced: 'replaced', over: 'outing over', cancelled: 'cancelled', undriven: 'no driver came', switchedOff: 'switched off' }"],
     ['field limits', 'handoff.js', /const MAX = (.+);/, '{ name: 120, role: 200, errand: 120, goal: 2000, check: 300 }'],
     ['device names', 'handoff.js', /const DEVICES = (.+);/, "['desktop', 'mobile', 'tablet']"],
-    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover']"],
+    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover', 'q']"],
     ['most other sites a walk may go to', 'guard.js', /const MAX_OTHER_SITES = (.+);/, '8'],
   ]) {
     it(`keeps the ${what}`, () => { assert.equal(source(file).match(pattern)?.[1], expected); });
@@ -666,14 +666,15 @@ describe('walk worker', () => {
     assert.deepEqual({ url, protocols }, { url: block().socket, protocols: ['impeccable-outing', block().ticket] });
   });
 
-  // The server walks the person's Chrome only with a helper that says it holds every write.
-  it('says in its hello that it holds the tab’s writes, and which page helpers it carries', async () => {
+  // The server walks the person's Chrome only with a helper that says it holds every write. It names its questions (`q`)
+  // only to one that says it takes an answer from elsewhere for its own question alone.
+  it('says in its hello that it holds the tab’s writes, takes answers by their question, and which page helpers it carries', async () => {
     await loaded;
     const ws = sockets.at(-1);
     const heard = [];
     Object.assign(ws, { readyState: 1, send: (text) => heard.push(JSON.parse(text)) });
     ws.onopen();
-    assert.ok(heard[0].hello.can.includes('hold'));
+    assert.ok(['hold', 'q'].every((can) => heard[0].hello.can.includes(can)));
     assert.equal(heard[0].hello.version, MANIFEST.version);
     // Which page helpers it carries: the hash of the two files as they are, so a server can tell an older set.
     const [helperFile, consentFile] = ['page-helpers.js', 'consent-rules.js'].map((f) => readFileSync(path.join(ROOT, 'extension/walks', f), 'utf8'));
@@ -2961,13 +2962,13 @@ describe('walk worker', () => {
       const asked = current().ask;
       shown = asked?.what ?? null;
       if (asked) await command(answer);
-      return { asked: asked ? [asked.kind, asked.what.includes('"')] : null, told: told.slice(heard).filter((m) => m.event === 'asking').map((m) => [m.kind, m.what === asked?.what]), done: await deed, pressed: pressed(from) > 0 };
+      return { asked: asked ? [asked.kind, asked.what.includes('"')] : null, told: told.slice(heard).filter((m) => m.event === 'asking').map((m) => [m.kind, m.what === asked?.what, typeof m.q === 'string']), done: await deed, pressed: pressed(from) > 0 };
     };
     const NOT_ASKED = { asked: null, told: [], done: true, pressed: true };
     try {
       await reopen(true);
-      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), { asked: ['send', true], told: [['send', true]], done: 'Declined', pressed: false }, 'a basket add, No');
-      assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: [['send', true]], done: true, pressed: true }, 'a form post, Yes');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), { asked: ['send', true], told: [['send', true, true]], done: 'Declined', pressed: false }, 'a basket add, No');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: [['send', true, true]], done: true, pressed: true }, 'a form post, Yes');
       // The Yes opened the deed's writes; the server closes them as it settles.
       await ops.writes({ open: false });
       // A press that opens a native dialog as it is let go (a "Click for JS Confirm"): a confirm is accepted only for the
@@ -3022,7 +3023,7 @@ describe('walk worker', () => {
       // The question the server keeps is one line of at most 300 characters: a long or broken label is cut once, and the
       // panel shows what the server is told.
       for (const [x, label] of [[14, 'a long label'], [15, 'a label with line breaks']]) {
-        assert.deepEqual((await tried('mouse', { action: 'click', x, y: 1 })).told, [['send', true]], label);
+        assert.deepEqual((await tried('mouse', { action: 'click', x, y: 1 })).told, [['send', true, true]], label);
         assert.ok(shown.length <= 300 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(shown), label);
       }
       // A press inside a shadow root is the press of the control around it, crossing to the host (cross-model read).
@@ -3608,7 +3609,8 @@ describe('walk worker', () => {
     page.seen = {};
     const turns = async (n) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
     const clicks = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent').length;
-    const ASK = { kind: 'delete', what: 'Delete “Buy oat milk”' };
+    // The server's own question comes with its `q`, which the answer elsewhere is waited on by.
+    const ASK = { kind: 'delete', what: 'Delete “Buy oat milk”', q: 'q-delete-0001' };
     try {
       for (const [remote, press, done, failed] of [['yes', null, 3], ['no', null, 0, 'Declined'], ['yes', 'no', 0, 'Declined']]) {
         const asked = [];
@@ -3639,6 +3641,10 @@ describe('walk worker', () => {
 
   it('asks before another site, once for it and its www and https forms, goes there only on Yes, and keeps a No', async () => {
     const { ops, command, current } = await ownTab();
+    const { answersFrom } = await import('../extension/walks/control.js');
+    // The question the walk raises names itself (`q`) to the other end, and an answer given elsewhere is waited on for that one.
+    const waitedOn = [];
+    answersFrom((ask) => { waitedOn.push(ask.q); return new Promise(() => {}); });
     page.seen = {};
     // What the other end had heard when the move was let through.
     let heardAtContinue = null;
@@ -3661,10 +3667,15 @@ describe('walk worker', () => {
         await settle(5);
         assert.deepEqual(fetched(at), [done]);
         const origin = new URL(url).origin;
-        assert.deepEqual(goTold(heard), [{ event: 'asking', kind: 'go', origin }, { event: 'answered', kind: 'go', origin, said: answer }]);
+        const { q } = goTold(heard)[0];
+        assert.deepEqual(goTold(heard), [{ event: 'asking', kind: 'go', origin, q }, { event: 'answered', kind: 'go', origin, said: answer }]);
+        assert.equal(waitedOn.at(-1), q);
       }
+      assert.equal(new Set(waitedOn).size, 3, 'each question its own q');
+      assert.ok(waitedOn.every((q) => typeof q === 'string' && q.length >= 8));
     } finally {
       chrome.debugger.sendCommand = sendCommand;
+      answersFrom(null);
     }
     assert.deepEqual(heardAtContinue, ['asking:', 'answered:yes'], 'told the question and its answer before the move went on');
     assert.equal(ruledAtContinue, true, 'the new site held by the network rules before the move went on');
