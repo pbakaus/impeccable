@@ -478,6 +478,9 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
     // A plan sent back to a run that gave one is one the service wouldn't take.
     let out = run(&["--plan", "plan-7", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-plan")));
+    // A plan starts one journey: several devices would hand the next one a plan already used.
+    let out = run(&["--plan", "plan-7", "--device", "phone,tablet", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
     answer(&fake, "POST", START, 409, json!({ "error": "bad-plan" }));
     let out = run(&["--plan", "plan-7", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-plan")));
@@ -717,6 +720,8 @@ fn a_script_is_never_asked_and_stops_only_once_the_journey_is_held_on_it() {
     let start = |fake: &Fake| {
         started(fake);
         impeccable(&env, &["journeys", "add a todo", "--url", "https://shop.example", "--repo", "acme/storefront", "--json"])
+            // The command's own wait for Chrome runs out at once: a need that waits on the person never ends it.
+            .env("IMPECCABLE_TEST_BROWSER_WAIT_MS", "0")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -746,13 +751,15 @@ fn a_script_is_never_asked_and_stops_only_once_the_journey_is_held_on_it() {
         assert!(!said.contains("journeys allow"), "{said}");
     }
     assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), 0);
-    // One this version doesn't know (an older service's site question): it waits in Chrome, followed on to its end.
+    // One this version doesn't know (an older service's site question): it waits in Chrome, followed on to its end,
+    // never called off as Chrome not turning up.
     answer(&fake, "GET", ONE, 200, waiting(json!({ "kind": "site", "origin": "https://shop.example", "since": long_ago, "asked": true })));
     let read = fake.hits(ONE);
     let child = start(&fake);
     fake.wait_for_hits(ONE, read + 2);
     answer(&fake, "GET", ONE, 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
     assert_eq!(child.wait_with_output().unwrap().status.code(), Some(0));
+    assert_eq!(fake.hits("/cli/v1/journeys/j1/cancel"), 0);
 }
 
 #[test]

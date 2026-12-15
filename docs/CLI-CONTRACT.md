@@ -4002,13 +4002,15 @@ risky, kind?}` (`kind`: delete, pay or send). A plan with no risky step is
 printed ("Mira will:") and the journey goes on at once. A risky plan comes
 back as `{state: "needs_confirm", plan: {id, steps, risky}}`, with no
 journey id: nothing started. The steps are printed, the risky ones marked
-as unable to be undone. Someone at the terminal is asked "Start it? [y/n]":
+as unable to be undone. Someone at the terminal is asked "Start it? [y/n]"
+(anything typed before the plan showed is dropped):
 yes sends the same start again with `plan: <id>`; anything else, Ctrl-D
 included, ends with `declined`, exit 2, and nothing runs. Nobody to ask
 (`CI`, `--json`, `--detach`, stdin or stdout not a terminal): nothing
 starts, the line names `--plan <id>`, and the command exits 3 with `{state:
 "needs_confirm", plan}`. `--plan <id>` on the same command starts that
-plan; a plan the service sends back for it, or a 409 `bad-plan`, is
+plan (one device at a time: with several `--device` values it is bad usage,
+and the line for one of several names `--device <it> --plan <id>`); a plan the service sends back for it, or a 409 `bad-plan`, is
 `bad-plan`, exit 2. A start held on the person's Loop instead (an id and
 `needs.kind: "plan"`) is asked like any need (below), and a start given
 `--plan` or a yes here answers it yes at once. There is deliberately no
@@ -4024,7 +4026,8 @@ send or go), `sign-in` (paused at a sign-in on `origin`; the person signs in
 themselves in the journey's tab, and the command never asks for or takes a
 password) or `plan` (above). Any other kind, an older service's `site`
 among them, waits on the person in Chrome: the command says so once with the
-journey's page and follows it on. When someone is at the terminal (stdin
+journey's page and follows it on, and its own 2-minute wait for Chrome
+doesn't run meanwhile. When someone is at the terminal (stdin
 and stdout are terminals, not `CI`, not `--json`) the command asks right
 there, still following the journey while the question is open: "Mira wants
 to press “Pay” at step 4, which pays. Allow? [y/n]", the plan and "Start

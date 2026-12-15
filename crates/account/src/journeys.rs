@@ -186,6 +186,8 @@ struct Ctx {
     cancelled: bool,
     /// Whether a read asks for everything the replay shows (`?detail=1`).
     detail: bool,
+    /// Whether this journey is one of several devices run one after another.
+    series: bool,
 }
 
 /// Why the command stopped short.
@@ -1042,13 +1044,20 @@ fn journey(
         }
         if !say.ask || a.detach {
             // Nobody to ask: it doesn't start, and the plan is kept for a run that starts it.
-            say.info(io, &format!("Nothing started. To start it, run the same command again with --plan {plan_id} within 30 minutes."));
+            // One of several devices: its plan starts that device's journey alone.
+            let again = match (ctx.series, device) {
+                (true, Some(d)) => format!("run it again for this device alone with --device {d} --plan {plan_id}"),
+                _ => format!("run the same command again with --plan {plan_id}"),
+            };
+            say.info(io, &format!("Nothing started. To start it, {again} within 30 minutes."));
             let mut json = json!({ "state": "needs_confirm", "plan": plan });
             if let Some(device) = device {
                 json["device"] = device.into();
             }
             return Ok(Done { code: 3, json, device: device.map(str::to_string) });
         }
+        // Only a reply typed once the plan shows is its yes.
+        approve::forget();
         io.out("Start it? [y/n]: ");
         let _ = io.stdout.flush();
         let reply = approve::next_line(ctrl_c);
@@ -1298,6 +1307,7 @@ fn journeys(
             id: None,
             page: None,
             cancelled: false,
+            series: true,
             device: Some(device.clone()),
             ..ctx.clone()
         };
@@ -1463,6 +1473,8 @@ fn watch(
                     }
                     shown = step.n;
                 }
+                // Waiting on the person in Chrome is theirs to answer there, never Chrome failing to turn up.
+                let in_chrome = matches!(need, Some((approve::Need::Elsewhere, _)));
                 if let Some((need, key)) = need.filter(|_| !one_look) {
                     let name = status.persona.as_ref().map(|(n, _)| n.as_str());
                     let chrome_only = approve::chrome_only(&status.raw);
@@ -1538,6 +1550,7 @@ fn watch(
                     && limit.is_none()
                     && asking.is_none()
                     && !busy
+                    && !in_chrome
                 {
                     // Only a service that says nothing of Chrome may still need Start pressed; one whose extension
                     // needs it said so at the start.
@@ -2021,6 +2034,10 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             // Several journeys run one after another in one Chrome, so only one can be left going.
             if a.detach && devices.len() > 1 {
                 return Err(usage("--detach takes one device at a time.".into()));
+            }
+            // A plan starts one journey: each device drafts its own.
+            if a.plan.is_some() && devices.len() > 1 {
+                return Err(usage("--plan takes one device at a time.".into()));
             }
         }
     }
