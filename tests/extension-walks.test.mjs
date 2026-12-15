@@ -2867,6 +2867,46 @@ describe('walk worker', () => {
     }
   });
 
+  // A journey the person's agent started opens a tab of its own, and nobody else closes it: one per journey piled up.
+  it('closes the tab a journey the person’s agent started opened for itself when it ends, and no other', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const driver = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const { remove, update } = chrome.tabs;
+    const removed = [];
+    const fronted = [];
+    Object.assign(chrome.tabs, { async remove(id) { removed.push(id); }, async update(id, how) { fronted.push([id, how]); } });
+    // `handled`: the person took the tab over or signed in on it, then gave it back (as a result arriving does) before the end.
+    const ends = async ({ agentJourney, handled = null, lost = false }) => {
+      await ops.close();
+      rearm();
+      driver.grant([SITE], { agentJourney });
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      if (handled) { driver.drivenBy(handled); driver.drivenBy(null); }
+      removed.length = 0;
+      await ops.close(lost ? { [driver.LOST]: true } : {});
+      return [...removed];
+    };
+    try {
+      for (const [label, how, left] of [
+        ['its own tab goes at the end', { agentJourney: true }, [11]],
+        ['a tab the person took over stays', { agentJourney: true, handled: 'takeover' }, []],
+        ['a tab the person signed in on stays', { agentJourney: true, handled: 'sign-in' }, []],
+        ['a tab whose line dropped stays', { agentJourney: true, lost: true }, []],
+        ['any other walk’s tab stays', { agentJourney: false }, []],
+      ]) assert.deepEqual(await ends(how), left, label);
+      assert.deepEqual(fronted, [], 'nothing is brought to the front');
+    } finally {
+      Object.assign(chrome.tabs, { remove, update });
+      driver.grant([]);
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', signInPage: true }).catch(() => undefined);
+    }
+  });
+
   it('keeps a journey the person’s agent started to its sites: no free writes, no other local port, no film', async () => {
     const { ops, rearm, dispatch } = await walked();
     const driver = await import('../extension/walks/driver.js');
