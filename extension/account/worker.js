@@ -65,7 +65,6 @@ const auto = BUILD.agent ? {
   busy: async () => { await ready; return isLive(current()) && !askingJourney(); },
   sites: alwaysSites,
   allow: (origin) => addSite(origin),
-  forget: (origin) => removeSite(origin),
   /**
    * `still()`: the check-in's word that this sign-in and server are still the ones it started under. A journey handed
    * over but not walked here (a walk under way, a block it may not take, signed out or switched meanwhile) answers

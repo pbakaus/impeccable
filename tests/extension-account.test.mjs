@@ -256,11 +256,6 @@ describe('account session', () => {
       row('o11', { allow: 'always', origin: 'https://shop.example.com', from: 'terminal' }),
       row('o12', { allow: 'once', origin: 'https://elsewhere.example.com' }),
     ] });
-    // The sites asked there to stop being always allowed come only to a check-in that takes them, and only as origins.
-    server[`${ISSUER}/extension/v1/waiting?auto=1&grants=1&sites=1`] = () => json(200, { journeys: [], forget: [
-      { origin: 'https://shop.example.com', at: '2026-12-14T11:00:00Z' }, { origin: 'https://shop.example.com/cart', at: '2026-12-14T11:00:00Z' }, { at: '2026-12-14T11:00:00Z' },
-    ] });
-    const forgot = [];
     const answers = [
       // A continue after a sign-in rides the poll beside the answer: only for a site named by its origin alone.
       json(200, { answer: { step: 4, ask: 'send', question: 'Submit "Continue"', value: 'yes', from: 'chat', at: '2026-12-14T11:01:00Z' }, continue: { origin: 'https://accounts.example.com', from: 'chat', at: '2026-12-14T11:02:00Z' } }),
@@ -277,8 +272,6 @@ describe('account session', () => {
     const ask = async (call) => { const answer = call(); for (let i = 0; i < 4; i++) { await settle(); open(); } return answer; };
     const listed = await ask(() => session.waiting({ auto: true }));
     assert.deepEqual(listed.map((j) => [j.id, j.grant ?? null]), [['o7', { allow: 'once', origin: 'https://shop.example.com' }], ['o8', null], ['o9', null], ['o11', { allow: 'always', origin: 'https://shop.example.com' }]]);
-    assert.deepEqual(await ask(() => session.waiting({ auto: true, forgot: async (origins) => { forgot.push(...origins); } })), []);
-    assert.deepEqual(forgot, ['https://shop.example.com']);
     const asked = [];
     for (let n = 0; n < 5; n++) asked.push(await ask(() => session.answer('o7')));
     const token = `${ISSUER}/oauth/token`;
@@ -686,8 +679,7 @@ describe('account worker', () => {
     const tick = () => Promise.all(heard.alarm.map((listener) => listener({ name: 'check-in' }))).then(settle);
     await tick();
     await tick();
-    // The built worker takes the sites asked elsewhere to stop being always allowed (`sites=1`).
-    const GET = ['/extension/v1/waiting?auto=1&grants=1&sites=1', 'GET', 'Bearer access-in'];
+    const GET = ['/extension/v1/waiting?auto=1&grants=1', 'GET', 'Bearer access-in'];
     // Nothing raised, opened or called off: Start on its page (or the server's own wait) is theirs.
     assert.deepEqual(asked, [GET, GET]);
     assert.equal(opened.length, tabsBefore, 'no page opened');
@@ -1237,7 +1229,7 @@ describe('agent journeys that start on their own', async () => {
   const { checkIns } = await import('../extension/account/waiting.js');
   const ID = '01a25300-0000-7000-8000-000000000001';
   const journey = (url) => ({ id: ID, page: `https://app.impeccable.style/app/acme/outings/${ID}`, persona: 'Maya', site: new URL(url).host, task: 'Book a table', url });
-  function harness({ url = 'http://localhost:3000/book', sites = [], forgets = [], meanwhile = async () => {}, auto = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {} } = {}) {
+  function harness({ url = 'http://localhost:3000/book', sites = [], auto = true, start = { ok: true }, issuer = () => 'https://api.impeccable.style', allowing = async () => {} } = {}) {
     const tabs = [];
     const starts = [];
     // The site each start allowed for itself alone (a once grant), or null.
@@ -1259,14 +1251,14 @@ describe('agent journeys that start on their own', async () => {
     };
     const waitedWith = [];
     const session = {
-      waiting: async (how) => { waitedWith.push({ auto: how.auto, ...(how.forgot ? { forgot: typeof how.forgot } : {}) }); await meanwhile(h); if (how.forgot && forgets.length) await how.forgot(forgets); return listed; },
+      waiting: async (how) => { waitedWith.push(how); return listed; },
       decline: async (id) => { declines.push(id); return { ok: true }; },
       askWaiting: async (id, host) => { asks.push([id, host]); return { ok: true }; },
     };
     const agent = checkIns({
       session, chrome, issuer,
       auto: auto ? {
-        busy: async () => h.busy, sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, forget: async (origin) => { allowed.splice(0, Infinity, ...allowed.filter((kept) => kept !== origin)); }, start: async (j, still, once) => { starts.push([j.id, typeof still]); onces.push(once ?? null); return start; },
+        busy: async () => h.busy, sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, start: async (j, still, once) => { starts.push([j.id, typeof still]); onces.push(once ?? null); return start; },
         ask: (origin) => new Promise((answer) => { panel.push({ origin, answer }); }), withdraw: () => { h.withdrawn += 1; for (const asked of panel) asked.answer('void'); },
       } : null,
     });
@@ -1274,20 +1266,11 @@ describe('agent journeys that start on their own', async () => {
   }
   const turns = async () => { for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve)); };
 
-  // A site asked elsewhere to stop being always allowed is off the list before the check-in starts anything; a check-in
-  // overtaken by a sign-out changes nothing.
-  const SIGNED_OUT = async (h) => { await h.agent.forget(); };
-  for (const [label, forgets, meanwhile, starts, asked, kept] of [
-    ['a site they always allow', [], undefined, 1, 0, 2],
-    ['a site they since asked where a journey started to stop allowing', ['http://localhost:3000'], undefined, 0, 1, 1],
-    ['nothing, its removal read by a check-in a sign-out overtook', ['http://localhost:3000'], SIGNED_OUT, 0, 0, 2],
-  ]) {
-    it(`starts one unasked on ${label} only, and tells the server this build can`, async () => {
-      const h = harness({ sites: ['http://localhost:3000', 'https://shop.example.com'], forgets, meanwhile });
-      await h.agent.checkIn();
-      assert.deepEqual([h.starts.length, h.panel.length, h.waitedWith[0], h.allowed.length], [starts, asked, { auto: true, forgot: 'function' }, kept]);
-    });
-  }
+  it('starts one unasked on a site they always allow, and tells the server this build can', async () => {
+    const h = harness({ sites: ['http://localhost:3000'] });
+    await h.agent.checkIn();
+    assert.deepEqual([h.starts, h.panel.length, h.waitedWith[0]], [[[ID, 'function']], 0, { auto: true }]);
+  });
 
   // A journey with no grant, on a site not always allowed yet: the side panel asks, once, and the server is told so.
   it('asks in the side panel on a site not allowed yet: Always allow there allows the site and starts it with no page, and the next one there starts unasked', async () => {

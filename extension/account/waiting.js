@@ -88,8 +88,7 @@ export const continuesFor = ({ session, chrome, issuer, wait = (ms) => new Promi
  * `issuer()` names the server in use; the shown list is that server's alone. `auto`: `{ busy, sites, allow, start, ask, withdraw }`
  * in a build that starts a journey on its own (else null): whether Chrome walks a journey now, the sites the person
  * always allows, adding one, starting one (`start(journey, still, once)`, `once` a site allowed for that start alone),
- * asking about one's site in the side panel (walks/control.js `askJourney`), and letting that question go; `forget`
- * (optional): taking a site off the person's list, for one they asked where a journey was started to stop allowing.
+ * asking about one's site in the side panel (walks/control.js `askJourney`), and letting that question go.
  */
 export function checkIns({ session, chrome, issuer, auto = null }) {
   let queue = Promise.resolve();
@@ -215,10 +214,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     const server = issuer();
     const at = generation;
     const live = () => at === generation && server === issuer() && forgetting === 0;
-    // A site the person asked elsewhere to stop always allowing is off their list before any journey here starts.
-    // Only while this check-in still counts: one overtaken by a sign-out or a switch changes nothing.
-    const forgot = auto?.forget ? { forgot: async (origins) => { for (const origin of origins) if (live()) await auto.forget(origin); } } : {};
-    const journeys = await session.waiting({ auto: Boolean(auto), ...forgot }).catch(() => null);
+    const journeys = await session.waiting({ auto: Boolean(auto) }).catch(() => null);
     if (!journeys || !live()) return;
     // Not nows the server has yet to hear.
     for (const [id, journey] of Object.entries(await shown())) if (journey.decline && live()) await decline(id);
