@@ -119,6 +119,7 @@ pub fn settings_destination(account: &Account) -> String {
 }
 
 struct Stored {
+    login: Option<u64>,
     on: Vec<Kind>,
     declined: Vec<Kind>,
     health_migrated: bool,
@@ -132,6 +133,7 @@ struct Stored {
 fn read_raw(account: &Account) -> Option<Stored> {
     let bytes = crate::store::read_private(&path(account)).ok()??;
     let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let login = v.get("login").and_then(Value::as_u64);
     let read_kinds = |key: &str| -> Vec<Kind> {
         v[key]
             .as_array()
@@ -159,6 +161,7 @@ fn read_raw(account: &Account) -> Option<Stored> {
         .map(str::to_string);
     let pending_push = read_kinds("pendingPush");
     Some(Stored {
+        login,
         on,
         declined,
         health_migrated,
@@ -168,6 +171,20 @@ fn read_raw(account: &Account) -> Option<Stored> {
         server_updated_at,
         pending_push,
     })
+}
+
+/// Read `uploads.json` only if it belongs to the active sign-in (or is a legacy file with no
+/// recorded `login`). A file stamped for an earlier sign-in fails closed as absent so a forced
+/// account switch or crash between `store.save` and `uploads::clear` can never carry consent
+/// across accounts.
+fn read_current(account: &Account) -> Option<Stored> {
+    let stored = read_raw(account)?;
+    if let Some(saved_login) = stored.login {
+        if current_login(account) != Some(saved_login) {
+            return None;
+        }
+    }
+    Some(stored)
 }
 
 fn is_signed_in(account: &Account) -> bool {
@@ -223,19 +240,19 @@ fn effective_on(account: &Account, mut stored: Stored) -> Vec<Kind> {
     canonical(&stored.on)
 }
 
-/// The kinds switched on for this account service. Missing or unreadable: none.
+/// The kinds switched on for this account service and active sign-in. Missing or unreadable: none.
 /// Pure read: never writes `uploads.json` and never turns any switch on.
 pub fn on(account: &Account) -> Vec<Kind> {
-    let Some(stored) = read_raw(account) else {
+    let Some(stored) = read_current(account) else {
         return Vec::new();
     };
     effective_on(account, stored)
 }
 
-/// Whether the person already declined (or turned off) `kind` for this account service.
+/// Whether the person already declined (or turned off) `kind` for this account service and active sign-in.
 /// Pure read: never writes `uploads.json`.
 pub fn is_declined(account: &Account, kind: Kind) -> bool {
-    let Some(stored) = read_raw(account) else {
+    let Some(stored) = read_current(account) else {
         return kind == Kind::Design && legacy_health_design_off(&account.home);
     };
     if stored.declined.contains(&kind) {
@@ -264,6 +281,7 @@ pub fn is_undecided(account: &Account, kind: Kind) -> bool {
 
 #[derive(Clone, Default)]
 struct StoredMeta {
+    login: Option<u64>,
     local_rev: u64,
     server_rev: Option<u64>,
     server_updated_at: Option<String>,
@@ -293,6 +311,9 @@ fn save_with_meta(
         .map(Kind::id)
         .collect();
     let mut doc = json!({ "on": ids, "healthMigrated": true });
+    if let Some(login) = meta.login.or_else(|| current_login(account)) {
+        doc["login"] = json!(login);
+    }
     if !declined_ids.is_empty() {
         doc["declined"] = json!(declined_ids);
     }
@@ -312,7 +333,11 @@ fn save_with_meta(
 }
 
 fn save(account: &Account, kinds: &[Kind]) -> Result<(), String> {
-    save_with_meta(account, kinds, &[], &StoredMeta::default())
+    let meta = StoredMeta {
+        login: current_login(account),
+        ..StoredMeta::default()
+    };
+    save_with_meta(account, kinds, &[], &meta)
 }
 
 /// Whether this machine holds a sign-in (the stored state only: no Keychain prompt, no network).
@@ -426,10 +451,11 @@ fn change_within(
         None
     };
     let _lock = Store::uploads_lock_for(&account.home, lock_wait()?)?;
-    let (now, declined, meta) = match read_raw(account) {
+    let (now, declined, meta) = match read_current(account) {
         Some(stored) => {
             let declined = stored.declined.clone();
             let meta = StoredMeta {
+                login: stored.login.or_else(|| current_login(account)),
                 local_rev: stored.local_rev,
                 server_rev: stored.server_rev,
                 server_updated_at: stored.server_updated_at.clone(),
@@ -437,7 +463,14 @@ fn change_within(
             };
             (effective_on(account, stored), declined, meta)
         }
-        None => (Vec::new(), Vec::new(), StoredMeta::default()),
+        None => (
+            Vec::new(),
+            Vec::new(),
+            StoredMeta {
+                login: current_login(account),
+                ..StoredMeta::default()
+            },
+        ),
     };
     let Some((next_on, mut next_declined, next_meta)) = edit(now, declined, meta)? else {
         return Ok(());
@@ -468,7 +501,7 @@ pub fn set_explicit_for_signed_in(io: &Io, kind: Kind, enabled: bool) -> Result<
     } else {
         !on(&account).contains(&kind) && is_declined(&account, kind)
     };
-    let mut pushed_rev = read_raw(&account).map_or(0, |s| s.local_rev);
+    let mut pushed_rev = read_current(&account).map_or(0, |s| s.local_rev);
     if !already_matches {
         pushed_rev = set_choice_for_login(&account, login, kind, enabled)?;
     }
@@ -518,6 +551,7 @@ fn set_choice_inner(
                     declined.push(kind);
                 }
             }
+            meta.login = expected_login.or_else(|| current_login(account));
             meta.local_rev = meta.local_rev.saturating_add(1);
             if expected_login.is_some() && !meta.pending_push.contains(&kind) {
                 meta.pending_push.push(kind);
@@ -759,6 +793,7 @@ fn mark_pushed(
             if current_login(account) != Some(expected_login) || meta.local_rev != pushed_local_rev {
                 return Ok(None);
             }
+            meta.login = Some(expected_login);
             if !meta.pending_push.contains(&kind) {
                 return Ok(None);
             }
@@ -835,10 +870,11 @@ pub fn sync_from_server_for_upload(
     let expected_login = session.state.login;
     // Flush any local choices that were saved while offline before pulling server settings so
     // an older server snapshot cannot overwrite an unconfirmed local opt-in or opt-out.
-    if let Some(stored) = read_raw(account) {
-        if !stored.pending_push.is_empty() {
+    if let Some(stored) = read_current(account) {
+        if stored.login.is_none_or(|l| l == expected_login) && !stored.pending_push.is_empty() {
             let local_rev = stored.local_rev;
             let on_now = effective_on(account, Stored {
+                login: stored.login,
                 on: stored.on,
                 declined: stored.declined,
                 health_migrated: stored.health_migrated,
@@ -861,7 +897,7 @@ pub fn sync_from_server_for_upload(
             }
         }
     }
-    let start_local_rev = read_raw(account).map_or(0, |s| s.local_rev);
+    let start_local_rev = read_current(account).map_or(0, |s| s.local_rev);
     let Some(wait) = remaining(deadline) else {
         return;
     };
@@ -919,6 +955,7 @@ fn apply_server_sharing(
             if current_login(account) != Some(expected_login) || meta.local_rev != start_local_rev {
                 return Ok(None);
             }
+            meta.login = Some(expected_login);
             if let Some(rev) = incoming_rev {
                 if meta.server_rev.is_some_and(|prev| rev <= prev) {
                     return Ok(None);
@@ -1329,6 +1366,58 @@ mod tests {
         )
         .unwrap();
         assert!(!on(&account).contains(&Kind::Critiques));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn consent_is_keyed_per_login_and_fails_closed_across_account_switches() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        let (io, _) = Io::captured("", dir.clone(), env);
+
+        // Account A (login 1) opts into Critiques, declines Design, and has a server rev + pending push.
+        seed_signed_in(&account, 1);
+        let rev_a = set_choice_for_login(&account, 1, Kind::Critiques, true).unwrap();
+        let _ = set_choice_for_login(&account, 1, Kind::Design, false).unwrap();
+        assert_eq!(read_raw(&account).unwrap().login, Some(1));
+        assert!(on(&account).contains(&Kind::Critiques));
+        assert!(allowed(&io, Kind::Critiques, None));
+        assert!(is_declined(&account, Kind::Design));
+        assert!(rev_a >= 1);
+
+        // Account B (login 2) takes over without uploads.json being cleared (e.g. crash/race):
+        // Account A's consent, declines, and pendingPush must fail closed as absent for Account B.
+        seed_signed_in(&account, 2);
+        assert!(on(&account).is_empty(), "Account B must not inherit Account A's upload consent");
+        assert!(!allowed(&io, Kind::Critiques, None));
+        assert!(!is_declined(&account, Kind::Design));
+        assert!(is_undecided(&account, Kind::Critiques));
+
+        // Recording Account B's own choice starts clean at login 2 without carrying A's kinds.
+        let _ = set_choice_for_login(&account, 2, Kind::Setup, true).unwrap();
+        let stored_b = read_raw(&account).unwrap();
+        assert_eq!(stored_b.login, Some(2));
+        assert_eq!(on(&account), vec![Kind::Setup]);
+        assert!(!on(&account).contains(&Kind::Critiques));
+        assert!(!stored_b.pending_push.contains(&Kind::Critiques));
+
+        // Signing out makes login-bound consent fail closed even if uploads.json remains on disk.
+        let signed_out = json!({
+            "schema": 1,
+            "issuer": account.issuer,
+            "backend": "file",
+            "generation": 3,
+            "signed_in": false,
+            "token_endpoint": format!("{}/oauth/token", account.issuer),
+            "login": 2,
+        });
+        crate::store::write_private(
+            &account.dir().join("state.json"),
+            signed_out.to_string().as_bytes(),
+        )
+        .unwrap();
+        assert!(on(&account).is_empty());
+        assert!(!allowed(&io, Kind::Setup, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

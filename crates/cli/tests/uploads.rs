@@ -516,3 +516,53 @@ fn non_terminal_uploads_sync_settings_on_and_off_without_terminal_status() {
         "turning setup off in Settings must stop background setup-report immediately"
     );
 }
+
+#[test]
+fn forced_account_switch_clears_previous_consent_even_when_sharing_sync_fails() {
+    let (fake, env, root) = signed_in("forced-switch");
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+
+    // Account A enables Critiques and Design.
+    impeccable_account::uploads::seed(
+        &account,
+        &[
+            impeccable_account::uploads::Kind::Critiques,
+            impeccable_account::uploads::Kind::Design,
+        ],
+    );
+    assert_eq!(impeccable_account::uploads::on(&account).len(), 2);
+
+    // Sharing sync fails (500) during and after a forced switch to Account B.
+    fake.route("GET", "/cli/v1/sharing", 500, vec![], "unavailable");
+    let mut child = impeccable(&env, &root, &["login", "--no-browser", "--force"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut url)
+        .unwrap();
+    browser(url.trim());
+    let login_out = child.wait_with_output().unwrap();
+    assert!(
+        login_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login_out.stderr)
+    );
+
+    // Account B starts with zero upload consent and sends nothing on critique write or detect.
+    assert!(
+        impeccable_account::uploads::on(&account).is_empty(),
+        "forced login must clear prior account's upload consent"
+    );
+    let write_out = impeccable(&env, &root, &["critique-storage", "write", "pricing", "report.md"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(write_out.status.success(), "{}", String::from_utf8_lossy(&write_out.stderr));
+    let det_out = run(&env, &root, &["detect", "."]);
+    assert!(matches!(det_out.status.code(), Some(0 | 2)));
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0, "Account B must not upload critiques without consent");
+    assert_eq!(fake.hits("/cli/v1/design"), 0, "Account B must not upload DESIGN.md without consent");
+}

@@ -169,12 +169,13 @@ pub fn login_with_loop(
         };
         store.save(&lock, &state, &secret)?;
         setup::grant(&account, generation, tokens.setup);
-        // Nothing Pro from an earlier sign-in carries over to this one. Only
-        // once the new sign-in is saved: a failed save leaves the previous
-        // sign-in current, with its Pro state intact. Still under the lock.
+        // Nothing Pro or consent-bound from an earlier sign-in carries over to
+        // this one. Only once the new sign-in is saved: a failed save leaves the
+        // previous sign-in current, with its state intact. Still under the lock.
         pro::reset_holding(&lock, &account);
         plan_hint::clear(&account);
         design_file::clear(&account);
+        uploads::clear(&account);
         (replaced, heir, generation)
     };
     callback.signed_in();
