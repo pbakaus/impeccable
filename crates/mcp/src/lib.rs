@@ -15,6 +15,7 @@
 pub mod asset;
 pub mod browser;
 pub mod claims;
+pub(crate) mod confined;
 pub mod host_setup;
 pub mod lease;
 pub mod page_agent;
@@ -276,7 +277,13 @@ pub fn serve_limited(
     let relay_there = || socket.and_then(browser::socket_identity);
     let (tx, rx) = std::sync::mpsc::channel::<Msg>();
     let mut flying: HashMap<String, InFlight> = HashMap::new();
-    let cwd = here.map(|(_, cwd)| cwd.to_path_buf());
+    let cwd = here.map(|(_, cwd)| cwd.to_path_buf()).or_else(|| std::env::current_dir().ok());
+    // Pin the working-directory handle once for this MCP session so a swapped ancestor
+    // directory can never redirect subsequent `artifact.asset` or design-round reads.
+    let cwd_dir = cwd
+        .as_deref()
+        .and_then(|dir| confined::ConfinedDir::open_root(dir).ok())
+        .map(Arc::new);
     let mut inbox: Option<Arc<claims::Claims>> = None;
     let mut inbox_asked = false;
     let browser_env = here.and_then(|(env, _)| BrowserEnv::from_env(env));
@@ -493,7 +500,7 @@ pub fn serve_limited(
                             }
                             let allowance = if upload || a_round { limits.upload } else { limits.call };
                             flying.insert(key.clone(), InFlight { request: request.clone(), until: Instant::now() + allowance, allowance });
-                            let (upstream, tx, cwd, watching) = (upstream.clone(), tx.clone(), cwd.clone(), watching.clone());
+                            let (upstream, tx, cwd, cwd_dir, watching) = (upstream.clone(), tx.clone(), cwd.clone(), cwd_dir.clone(), watching.clone());
                             let late_budget = limits.late_shot;
                             // Detached: a call stuck on the service is answered at its deadline, and never holds the
                             // session open past it.
@@ -502,9 +509,9 @@ pub fn serve_limited(
                                     c.settle(ticket, Duration::from_secs(5));
                                 }
                                 let reply = if upload {
-                                    uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref())
+                                    uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref(), cwd_dir.as_deref())
                                 } else if a_round {
-                                    rounded(&request, &key, &tx, &upstream, cwd.as_deref(), round_caps, late_budget, &watching)
+                                    rounded(&request, &key, &tx, &upstream, cwd_dir.as_deref(), round_caps, late_budget, &watching)
                                 } else if a_loop_answer {
                                     answered(&request, &key, &tx, upstream.as_ref(), &watching)
                                 } else {
@@ -966,14 +973,18 @@ fn uploaded(
     tx: &std::sync::mpsc::Sender<Msg>,
     upstream: &dyn Upstream,
     cwd: Option<&std::path::Path>,
+    cwd_dir: Option<&confined::ConfinedDir>,
 ) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let args = request.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
     let Some(path) = args["path"].as_str() else {
         return said(&id, request, "Pass path: the file to upload.");
     };
-    let here = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let local = match asset::read(&here, path) {
+    let Some(root) = cwd_dir else {
+        return said(&id, request, &format!("There's no file at {path}."));
+    };
+    let here = cwd.unwrap_or_else(|| root.root_path());
+    let local = match asset::read_in(root, here, path) {
         Ok(l) => l,
         Err(line) => return said(&id, request, &line),
     };
@@ -1072,7 +1083,7 @@ fn rounded(
     key: &str,
     tx: &std::sync::mpsc::Sender<Msg>,
     shared: &Arc<dyn Upstream>,
-    cwd: Option<&std::path::Path>,
+    cwd_dir: Option<&confined::ConfinedDir>,
     caps: RoundCaps,
     late_budget: Duration,
     watching: &Arc<round::Watching>,
@@ -1083,8 +1094,10 @@ fn rounded(
     let Some(path) = args.get(round::FIELD).and_then(Value::as_str).map(str::to_string) else {
         return said(&id, request, "Pass round: the path of the round's payload file.");
     };
-    let here = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let looks = match round::read_with_sketches(&here, &path, caps.late_pictures, caps.artifact_create) {
+    let Some(root) = cwd_dir else {
+        return said(&id, request, &format!("There's no file at {path}."));
+    };
+    let (looks, folder_dir) = match round::read_pinned_in(root, &path, caps.late_pictures, caps.artifact_create, None) {
         Ok(r) => r,
         Err(line) => return said(&id, request, &line),
     };
@@ -1201,11 +1214,17 @@ fn rounded(
     // (or the local decision page when Studio isn't available).
     let open = !round::closed(&sent);
     if drawing > 0 && open {
-        let tracked = later.iter().map(|(file, named, _, since, _)| (file.clone(), named.clone(), *since)).collect();
+        let tracked: Vec<(PathBuf, String, SystemTime)> = later
+            .iter()
+            .filter_map(|(file, named, root_path, since, _)| {
+                let rel = file.strip_prefix(root_path).ok().and_then(confined::clean_relative)?;
+                Some((rel, named.clone(), *since))
+            })
+            .collect();
         // Deferred Studio publish requires a captured canonical folder pin (fails closed when unavailable / non-Unix).
         let late_studio = if caps.artifact_create {
             looks.folder_pin.clone().map(|folder_pin| round::LateStudioSpec {
-                cwd: here.clone(),
+                cwd: root.root_path().to_path_buf(),
                 payload: path.clone(),
                 folder_pin,
                 expected_look_ids: looks.look_ids(),
@@ -1219,12 +1238,13 @@ fn rounded(
         } else {
             None
         };
-        let token = watching.register_with_studio(card_id, question_key, path.clone(), tracked, late_studio);
+        let token = watching.register_with_studio(card_id, question_key, path.clone(), Arc::clone(&folder_dir), tracked, late_studio);
         // One watcher thread per late look so a slow or stalled upload on one look never blocks the others.
         for (at, (file, named, root, since, url)) in later.into_iter().enumerate() {
             let upstream = Arc::clone(shared);
             let watching = Arc::clone(watching);
-            std::thread::spawn(move || land_one(file, named, root, since, url, upstream.as_ref(), late_budget, &watching, token, at));
+            let dir = Arc::clone(&folder_dir);
+            std::thread::spawn(move || land_one(dir, file, named, root, since, url, upstream.as_ref(), late_budget, &watching, token, at));
         }
     } else {
         watching.bind_card(keep_token, card_id.as_deref(), question_key.as_deref());
@@ -1477,6 +1497,7 @@ fn finish_late_studio(
 /// tried three times in all; any look that fails or never lands within `budget` is recorded in `watching` so
 /// `loop.answer` reaches the agent with the fix.
 fn land_one(
+    folder_dir: Arc<confined::ConfinedDir>,
     file: std::path::PathBuf,
     named: String,
     root: std::path::PathBuf,
@@ -1488,6 +1509,10 @@ fn land_one(
     token: u64,
     at: usize,
 ) {
+    let Some(rel) = file.strip_prefix(&root).ok().and_then(confined::clean_relative) else {
+        watching.mark(token, at, round::WatchState::Failed("couldn't read picture"));
+        return;
+    };
     let until = std::time::Instant::now() + budget;
     let poll = std::time::Duration::from_millis(400);
     let mut last: Option<(u64, std::time::SystemTime)> = None;
@@ -1507,15 +1532,21 @@ fn land_one(
         if !watching.is_active(token) {
             return;
         }
-        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
-        if !meta.file_type().is_file() {
-            continue;
-        }
-        let Ok(modified) = meta.modified() else { continue };
+        let opened = match folder_dir.open_file(&rel) {
+            Ok(f) => f,
+            // Retry missing files and transient OS I/O errors (such as brief Windows writer locks)
+            // within the watcher's budget, while failing immediately on symlinks or non-regular files.
+            Err(confined::OpenError::NotFound | confined::OpenError::NotDirectory | confined::OpenError::Io(_)) => continue,
+            Err(confined::OpenError::Symlink | confined::OpenError::NotRegularFile) => {
+                watching.mark(token, at, round::WatchState::Failed("couldn't read picture"));
+                return;
+            }
+        };
+        let Some(modified) = opened.modified() else { continue };
         if modified < since {
             continue;
         }
-        let size = meta.len();
+        let size = opened.len();
         if size == 0 {
             last = None;
             read_tries = 0;
@@ -1527,7 +1558,7 @@ fn land_one(
             read_tries = 0;
             continue;
         }
-        let picture = match round::landed(&file, &named, &root, since) {
+        let picture = match round::landed_opened(opened, &named, since) {
             Ok(p) => p,
             Err(_) if read_tries >= 2 => {
                 watching.mark(token, at, round::WatchState::Failed("couldn't read picture"));
@@ -1975,18 +2006,27 @@ impl Service {
         guard.insert((login, scope), now + UNGRANTED_TTL);
     }
 
-    fn call_inner(&self, request: &Value, pinned_login: Option<Option<u64>>) -> Result<(Value, Option<u64>), Failure> {
-        let account = Account::from_env(&self.env).map_err(Failure::Other)?;
+    fn call_inner(&self, request: &Value, pinned_login: Option<Option<u64>>) -> (Result<Value, Failure>, Option<u64>) {
+        let account = match Account::from_env(&self.env) {
+            Ok(a) => a,
+            Err(e) => return (Err(Failure::Other(e)), None),
+        };
         let url = format!("{}/mcp", account.issuer);
         // Never a Keychain dialog from a process an agent started: a secret that needs one reads as signed out.
+        let login_before = self.signed_in_as();
         let mut session = match Session::load_quietly(&account) {
             Ok(s) => s,
-            Err(SessionError::NotSignedIn | SessionError::Expired) => return Err(Failure::Auth),
-            Err(e) => return Err(Failure::Other(e.to_string())),
+            Err(SessionError::NotSignedIn | SessionError::Expired) => {
+                // Carry the login observed before the failed quiet load so an unreadable or
+                // expired secret for the current sign-in updates presence to `signed_out`
+                // instead of leaving a stale `signed_in`, without overwriting a newer login.
+                return (Err(Failure::Auth), login_before);
+            }
+            Err(e) => return (Err(Failure::Other(e.to_string())), None),
         };
         if let Some(expected) = pinned_login {
             if Some(session.state.login) != expected {
-                return Err(Failure::Auth);
+                return (Err(Failure::Auth), Some(session.state.login));
             }
         }
         let instance = self.inbox.get().and_then(|c| c.instance());
@@ -2024,8 +2064,8 @@ impl Service {
                 other => other.map_err(SessionError::Api),
             }
         };
-        match send(&mut session) {
-            Ok(reply) => Ok((reply, Some(session.state.login))),
+        let result = match send(&mut session) {
+            Ok(reply) => Ok(reply),
             Err(SessionError::NotSignedIn | SessionError::Expired) => Err(Failure::Auth),
             // 401: the sign-in is gone. 403 `insufficient_scope`: only trigger re-auth when signing
             // in again could actually grant the missing scope and we have not already seen it stay
@@ -2035,7 +2075,7 @@ impl Service {
                 let login = session.state.login;
                 if let Some(taste_scope) = required_taste_scope(request) {
                     if self.is_ungranted(login, taste_scope) {
-                        return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                        return (Err(Failure::Unavailable(unavailable_scope_message(request))), Some(login));
                     }
                     match impeccable_account::scope_offered(
                         &account,
@@ -2044,12 +2084,12 @@ impl Service {
                     ) {
                         Some(false) => {
                             self.remember_ungranted(login, taste_scope, None);
-                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                            return (Err(Failure::Unavailable(unavailable_scope_message(request))), Some(login));
                         }
                         // Unreadable metadata (transient outage/timeout): don't open the browser
                         // blindly, and don't cache so recovery can re-auth on the next call.
                         None => {
-                            return Err(Failure::Unavailable(unavailable_scope_message(request)));
+                            return (Err(Failure::Unavailable(unavailable_scope_message(request))), Some(login));
                         }
                         Some(true) => {}
                     }
@@ -2062,7 +2102,10 @@ impl Service {
             })),
             Err(SessionError::Api(ApiError::Network(_))) => Err(Failure::Other("Impeccable can’t be reached right now. Try again in a minute.".into())),
             Err(e) => Err(Failure::Other(e.to_string())),
-        }
+        };
+        // Capture `session.state.login` AFTER `session.call` because a 401 refresh may adopt a
+        // replacement sign-in and retry with its token.
+        (result, Some(session.state.login))
     }
     /// Where the service's last `kind` result is kept: per account, beside its sign-in.
     fn kept_path(&self, kind: &str) -> Option<PathBuf> {
@@ -2079,6 +2122,26 @@ impl Service {
         let (key, _) = impeccable_account::repo::repo_key(&cwd.display().to_string(), &self.env)?;
         let _ = self.project.set(key);
         self.project.get().map(String::as_str)
+    }
+}
+
+/// Decide whether a completed upstream call's auth result (`status = true` for OK, `false` for
+/// Auth failure) still belongs to the active sign-in and may update the presence record.
+///
+/// - An OK answer requires that the exact `used_login` that made the request is still signed in:
+///   if a call started while signed out, picked up a transient login, and logged out before
+///   returning, `used_login = Some(id)` != `current = None` refuses to mark `signed_in`.
+/// - An Auth failure updates presence when the machine is currently signed out or still on the
+///   same failing login, never overwriting a newer sign-in.
+fn should_record_presence_tools(
+    authenticated: bool,
+    used_login: Option<u64>,
+    current_login: Option<u64>,
+) -> bool {
+    if authenticated {
+        used_login.is_some() && current_login == used_login
+    } else {
+        current_login.is_none() || current_login == used_login
     }
 }
 
@@ -2100,8 +2163,7 @@ impl Upstream for Service {
     }
 
     fn call_recording_login(&self, request: &Value) -> Result<(Value, Option<u64>), Failure> {
-        let by = self.signed_in_as();
-        let result = self.call_inner(request, None);
+        let (result, used_login) = self.call_inner(request, None);
         let status = match &result {
             Ok(_) => Some(true),
             Err(Failure::Auth) => Some(false),
@@ -2115,17 +2177,20 @@ impl Upstream for Service {
                 .upgrade()
             {
                 let mut p = p.lock().unwrap_or_else(|e| e.into_inner());
-                // An old request must not undo the current login's authentication result.
-                if self.signed_in_as() == by {
+                let current = self.signed_in_as();
+                // Tie presence updates to the exact login the request actually used so a
+                // sign-in followed by a logout during an in-flight call can never record
+                // `signed_in` after logout, and a stale 401 cannot overwrite a newer login.
+                if should_record_presence_tools(status, used_login, current) {
                     p.tools(status);
                 }
             }
         }
-        result
+        result.map(|reply| (reply, used_login))
     }
 
     fn call_pinned(&self, request: &Value, expected_login: Option<u64>) -> Result<Value, Failure> {
-        self.call_inner(request, Some(expected_login)).map(|(reply, _)| reply)
+        self.call_inner(request, Some(expected_login)).0
     }
 
     fn presence(&self, record: std::sync::Weak<Mutex<presence::Presence>>) {
@@ -2348,6 +2413,31 @@ impl SignInLock {
 impl Drop for SignInLock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod presence_guard_tests {
+    use super::should_record_presence_tools;
+
+    #[test]
+    fn presence_tools_update_requires_matching_request_login() {
+        // OK answer is accepted ONLY when the exact login that made the request is still active.
+        assert!(should_record_presence_tools(true, Some(7), Some(7)));
+        // Login-then-logout race: request used login 7, logout completed before response -> MUST NOT mark signed_in.
+        assert!(!should_record_presence_tools(true, Some(7), None));
+        // Signed-out None == None must NEVER mark signed_in.
+        assert!(!should_record_presence_tools(true, None, None));
+        // Account switch while OK was in flight -> MUST NOT apply login 7's result to login 8.
+        assert!(!should_record_presence_tools(true, Some(7), Some(8)));
+
+        // Auth failure is accepted when signed out or still on the same failing login,
+        // never overwriting a newer sign-in.
+        assert!(should_record_presence_tools(false, None, None));
+        assert!(should_record_presence_tools(false, Some(7), Some(7)));
+        assert!(should_record_presence_tools(false, Some(7), None));
+        assert!(!should_record_presence_tools(false, None, Some(8)));
+        assert!(!should_record_presence_tools(false, Some(7), Some(8)));
     }
 }
 

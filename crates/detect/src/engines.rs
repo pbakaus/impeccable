@@ -125,7 +125,9 @@ pub trait HtmlEngine {
 /// `detectUrl(url, options)` and `createBrowserDetector()`). Implemented by
 /// crates/browser.
 pub trait UrlEngine {
-    /// A single-URL scan (`detectUrl`: `waitUntil: 'networkidle0'`, `settleMs: 0`).
+    /// A single-URL scan (`detectUrl`: `waitUntil: 'domcontentloaded'`,
+    /// `settleMs: 0`): detection starts as soon as the document is parsed,
+    /// before late assets finish loading.
     fn detect_url(&self, url: &str, options: &ScanOptions) -> Result<Vec<Finding>, EngineError>;
     /// [`UrlEngine::detect_url`] plus notes for the text output. Engines with
     /// nothing to say keep the default.
@@ -133,7 +135,9 @@ pub trait UrlEngine {
         Ok(UrlScan { findings: self.detect_url(url, options)?, notes: Vec::new() })
     }
     /// A shared-browser session for multi-URL scans (`createBrowserDetector()`:
-    /// `waitUntil: 'load'`, `settleMs: 100`). Return `None` when the engine has
+    /// `waitUntil: 'domcontentloaded'`, `settleMs: 100` — like a single-URL
+    /// scan, detection starts at DOMContentLoaded, before late assets finish
+    /// loading). Return `None` when the engine has
     /// no shared mode; `detect_url` is used per target instead.
     fn open_shared(&self) -> Option<Box<dyn SharedBrowser + '_>> {
         None
