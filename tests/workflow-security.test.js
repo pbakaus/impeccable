@@ -190,9 +190,10 @@ describe('workflow execution boundaries', () => {
     expect(job.steps[0].env?.GITHUB_TOKEN).toBe('${{ github.token }}');
     const promoteGatesStep = promote.jobs.gates.steps.find((st) => String(st.run ?? '').includes('release-promote.mjs gates'));
     expect(promoteGatesStep?.env?.GITHUB_TOKEN).toBe('${{ github.token }}');
+    expect(job.permissions).toEqual({ actions: 'read', contents: 'read', 'id-token': 'write' });
     for (const [name, j] of Object.entries(promote.jobs)) {
-      expect(j.permissions, name).toBeUndefined();
       if (name !== 'promote') {
+        expect(j.permissions, name).toBeUndefined();
         expect(JSON.stringify(j), name).not.toMatch(/secrets\./);
         expect(j.environment, name).toBeUndefined();
       }

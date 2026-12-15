@@ -46,16 +46,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { github, until, NeedsPerson, mergeOrEnqueue, verifyProReady, PRISTINE, PRISTINE_READ_PERMISSIONS } from './release-pro.mjs';
-import { movePointer, cmp, IMPECCABLE, SITE } from './release-finish.mjs';
+import { movePointer, cmp, IMPECCABLE, SITE, fetchEngineIntegrities } from './release-finish.mjs';
 import { verifyEnvelope } from './release-publish-skill.mjs';
 import { releaseToken } from './lib/app-token.mjs';
 import { checkReleaseEnvironment } from './check-release-environment.mjs';
-import { ENGINE_TARGETS } from './fetch-engine.mjs';
+import { bunLockDiffOk } from './release-gates.mjs';
+
+export { bunLockDiffOk };
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 const CHECKSUMS = 'skill/scripts/engine-checksums.txt';
-const ENGINE_PACKAGES = ENGINE_TARGETS.map((t) => `@impeccable/cli-${t}`);
-const SRI_SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
 export const defaultBranch = (version) => `release/skill-${version}`;
 
 /** GENERATED_PATHS from sync-generated-output.yml: the copies the sync commits. */
@@ -77,77 +77,6 @@ export function packageDiffOk(tagged, head) {
   const b = JSON.parse(head);
   delete a.publishConfig;
   delete b.publishConfig;
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-/** Parse Bun's JSONC lockfile (trailing commas only; comments rejected). */
-function parseBunLock(text) {
-  if (typeof text !== 'string') return null;
-  let out = '';
-  let inString = false;
-  let escape = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inString) {
-      out += ch;
-      if (escape) escape = false;
-      else if (ch === '\\') escape = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      continue;
-    }
-    if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) return null;
-    if (ch === ',') {
-      let j = i + 1;
-      while (j < text.length && /\s/.test(text[j])) j++;
-      if (text[j] === '}' || text[j] === ']') continue;
-    }
-    out += ch;
-  }
-  try {
-    const doc = JSON.parse(out);
-    return doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : null;
-  } catch {
-    return null;
-  }
-}
-
-const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-
-/**
- * bun.lock may differ from the tagged one only by updating the five
- * @impeccable/cli-<target> optionalDependencies and packages entries to `engine`.
- */
-export function bunLockDiffOk(tagged, head, engine) {
-  if (!VERSION.test(engine ?? '')) return false;
-  const a = parseBunLock(tagged);
-  const b = parseBunLock(head);
-  if (!a || !b) return false;
-  const optA = a.workspaces?.['']?.optionalDependencies;
-  const optB = b.workspaces?.['']?.optionalDependencies;
-  if (!isPlainObject(optA) || !isPlainObject(optB) || !isPlainObject(a.packages) || !isPlainObject(b.packages)) {
-    return false;
-  }
-  for (const pkg of ENGINE_PACKAGES) {
-    if (!Object.hasOwn(optA, pkg) || !Object.hasOwn(optB, pkg)) return false;
-    if (optB[pkg] !== engine) return false;
-    const entryA = a.packages[pkg];
-    const entryB = b.packages[pkg];
-    if (!Array.isArray(entryA) || entryA.length !== 4) return false;
-    if (!Array.isArray(entryB) || entryB.length !== 4) return false;
-    if (entryB[0] !== `${pkg}@${engine}`) return false;
-    if (entryA[1] !== '' || entryB[1] !== '') return false;
-    if (JSON.stringify(entryA[2]) !== JSON.stringify(entryB[2])) return false;
-    if (typeof entryB[3] !== 'string' || !SRI_SHA512.test(entryB[3])) return false;
-    optA[pkg] = '<ENGINE>';
-    optB[pkg] = '<ENGINE>';
-    a.packages[pkg] = ['<ENGINE>', '', entryA[2], '<SHA512>'];
-    b.packages[pkg] = ['<ENGINE>', '', entryB[2], '<SHA512>'];
-  }
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -186,6 +115,7 @@ export function liveDeps(root) {
   return {
     git,
     engineVersion: () => fs.readFileSync(path.join(root, 'ENGINE_VERSION'), 'utf8').trim(),
+    engineIntegrities: (engine) => fetchEngineIntegrities(engine),
     generated: () => generatedPaths(root),
     checkEngine: async (version) => (await import('./check-engine-release.mjs')).checkEngineRelease({ version, root }),
     release: (tag) => getJson(`https://api.github.com/repos/${IMPECCABLE}/releases/tags/${tag}`),
@@ -226,7 +156,8 @@ export async function gates({ version, deps }) {
     return `${tag} is ${tagSha}`;
   });
   const engine = deps.engineVersion();
-  await gate('branch-diff', () => {
+  let integrities;
+  await gate('branch-diff', async () => {
     if (!tagSha) throw new Error('no tag to compare with');
     const files = deps.git('diff', '--name-only', tagSha, 'HEAD').split('\n').filter(Boolean);
     const generated = deps.generated();
@@ -235,8 +166,11 @@ export async function gates({ version, deps }) {
     if (files.includes('package.json') && !packageDiffOk(deps.git('show', `${tagSha}:package.json`), deps.git('show', 'HEAD:package.json'))) {
       throw new Error(`package.json changed beyond publishConfig since ${tag}`);
     }
-    if (files.includes('bun.lock') && !bunLockDiffOk(deps.git('show', `${tagSha}:bun.lock`), deps.git('show', 'HEAD:bun.lock'), engine)) {
-      throw new Error(`bun.lock changed beyond @impeccable/cli-*@${engine} since ${tag}`);
+    if (files.includes('bun.lock')) {
+      integrities = deps.engineIntegrities ? await deps.engineIntegrities(engine) : undefined;
+      if (!bunLockDiffOk(deps.git('show', `${tagSha}:bun.lock`), deps.git('show', 'HEAD:bun.lock'), engine, integrities)) {
+        throw new Error(`bun.lock changed beyond @impeccable/cli-*@${engine} since ${tag}`);
+      }
     }
     return files.length ? `since ${tag}: ${files.length} bookkeeping files` : `the branch is ${tag}`;
   });
@@ -284,7 +218,7 @@ export async function gates({ version, deps }) {
     if (!r?.ok) throw new Error(r?.reason || 'release environment has no required reviewers');
     return `release environment requires ${r.reviewers.length} reviewer(s): ${r.reviewers.join(', ')}`;
   });
-  return { gates: out, sha256, engine, tagSha };
+  return { gates: out, sha256, engine, tagSha, integrities };
 }
 
 const opts = ({ minutes = 1, sleep, now }, m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
@@ -300,7 +234,7 @@ async function fileAt(api, file, ref) {
 }
 
 /** Step 1: the promote PR, release/… -> main, merged only clean and green. */
-export async function promotePr(api, { version, engine, branch, tagSha, pinnedSha, generated, ticket, log = console.log, ...time }) {
+export async function promotePr(api, { version, engine, integrities, branch, tagSha, pinnedSha, generated, ticket, log = console.log, ...time }) {
   if (!branch.startsWith('release/')) throw new Error(`${branch} is not a release/… branch`);
   if (!/^[0-9a-f]{40}$/.test(pinnedSha ?? '')) throw new Error('promotePr needs the commit the gates checked');
   const merged = async () => ['identical', 'behind'].includes((await api('GET', `/repos/${IMPECCABLE}/compare/main...${encodeURIComponent(branch)}`)).status);
@@ -353,7 +287,7 @@ export async function promotePr(api, { version, engine, branch, tagSha, pinnedSh
   if (other.length) throw new NeedsPerson(`${branch} changed more than bookkeeping since skill-v${version}: ${other.join(', ')}`);
   if (diffFiles.includes('bun.lock')) {
     const [taggedLock, mergingLock] = await Promise.all([fileAt(api, 'bun.lock', tagSha), fileAt(api, 'bun.lock', pr.head.sha)]);
-    if (!taggedLock || !mergingLock || !bunLockDiffOk(taggedLock.text, mergingLock.text, engine)) {
+    if (!taggedLock || !mergingLock || !bunLockDiffOk(taggedLock.text, mergingLock.text, engine, integrities)) {
       throw new NeedsPerson(`bun.lock at ${pr.head.sha} differs from skill-v${version}'s beyond @impeccable/cli-*@${engine}`);
     }
   }
@@ -369,8 +303,18 @@ export async function promotePr(api, { version, engine, branch, tagSha, pinnedSh
 }
 
 /** Step 2: npm latest (and beta, when this is newer) name the version. */
-export function npmTags(version, { npm = (args) => execFileSync('npm', args, { encoding: 'utf8' }).trim(), token = process.env.NODE_AUTH_TOKEN, log = console.log } = {}) {
-  const tags = JSON.parse(npm(['view', 'impeccable', 'dist-tags', '--json']));
+export function npmTags(version, {
+  npm,
+  token = process.env.NODE_AUTH_TOKEN,
+  oidc = Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL),
+  log = console.log,
+} = {}) {
+  const runNpm = npm ?? ((args) => {
+    const env = { ...process.env };
+    if (!token) delete env.NODE_AUTH_TOKEN;
+    return execFileSync('npm', args, { encoding: 'utf8', env }).trim();
+  });
+  const tags = JSON.parse(runNpm(['view', 'impeccable', 'dist-tags', '--json']));
   const moves = [];
   if (tags.latest !== version) moves.push('latest');
   if (!tags.beta || cmp(version, tags.beta) > 0) moves.push('beta');
@@ -378,14 +322,22 @@ export function npmTags(version, { npm = (args) => execFileSync('npm', args, { e
     log(`✓ npm latest and beta already name ${version}`);
     return [];
   }
-  if (!token) {
-    throw new NeedsPerson(`npm needs ${moves.map((t) => `npm dist-tag add impeccable@${version} ${t}`).join(' and ')}, and this environment has no npm token: run that yourself, then rerun this job`);
+  const manual = moves.map((t) => `npm dist-tag add impeccable@${version} ${t}`).join(' and ');
+  if (!token && !oidc) {
+    throw new NeedsPerson(`npm needs ${manual}, and this environment has no npm token or OIDC: run that yourself, then rerun this job`);
   }
   for (const t of moves) {
-    npm(['dist-tag', 'add', `impeccable@${version}`, t]);
+    try {
+      runNpm(['dist-tag', 'add', `impeccable@${version}`, t]);
+    } catch (e) {
+      if (!token && oidc) {
+        throw new NeedsPerson(`npm dist-tag via OIDC failed (${String(e.message || e).split('\n')[0]}): enable "Allow npm dist-tag" on npmjs.com for this trusted publisher, or run ${manual} yourself, then rerun this job`);
+      }
+      throw e;
+    }
     log(`✓ npm ${t} -> impeccable@${version}`);
   }
-  const after = JSON.parse(npm(['view', 'impeccable', 'dist-tags', '--json']));
+  const after = JSON.parse(runNpm(['view', 'impeccable', 'dist-tags', '--json']));
   if (after.latest !== version) throw new Error(`npm latest is ${after.latest} after the move`);
   return moves;
 }
@@ -404,9 +356,9 @@ export async function fullReleases(api, { version, engine, log = console.log }) 
   }
 }
 
-export async function runPromotion({ version, branch, notify, ticket, sha256, engine, engineSha, tagSha, pinnedSha, generated, impeccable, site, proRepo, npm, log = console.log, ...time }) {
+export async function runPromotion({ version, branch, notify, ticket, sha256, engine, integrities, engineSha, tagSha, pinnedSha, generated, impeccable, site, proRepo, npm, log = console.log, ...time }) {
   if (proRepo) await verifyProReady(proRepo, { engine, sha: engineSha ?? tagSha, log });
-  await promotePr(impeccable, { version, engine, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
+  await promotePr(impeccable, { version, engine, integrities, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
   npmTags(version, { ...(npm ?? {}), log });
   await fullReleases(impeccable, { version, engine, log });
   await movePointer(site, { channel: 'stable', version, sha256, quiet: !notify, ticket, log, ...time });
@@ -459,6 +411,7 @@ async function main(argv) {
     ticket,
     sha256: result.sha256,
     engine: result.engine,
+    integrities: result.integrities,
     engineSha,
     tagSha: result.tagSha,
     pinnedSha: pinned,

@@ -33,6 +33,142 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { ENGINE_TARGETS } from './fetch-engine.mjs';
+
+const ENGINE_PACKAGES = ENGINE_TARGETS.map((t) => `@impeccable/cli-${t}`);
+const LOCK_VERSION_RE = /^\d+\.\d+\.\d+$/;
+const SRI_SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+/** Reject duplicate decoded keys inside any JSON object. */
+function hasDuplicateObjectKeys(json) {
+  let i = 0;
+  const skipWs = () => { while (i < json.length && /\s/.test(json[i])) i++; };
+  const readString = () => {
+    const start = i++;
+    while (i < json.length) {
+      if (json[i] === '\\') { i += 2; continue; }
+      if (json[i] === '"') { i++; return JSON.parse(json.slice(start, i)); }
+      i++;
+    }
+    throw new Error('unterminated string');
+  };
+  const scanValue = () => {
+    skipWs();
+    const ch = json[i];
+    if (ch === '"') { readString(); return false; }
+    if (ch === '{') {
+      i++;
+      const keys = new Set();
+      skipWs();
+      if (json[i] === '}') { i++; return false; }
+      while (i < json.length) {
+        skipWs();
+        const key = readString();
+        if (keys.has(key)) return true;
+        keys.add(key);
+        skipWs();
+        if (json[i] !== ':') throw new Error('expected :');
+        i++;
+        if (scanValue()) return true;
+        skipWs();
+        if (json[i] === ',') { i++; continue; }
+        if (json[i] === '}') { i++; return false; }
+        throw new Error('expected , or }');
+      }
+      throw new Error('unterminated object');
+    }
+    if (ch === '[') {
+      i++;
+      skipWs();
+      if (json[i] === ']') { i++; return false; }
+      while (i < json.length) {
+        if (scanValue()) return true;
+        skipWs();
+        if (json[i] === ',') { i++; continue; }
+        if (json[i] === ']') { i++; return false; }
+        throw new Error('expected , or ]');
+      }
+      throw new Error('unterminated array');
+    }
+    while (i < json.length && !/[\s,}\]]/.test(json[i])) i++;
+    return false;
+  };
+  return scanValue();
+}
+
+/** Parse Bun's JSONC lockfile (trailing commas only; comments and duplicate keys rejected). */
+function parseBunLock(text) {
+  if (typeof text !== 'string') return null;
+  let out = '';
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) return null;
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === '}' || text[j] === ']') continue;
+    }
+    out += ch;
+  }
+  try {
+    const doc = JSON.parse(out);
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+    if (hasDuplicateObjectKeys(out)) return null;
+    return doc;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * bun.lock may differ from a prior commit only by updating the five
+ * @impeccable/cli-<target> optionalDependencies and packages entries to `engine`
+ * (and matching published npm dist.integrity when `integrities` is supplied).
+ */
+export function bunLockDiffOk(tagged, head, engine, integrities) {
+  if (!LOCK_VERSION_RE.test(engine ?? '')) return false;
+  const a = parseBunLock(tagged);
+  const b = parseBunLock(head);
+  if (!a || !b) return false;
+  const optA = a.workspaces?.['']?.optionalDependencies;
+  const optB = b.workspaces?.['']?.optionalDependencies;
+  if (!isPlainObject(optA) || !isPlainObject(optB) || !isPlainObject(a.packages) || !isPlainObject(b.packages)) {
+    return false;
+  }
+  for (const pkg of ENGINE_PACKAGES) {
+    if (!Object.hasOwn(optA, pkg) || !Object.hasOwn(optB, pkg)) return false;
+    if (optB[pkg] !== engine) return false;
+    const entryA = a.packages[pkg];
+    const entryB = b.packages[pkg];
+    if (!Array.isArray(entryA) || entryA.length !== 4) return false;
+    if (!Array.isArray(entryB) || entryB.length !== 4) return false;
+    if (entryB[0] !== `${pkg}@${engine}`) return false;
+    if (entryA[1] !== '' || entryB[1] !== '') return false;
+    if (JSON.stringify(entryA[2]) !== JSON.stringify(entryB[2])) return false;
+    if (typeof entryB[3] !== 'string' || !SRI_SHA512.test(entryB[3])) return false;
+    if (integrities && entryB[3] !== integrities[pkg]) return false;
+    optA[pkg] = '<ENGINE>';
+    optB[pkg] = '<ENGINE>';
+    a.packages[pkg] = ['<ENGINE>', '', entryA[2], '<SHA512>'];
+    b.packages[pkg] = ['<ENGINE>', '', entryB[2], '<SHA512>'];
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -179,7 +315,14 @@ export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead
     try {
       git(root, ['merge-base', '--is-ancestor', target, head]);
       const changed = git(root, ['diff', '--name-only', '--no-renames', `${target}..${head}`]);
-      return !!changed && changed.split('\n').every((file) => CHECKSUM_COPY_RE.test(file));
+      const files = changed ? changed.split('\n').filter(Boolean) : [];
+      if (!files.length || !files.every((file) => CHECKSUM_COPY_RE.test(file) || file === 'bun.lock')) return false;
+      if (files.includes('bun.lock')) {
+        const before = git(root, ['show', `${target}:bun.lock`]);
+        const after = git(root, ['show', `${head}:bun.lock`]);
+        if (!bunLockDiffOk(before, after, engineVersion ?? version)) return false;
+      }
+      return true;
     } catch {
       return false;
     }

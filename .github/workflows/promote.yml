@@ -155,6 +155,10 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main' && needs.gates.result == 'success' }}
     runs-on: ubuntu-latest
     environment: release
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     env:
       VERSION: ${{ inputs.version }}
       BRANCH: ${{ needs.gates.outputs.branch }}
@@ -213,6 +217,13 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      - name: Ensure npm supports OIDC dist-tag (>= 11.21.0)
+        run: |
+          set -euo pipefail
+          v="$(npm --version)"
+          node -e 'const [a,b]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&b>=21)?0:1)' "$v" \
+            || npm install -g npm@12.2.3 --ignore-scripts
+          npm --version
       # The gates run again first: the approval can come hours after the gates job.
       - name: Promote
         env:
