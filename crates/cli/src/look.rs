@@ -442,6 +442,12 @@ const GEOMETRY_PROBE_JS: &str = r#"(() => {
     const clipX = (st.overflowX === 'hidden' || st.overflowX === 'clip') && el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 2;
     const clipY = (st.overflowY === 'hidden' || st.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 2 && el.clientHeight > 2;
     if ((clipX || clipY) && rect.width > 4 && rect.height > 4) {
+      const scaleX = el.offsetWidth > 0 ? rect.width / el.offsetWidth : 1;
+      const scaleY = el.offsetHeight > 0 ? rect.height / el.offsetHeight : 1;
+      const clipLeft = rect.left + el.clientLeft * scaleX;
+      const clipTop = rect.top + el.clientTop * scaleY;
+      const clipRight = clipLeft + el.clientWidth * scaleX;
+      const clipBottom = clipTop + el.clientHeight * scaleY;
       let textClippedX = false;
       let textClippedY = false;
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -452,8 +458,8 @@ const GEOMETRY_PROBE_JS: &str = r#"(() => {
         range.selectNodeContents(tn);
         const tr = range.getBoundingClientRect();
         if (tr.width < 1 && tr.height < 1) continue;
-        if (clipX && (tr.right > rect.right + 1.5 || tr.left < rect.left - 1.5)) textClippedX = true;
-        if (clipY && (tr.bottom > rect.bottom + 1.5 || tr.top < rect.top - 1.5)) textClippedY = true;
+        if (clipX && (tr.right > clipRight + 1.5 || tr.left < clipLeft - 1.5)) textClippedX = true;
+        if (clipY && (tr.bottom > clipBottom + 1.5 || tr.top < clipTop - 1.5)) textClippedY = true;
         if (textClippedX && textClippedY) break;
       }
       if (textClippedX || textClippedY) {
