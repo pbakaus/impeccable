@@ -33,6 +33,7 @@ function walkSecretStore(tab = walk) {
 function learnWalkSecret(raw, tab = walk) {
   const store = walkSecretStore(tab);
   if (!store || !rememberSecret(store, raw)) return false;
+  tab.secretGen = (tab.secretGen ?? 0) + 1;
   tab.secretMatcher = null;
   return true;
 }
@@ -1092,7 +1093,11 @@ export function coverEchoes(on, forMs, needles) {
   const wear = { filter: 'brightness(0)', 'background-color': '#000', 'box-shadow': 'inset 0 0 0 100vmax #000', color: 'transparent', '-webkit-text-fill-color': 'transparent', 'caret-color': 'transparent', transition: 'none' };
   const svgWear = { opacity: '0', visibility: 'hidden', transition: 'none' };
   const rule = `@layer secret-echo-cover { [${attr}] { ${mark}: 1; filter: brightness(0) !important; background-color: #000 !important; box-shadow: inset 0 0 0 100vmax #000 !important; color: transparent !important; -webkit-text-fill-color: transparent !important; caret-color: transparent !important; } }`;
-  const kept = (g[Symbol.for('secret-echo-kept')] ??= new Map());
+  const keptSym = Symbol.for('secret-echo-kept');
+  const keptOf = (el) => {
+    const view = el?.ownerDocument?.defaultView ?? g;
+    return (view[keptSym] ??= new Map());
+  };
   const timer = Symbol.for('secret-echo-timer');
   const ours = (sheet) => { try { return sheet.cssRules[0]?.cssText.includes(mark) === true; } catch { return false; } };
   const shadow = (el) => {
@@ -1119,13 +1124,20 @@ export function coverEchoes(on, forMs, needles) {
     if (!saved.styled && el.getAttribute?.('style') === '') el.removeAttribute?.('style');
     el.removeAttribute?.(attr);
   };
+  const viewsSeen = new Set([g]);
   const off = () => {
     walkRoots(g.document, (root) => {
+      const view = root.defaultView ?? root.ownerDocument?.defaultView;
+      if (view) viewsSeen.add(view);
       const others = root.adoptedStyleSheets?.filter((sheet) => !ours(sheet));
       if (others && others.length !== root.adoptedStyleSheets.length) root.adoptedStyleSheets = others;
     });
-    for (const [el, saved] of kept) restoreEl(el, saved);
-    kept.clear();
+    for (const view of viewsSeen) {
+      const map = view[keptSym];
+      if (!map) continue;
+      for (const [el, saved] of map) restoreEl(el, saved);
+      map.clear();
+    }
   };
   if (!on) {
     off();
@@ -1239,10 +1251,20 @@ export function coverEchoes(on, forMs, needles) {
     } catch { return null; }
   };
   const fromHex = (tok) => {
-    if (tok.length < 8 || tok.length > 2048 || tok.length % 2 !== 0) return null;
+    if (tok.length < 6 || tok.length > 2048 || tok.length % 2 !== 0) return null;
     const b = new Uint8Array(tok.length / 2);
     for (let i = 0; i < b.length; i++) b[i] = parseInt(tok.slice(i * 2, i * 2 + 2), 16);
     try { return DEC_STRICT.decode(b); } catch { return null; }
+  };
+  const foldLower = (text) => {
+    let lower = '';
+    const starts = [], ends = [];
+    for (let i = 0; i < text.length; i++) {
+      const f = text[i].toLowerCase();
+      lower += f;
+      for (let k = 0; k < f.length; k++) { starts.push(i); ends.push(i + 1); }
+    }
+    return { lower, starts, ends };
   };
   const entries = [...vals].sort((a, b) => b.length - a.length).map((raw) => {
     const compactNum = raw.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff\u00ad-]+/g, '');
@@ -1264,14 +1286,17 @@ export function coverEchoes(on, forMs, needles) {
   const scanDirect = (text, minLen = 3) => {
     const out = [];
     if (!text) return out;
-    const lower = text.toLowerCase();
-    let normStr = null, normIdx = null, caseStr = null, caseIdx = null;
+    const { lower, starts: lowerStarts, ends: lowerEnds } = foldLower(text);
+    let normStr = null, normStarts = null, normEnds = null, caseStr = null, caseIdx = null;
     const prep = () => {
       if (normStr !== null) return;
-      normStr = ''; normIdx = []; caseStr = ''; caseIdx = [];
+      normStr = ''; normStarts = []; normEnds = []; caseStr = ''; caseIdx = [];
       for (let i = 0; i < text.length; i++) {
         if (SEP_NO_H.test(text[i])) continue;
-        normStr += lower[i]; normIdx.push(i); caseStr += text[i]; caseIdx.push(i);
+        const f = text[i].toLowerCase();
+        normStr += f;
+        for (let k = 0; k < f.length; k++) { normStarts.push(i); normEnds.push(i + 1); }
+        caseStr += text[i]; caseIdx.push(i);
       }
     };
     for (const e of entries) {
@@ -1291,15 +1316,16 @@ export function coverEchoes(on, forMs, needles) {
         }
       } else {
         for (let at = lower.indexOf(e.lower); at !== -1; at = lower.indexOf(e.lower, at + e.lower.length)) {
-          if (e.lower.length > 3 || okBound(text, at, at + e.lower.length, false, e.lower)) out.push([at, at + e.lower.length]);
+          const start = lowerStarts[at], end = lowerEnds[at + e.lower.length - 1];
+          if (e.lower.length > 3 || okBound(text, start, end, false, e.lower)) out.push([start, end]);
         }
         if (e.compact.length >= 3) {
           prep();
           for (let at = normStr.indexOf(e.compact); at !== -1; at = normStr.indexOf(e.compact, at + 1)) {
             let ok = true;
-            for (let k = 1; k < e.compact.length; k++) if (normIdx[at + k] - normIdx[at + k - 1] - 1 > 3) { ok = false; break; }
+            for (let k = 1; k < e.compact.length; k++) if (normStarts[at + k] - normEnds[at + k - 1] > 3) { ok = false; break; }
             if (!ok) continue;
-            const start = normIdx[at], end = normIdx[at + e.compact.length - 1] + 1;
+            const start = normStarts[at], end = normEnds[at + e.compact.length - 1];
             const slice = text.slice(start, end);
             const inserted = slice.toLowerCase() !== e.lower && /\s/.test(slice);
             if ((e.compact.length === 3 || inserted) && !okBound(text, start, end, false, e.compact)) continue;
@@ -1341,10 +1367,10 @@ export function coverEchoes(on, forMs, needles) {
     };
     check(/[A-Za-z0-9+_-]{4,}={0,2}/g);
     if (text.includes('/')) check(/[A-Za-z0-9+/_-]{4,}={0,2}/g);
-    if (text.length >= 8) {
-      for (const m of text.matchAll(/[0-9a-fA-F]{8,}/g)) {
+    if (text.length >= 6) {
+      for (const m of text.matchAll(/[0-9a-fA-F]{6,}/g)) {
         const dec = fromHex(m[0]);
-        if (dec && scanDirect(dec, 4).length) out.push([m.index, m.index + m[0].length]);
+        if (dec && scanDirect(dec, 3).length) out.push([m.index, m.index + m[0].length]);
       }
     }
     return out;
@@ -1494,8 +1520,16 @@ export function coverEchoes(on, forMs, needles) {
   };
   scanRoot(g.document, g.CSSStyleSheet);
 
-  for (const [el, saved] of [...kept]) {
-    if (!hits.has(el)) { restoreEl(el, saved); kept.delete(el); }
+  walkRoots(g.document, (root) => {
+    const view = root.defaultView ?? root.ownerDocument?.defaultView;
+    if (view) viewsSeen.add(view);
+  });
+  for (const view of viewsSeen) {
+    const map = view[keptSym];
+    if (!map) continue;
+    for (const [el, saved] of [...map]) {
+      if (!hits.has(el)) { restoreEl(el, saved); map.delete(el); }
+    }
   }
   let bare = 0;
   for (const rawEl of hits) {
@@ -1504,13 +1538,17 @@ export function coverEchoes(on, forMs, needles) {
     if (!el?.style) { bare += 1; continue; }
     const isSvg = el.namespaceURI === svgNs;
     const propsToSet = isSvg ? svgWear : wear;
-    const saved = kept.get(el) ?? { styled: el.hasAttribute('style'), props: {} };
-    el.setAttribute(attr, '');
-    for (const [prop, val] of Object.entries(propsToSet)) {
-      if (!(prop in saved.props)) saved.props[prop] = [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)];
-      el.style.setProperty(prop, val, 'important');
+    const map = keptOf(el);
+    // Each document owns its own kept map on its defaultView; if another world already marked el, never snapshot black cover styles as originals.
+    if (map.has(el) || !el.hasAttribute(attr)) {
+      const saved = map.get(el) ?? { styled: el.hasAttribute('style'), props: {} };
+      el.setAttribute(attr, '');
+      for (const [prop, val] of Object.entries(propsToSet)) {
+        if (!(prop in saved.props)) saved.props[prop] = [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)];
+        el.style.setProperty(prop, val, 'important');
+      }
+      map.set(el, saved);
     }
-    kept.set(el, saved);
     try {
       const look = el.ownerDocument?.defaultView?.getComputedStyle(el);
       const drawn = Boolean(look?.display) && look.display !== 'none' && (el.getClientRects?.().length ?? 1) > 0;
@@ -3108,7 +3146,7 @@ async function hearTree() {
   // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field.
   let nodes = await cleanHearFrame();
   if (!nodes) return { nodes: [], frames: [], unavailable: true };
-  const knownBeforeFrames = walk?.secretValues?.size ?? 0;
+  const genBeforeFrames = walk?.secretGen ?? 0;
   const frames = [];
   const queue = nodes.filter((n) => !n.secret && isFrameNode(n));
   while (queue.length && frames.length < FRAMES_MAX) {
@@ -3119,7 +3157,7 @@ async function hearTree() {
     for (const n of inner ?? []) if (!n.secret && isFrameNode(n)) queue.push(n);
   }
   // A secret learned in a same-origin child frame may also be echoed in the top document or an earlier sibling frame.
-  if ((walk?.secretValues?.size ?? 0) > knownBeforeFrames) {
+  if ((walk?.secretGen ?? 0) !== genBeforeFrames) {
     nodes = redactTreeSnapshot(nodes, walk);
     for (const pair of frames) if (pair[1]) pair[1] = redactTreeSnapshot(pair[1], walk);
   }

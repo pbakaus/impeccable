@@ -157,7 +157,7 @@ const DIGIT_RE = /^\d$/;
 const MAX_SEP_GAP = 3;
 const B64_SEG_RE = /[A-Za-z0-9+_-]{4,}={0,2}/g;
 const B64_STD_RE = /[A-Za-z0-9+/_-]{4,}={0,2}/g;
-const HEX_TOK_RE = /[0-9a-fA-F]{8,}/g;
+const HEX_TOK_RE = /[0-9a-fA-F]{6,}/g;
 const UTF8_ENC = new TextEncoder();
 const UTF8_DEC = new TextDecoder('utf-8', { fatal: false });
 const UTF8_DEC_STRICT = new TextDecoder('utf-8', { fatal: true });
@@ -212,7 +212,7 @@ function decodeBase64Utf8(token) {
 }
 
 function decodeHexUtf8(token) {
-  if (token.length < 8 || token.length > 2048 || token.length % 2 !== 0) return null;
+  if (token.length < 6 || token.length > 2048 || token.length % 2 !== 0) return null;
   const bytes = new Uint8Array(token.length / 2);
   for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(token.slice(i * 2, i * 2 + 2), 16);
   try {
@@ -220,6 +220,21 @@ function decodeHexUtf8(token) {
   } catch {
     return null;
   }
+}
+
+function foldLowerWithMap(text) {
+  let lower = '';
+  const starts = [];
+  const ends = [];
+  for (let i = 0; i < text.length; i++) {
+    const folded = text[i].toLowerCase();
+    lower += folded;
+    for (let k = 0; k < folded.length; k++) {
+      starts.push(i);
+      ends.push(i + 1);
+    }
+  }
+  return { lower, starts, ends };
 }
 
 function composeMap(prevMap, nextMap) {
@@ -369,21 +384,24 @@ export function compileSecretMatcher(values) {
   const scanDirect = (text, minLen = 3) => {
     const spans = [];
     if (!text) return spans;
-    const lower = text.toLowerCase();
+    const { lower, starts: lowerStarts, ends: lowerEnds } = foldLowerWithMap(text);
     let normStr = null;
-    let normIdx = null;
+    let normStarts = null;
+    let normEnds = null;
     let caseStr = null;
     let caseIdx = null;
     const ensureNorm = () => {
       if (normStr !== null) return;
       normStr = '';
-      normIdx = [];
+      normStarts = [];
+      normEnds = [];
       caseStr = '';
       caseIdx = [];
       for (let i = 0; i < text.length; i++) {
         if (SEP_NO_HYPHEN_RE.test(text[i])) continue;
-        normStr += lower[i];
-        normIdx.push(i);
+        const folded = text[i].toLowerCase();
+        normStr += folded;
+        for (let k = 0; k < folded.length; k++) { normStarts.push(i); normEnds.push(i + 1); }
         caseStr += text[i];
         caseIdx.push(i);
       }
@@ -411,20 +429,21 @@ export function compileSecretMatcher(values) {
         }
       } else {
         for (let at = lower.indexOf(e.lower); at !== -1; at = lower.indexOf(e.lower, at + e.lower.length)) {
-          const end = at + e.lower.length;
-          if (e.lower.length === 3 && !checkBoundary(text, at, end, false, e.lower)) continue;
-          spans.push({ start: at, end, label: e.label });
+          const start = lowerStarts[at];
+          const end = lowerEnds[at + e.lower.length - 1];
+          if (e.lower.length === 3 && !checkBoundary(text, start, end, false, e.lower)) continue;
+          spans.push({ start, end, label: e.label });
         }
         if (e.compact.length >= 3) {
           ensureNorm();
           for (let at = normStr.indexOf(e.compact); at !== -1; at = normStr.indexOf(e.compact, at + 1)) {
             let ok = true;
             for (let k = 1; k < e.compact.length; k++) {
-              if (normIdx[at + k] - normIdx[at + k - 1] - 1 > MAX_SEP_GAP) { ok = false; break; }
+              if (normStarts[at + k] - normEnds[at + k - 1] > MAX_SEP_GAP) { ok = false; break; }
             }
             if (!ok) continue;
-            const start = normIdx[at];
-            const end = normIdx[at + e.compact.length - 1] + 1;
+            const start = normStarts[at];
+            const end = normEnds[at + e.compact.length - 1];
             const slice = text.slice(start, end);
             const insertedSpace = slice.toLowerCase() !== e.lower && /\s/.test(slice);
             if ((e.compact.length === 3 || insertedSpace) && !checkBoundary(text, start, end, false, e.compact)) continue;
@@ -444,7 +463,8 @@ export function compileSecretMatcher(values) {
             if (!ok) continue;
             const start = caseIdx[at];
             let end = caseIdx[at + b64.length - 1] + 1;
-            while (end < text.length && text[end] === '=') end += 1;
+            let eq = 0;
+            while (eq < 2 && end < text.length && text[end] === '=') { end += 1; eq += 1; }
             if (b64.length <= 4 && !checkBoundary(text, start, end, false, b64)) continue;
             spans.push({ start, end, label: e.label });
           }
@@ -475,12 +495,12 @@ export function compileSecretMatcher(values) {
     };
     checkB64(B64_SEG_RE);
     if (text.includes('/')) checkB64(B64_STD_RE);
-    if (text.length >= 8) {
+    if (text.length >= 6) {
       HEX_TOK_RE.lastIndex = 0;
       for (const m of text.matchAll(HEX_TOK_RE)) {
         const decoded = decodeHexUtf8(m[0]);
         if (!decoded) continue;
-        const inner = scanDirect(decoded, 4);
+        const inner = scanDirect(decoded, 3);
         if (inner.length) {
           const label = inner.some((s) => s.label === '(hidden)') ? '(hidden)' : '(number hidden)';
           spans.push({ start: m.index, end: m.index + m[0].length, label });

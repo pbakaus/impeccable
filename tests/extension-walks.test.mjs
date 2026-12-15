@@ -1490,8 +1490,19 @@ describe('walk worker', () => {
       // Same-origin iframe echoed values are redacted too.
       assert.equal(second.value.frames[0][1].find((n) => n.nodeId === 'ft')?.name?.value, 'Receipt code (number hidden) / (hidden) / CVV (number hidden)');
 
-      // Reverse cross-frame: secret field inside a same-origin iframe redacts its echo in the top frame on the first read.
+      // Reverse cross-frame: secret field inside a same-origin iframe redacts its echo in the top frame on the first read,
+      // even when the 64-entry walk secret store is already at capacity and evicts the oldest entry.
       clearSecrets();
+      const { rememberSecret, compileSecretMatcher } = await import('../extension/walks/redact.js');
+      // Expanding Unicode case-folding (İ -> i\u0307) must not shift spans or throw on percent-decoded maps.
+      const uniMatcher = compileSecretMatcher(['hunter22', '842']);
+      assert.equal(uniMatcher.redact('İİİİİİİİ hunter22'), 'İİİİİİİİ (hidden)');
+      assert.equal(uniMatcher.redact('İ hun%74er22'), 'İ (hidden)');
+      // 3-char hex secrets (direct 6-hex and embedded payload) are redacted while boundary-violating hex ('18429') stays intact.
+      assert.equal(uniMatcher.redact('hex 383432 and 7838343278 and 3138343239'), 'hex (number hidden) and (number hidden) and 3138343239');
+
+      for (let i = 0; i < 64; i++) rememberSecret(now.secretValues, `seedSecret${String(i).padStart(2, '0')}`);
+      assert.equal(now.secretValues.size, 64);
       const topEcho = [
         { nodeId: 'tr', role: { value: 'RootWebArea' }, name: { value: 'Host' }, backendDOMNodeId: 3010, childIds: ['tt', 'tf'] },
         { nodeId: 'tt', role: { value: 'StaticText' }, name: { value: 'Echoed iframe token: frmSecret88' }, childIds: [] },
@@ -1507,6 +1518,7 @@ describe('walk worker', () => {
         'DOM.describeNode': (params) => ({ node: params.backendNodeId === 411 ? { nodeName: 'IFRAME', frameId: 'child-2', attributes: [] } : params.backendNodeId === 412 ? { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'apiKey'] } : { nodeName: 'DIV', attributes: [] } }),
       });
       const cross = await ops.hear({ what: 'tree' });
+      assert.equal(now.secretValues.size, 64);
       assert.equal(cross.value.nodes.find((n) => n.nodeId === 'tt')?.name?.value, 'Echoed iframe token: (hidden)');
 
       // Non-tree outputs: URL op, url event, dialog event, evaluate return value, and screenshot/filmstrip echo cover.
@@ -1571,8 +1583,13 @@ describe('walk worker', () => {
         <div id="e-url">hun%74er22</div>
         <div id="e-ent">&#57;&#49;&#56;&#50;&#55;&#51;</div>
         <div id="e-cvv">CVV 842</div>
+        <div id="e-uni">İİİİİİİİ hunter22</div>
+        <div id="e-uni-pct">İ hun%74er22</div>
+        <div id="e-hex3">383432</div>
+        <div id="e-hex3-wrap">7838343278</div>
+        <div id="p-hex-safe">3138343239</div>
         <div id="sh-host"></div>
-        <iframe id="inner-frame" srcdoc="<div id='f-echo'>Frame 918273</div><p id='f-safe'>Frame safe</p>"></iframe>
+        <iframe id="inner-frame" srcdoc="<div id='f-echo' style='color: rgb(12, 34, 56); background-color: rgb(240, 241, 242)'>Frame 918273</div><p id='f-safe'>Frame safe</p>"></iframe>
         <p id="p-a">918</p><p id="p-b">273</p>
         <p id="p-order">Order #18429</p>
         <p id="p-safe" style="color: rgb(10, 20, 30)">Safe text</p>
@@ -1586,13 +1603,17 @@ describe('walk worker', () => {
       const onRes = await p.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842']);
       assert.equal(onRes.bare, 0);
       assert.ok(onRes.learned.includes('554433'), 'learns live secret input values directly from the page');
+      // Simulate allFrames: true also injecting coverEchoes inside the same-origin child frame after the parent ran.
+      const childFrame = p.frames().find((f) => f !== p.mainFrame());
+      const childOnRes = await childFrame.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842']);
+      assert.equal(childOnRes.bare, 0);
 
       const stateOn = await p.evaluate(() => {
         const isCovered = (el) => {
           const cs = el.ownerDocument.defaultView.getComputedStyle(el);
           return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
         };
-        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'p-a', 'p-b', 'p-order', 'p-safe'];
+        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-hex3', 'e-hex3-wrap', 'p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe'];
         const top = Object.fromEntries(ids.map((id) => [id, isCovered(document.getElementById(id))]));
         const sh = document.getElementById('sh-host').shadowRoot;
         const fr = document.getElementById('inner-frame').contentDocument;
@@ -1604,21 +1625,37 @@ describe('walk worker', () => {
           frSafe: isCovered(fr.getElementById('f-safe')),
         };
       });
-      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'shEcho', 'frEcho']) {
+      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-hex3', 'e-hex3-wrap', 'shEcho', 'frEcho']) {
         assert.equal(stateOn[id], true, `${id} must be covered`);
       }
-      for (const id of ['p-a', 'p-b', 'p-order', 'p-safe', 'shSafe', 'frSafe']) {
+      for (const id of ['p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe', 'shSafe', 'frSafe']) {
         assert.equal(stateOn[id], false, `${id} must NOT be covered`);
       }
 
+      // Restore parent first, then child: child iframe must return to its exact original styles, never stay black.
       const offRes = await p.evaluate(coverEchoes, false, 5000, []);
       assert.equal(offRes.covered, 0);
-      const stateOff = await p.evaluate(() => ({
-        marked: document.querySelectorAll('[data-impeccable-echo-cover]').length,
-        plainFilter: getComputedStyle(document.getElementById('e-plain')).filter,
-        safeColor: getComputedStyle(document.getElementById('p-safe')).color,
-      }));
-      assert.deepEqual(stateOff, { marked: 0, plainFilter: 'none', safeColor: 'rgb(10, 20, 30)' });
+      await childFrame.evaluate(coverEchoes, false, 5000, []);
+      const stateOff = await p.evaluate(() => {
+        const fe = document.getElementById('inner-frame').contentDocument.getElementById('f-echo');
+        const fcs = fe.ownerDocument.defaultView.getComputedStyle(fe);
+        return {
+          marked: document.querySelectorAll('[data-impeccable-echo-cover]').length + fe.ownerDocument.querySelectorAll('[data-impeccable-echo-cover]').length,
+          plainFilter: getComputedStyle(document.getElementById('e-plain')).filter,
+          safeColor: getComputedStyle(document.getElementById('p-safe')).color,
+          frameFilter: fcs.filter,
+          frameColor: fcs.color,
+          frameBg: fcs.backgroundColor,
+        };
+      });
+      assert.deepEqual(stateOff, {
+        marked: 0,
+        plainFilter: 'none',
+        safeColor: 'rgb(10, 20, 30)',
+        frameFilter: 'none',
+        frameColor: 'rgb(12, 34, 56)',
+        frameBg: 'rgb(240, 241, 242)',
+      });
     } finally {
       await browser.close();
     }
