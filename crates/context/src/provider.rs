@@ -58,13 +58,13 @@ fn find_skill_dir_from(start: &str) -> Option<String> {
     }
 }
 
-fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
+fn provider_and_root_from_skill_dir(skill_dir: &str) -> Option<(&'static str, String)> {
     // Muse keeps custom skills at <home>/workspace/custom-skills/impeccable:
     // the folder is named `custom-skills`, not `skills`, and its parent is the
     // Muse workspace folder.
     let parent = jsp::dirname(skill_dir);
     if jsp::basename(&parent) == "custom-skills" && jsp::basename(&jsp::dirname(&parent)) == "workspace" {
-        return Some("muse");
+        return Some(("muse", jsp::dirname(&jsp::dirname(&parent))));
     }
     // <root>/<harness>/skills/impeccable
     let skills = jsp::dirname(skill_dir);
@@ -74,9 +74,12 @@ fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
     let harness_dir = jsp::dirname(&skills);
     let harness = jsp::basename(&harness_dir);
     if harness == "config" && jsp::basename(&jsp::dirname(&harness_dir)) == ".gemini" {
-        return Some("antigravity");
+        return Some(("antigravity", jsp::dirname(&jsp::dirname(&harness_dir))));
     }
-    Some(match harness.as_str() {
+    if harness == "agent" && jsp::basename(&jsp::dirname(&harness_dir)) == ".pi" {
+        return Some(("pi", jsp::dirname(&jsp::dirname(&harness_dir))));
+    }
+    let provider = match harness.as_str() {
         ".claude" => "claude-code",
         ".cursor" => "cursor",
         ".devin" => "devin",
@@ -94,11 +97,21 @@ fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
         ".trae-cn" => "trae-cn",
         ".rovodev" => "rovo-dev",
         ".vibe" => "vibe",
-        ".grok" => "grok",
         ".agent" => "antigravity",
         ".hermes" => "hermes",
         _ => return None,
-    })
+    };
+    Some((provider, jsp::dirname(&harness_dir)))
+}
+
+fn provider_from_skill_dir(skill_dir: &str) -> Option<&'static str> {
+    provider_and_root_from_skill_dir(skill_dir).map(|(p, _)| p)
+}
+
+/// The install root (`<home>` or `<project>`) containing a known harness's
+/// installed skill folder, or `None` for a source checkout or unknown layout.
+pub fn install_root_from_skill_dir(skill_dir: &str) -> Option<String> {
+    provider_and_root_from_skill_dir(skill_dir).map(|(_, root)| root)
 }
 
 pub fn detect(env: &Env, cwd: &str) -> Provider {
@@ -118,7 +131,12 @@ pub fn detect(env: &Env, cwd: &str) -> Provider {
             .unwrap_or(SOURCE_PROVIDER)
             .to_string(),
     };
-    let command_prefix = if id == "codex" { "$" } else { "/" }.to_string();
+    let command_prefix = match id.as_str() {
+        "codex" => "$",
+        "pi" => "/skill:",
+        _ => "/",
+    }
+    .to_string();
     let command = format!("{}impeccable", command_prefix);
     let self_raw = match env.get("IMPECCABLE_SELF").filter(|v| !v.trim().is_empty()) {
         Some(v) => v.trim().to_string(),
@@ -179,6 +197,22 @@ mod tests {
             let p = with_self(value);
             assert_eq!(p.self_cmd, value);
             assert_eq!(p.self_raw, value);
+        }
+    }
+
+    #[test]
+    fn pi_skill_dirs_use_skill_command_prefix() {
+        let base = if cfg!(windows) { r"C:\Users\u" } else { "/home/u" };
+        for dir in [
+            jsp::join(&[base, ".pi", "skills", "impeccable"]),
+            jsp::join(&[base, ".pi", "agent", "skills", "impeccable"]),
+        ] {
+            assert_eq!(provider_from_skill_dir(&dir), Some("pi"), "{dir}");
+            let env: Env = [("IMPECCABLE_SKILL_DIR".to_string(), dir)].into_iter().collect();
+            let p = detect(&env, base);
+            assert_eq!(p.id, "pi");
+            assert_eq!(p.command_prefix, "/skill:");
+            assert_eq!(p.command, "/skill:impeccable");
         }
     }
 }

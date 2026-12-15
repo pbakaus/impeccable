@@ -152,8 +152,9 @@ pub fn build_issue(io: &Io, spec: &Value, s: &str) -> Option<String> {
     if record_for(io, comp).is_none() {
         if let Some(other) = load_record(io) {
             let approved = other["comp"].as_str().unwrap_or("");
+            let approved_arg = impeccable_common::launcher::path_arg(approved);
             return Some(format!(
-                "{SPEC_PATH} measures {comp}, but the approved comp is {approved}. {FIXED} Re-run {s} comp-spec --comp {approved} --regions <regions file> on the approved comp; a comp the user newly approves is saved under a new file name and started with {s} build-phase start --reset --comp <new file>."
+                "{SPEC_PATH} measures {comp}, but the approved comp is {approved}. {FIXED} Re-run {s} comp-spec --comp {approved_arg} --regions <regions file> on the approved comp; a comp the user newly approves is saved under a new file name and started with {s} build-phase start --reset --comp <new file>."
             ));
         }
     }
@@ -180,7 +181,8 @@ pub fn issue(io: &Io, spec: &Value, s: &str) -> Option<String> {
             }
             match spec_hash {
                 Some(hash) if hash != expected => Some(format!(
-                    "{SPEC_PATH} was measured on an image that is not the approved comp (spec compSha256 {hash}, approved {expected}): re-measuring an edited comp does not move the reference. {FIXED} Re-run {s} comp-spec --comp {comp} --regions <regions file> on the approved comp, then regenerate the plates or change the page code until they match it."
+                    "{SPEC_PATH} was measured on an image that is not the approved comp (spec compSha256 {hash}, approved {expected}): re-measuring an edited comp does not move the reference. {FIXED} Re-run {s} comp-spec --comp {} --regions <regions file> on the approved comp, then regenerate the plates or change the page code until they match it.",
+                    impeccable_common::launcher::path_arg(comp)
                 )),
                 _ => None,
             }

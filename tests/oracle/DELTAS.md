@@ -6,6 +6,19 @@ without review.
 
 Format: `- \`<case-id>\`: <what differs> (<why>)`
 
+## Logical block spacing in static scans (#1746)
+
+`cramped-padding-block-spacing.html` adds six flush cases and seven inset
+cases. The static cascade now maps `padding-block` and `margin-block`,
+including their start/end longhands, to the horizontal writing mode's
+top/bottom sides. The new JSON/text fixture goldens report only the six
+flush cases; single values, pairs, longhands and contained child margins
+clear all seven inset cases; variable pairs select their side only after
+substitution. No pre-existing antipattern fixture uses these
+block spacing properties, so their findings are unchanged.
+
+- `detect-dir-json-all-fixtures`, `detect-dir-text-all-fixtures`, `detect-dir-quiet-all-fixtures`, `detect-scope-layout-text`, `detect-scope-both`, `detect-no-advisory-json`, `detect-no-advisory-text`: six new cramped-padding findings from the new fixture. Existing aggregate goldens already carry accepted deltas and are intentionally not re-recorded. The type-only scope does not include this rule.
+
 ## Recorded 2026-08-17: the engine names its own commands
 
 The JS scripts printed their own file names in usage lines, directives, and
@@ -7623,6 +7636,10 @@ A signed-in Pro or Team person gets one `PLAN: pro` or `PLAN: team` part in the 
 
 Product decision (maintainer, 2026-12-04): the page `serve-question` serves is for someone choosing a look, so each card is a picture, a label, one sentence and one button, and the page no longer draws declined cards, spec lines, the card back, the register buttons or the build-path switch. The payload schema, validation and answers are unchanged. `question-schema` re-recorded from the binary and reviewed by hand: only the note's sentences that described that drawing changed (hero as captioned art on a card with no other picture; declined cards not drawn; the canon card last, or a button under the cards; the card as picture, label and thesis; the sketch shown as written in the large view; the wireframe as the card's picture; no register buttons, the steer arriving as words; no switch for `buildPath.toggle`, and a code-led round's comp not drawn). The raise-line and salience-parity sentences are gone with what they described. Every authoring and enforcement sentence is as it was.
 
+## Recorded 2026-12-07: printed command templates single-quote their values (#1841)
+
+Commands the engine prints for the agent put page, repository and free-form text in double quotes, where a shell still expands `$` and backticks. The placeholders are now single-quoted, and real values go through `literal_arg` (`docs/CLI-CONTRACT.md`, `_instructions` templates). 46 goldens re-recorded from the binary and compared word by word with their previous versions. `context-openai-key` now names `--prompt-file <prompt.txt>` where it printed `--prompt "..."`; in the others only quote characters moved. The 39 `hook-*` and `hbe-*` cases change `"<value>"`, `"<why>"` and `"*"` in the full footer, `build-phase-start-status` and `build-phase-approved-comp-edited` change `"<its first words>"`, `live-daemon-server-status-poll-complete` changes `"Short reason"`, `live-generate-local-verdicts` changes `"<visible text>"`, and `context-full-many-briefs` and `context-monorepo-target-a-many-briefs` print a plain project root without quotes.
+
 ## Recorded 2026-12-07: the static scan resolves `rem` against the root font size (#1845)
 
 The static HTML engine read every `rem` as 16px, so a page with `html { font-size: 62.5% }` was measured at 1.6 times its real text size and `tiny-text` missed 11px copy, while a 125% root had readable 14px text reported as 11.2px. `fontSize`, `letterSpacing` and `lineHeight` now resolve `rem` against the `<html>` element's computed font size (16px on the root itself and on pages with no root size), so the static scan and the URL scan agree. `resolve_length_px` is unchanged. New cases, recorded from the binary and read by hand: `detect-fixture-json-tiny-text-root-font-size-html` and `detect-fixture-text-tiny-text-root-font-size-html`, four `tiny-text` findings (11px, 11.5px, 9px, 11px) and five passes under a 62.5% root, which the URL scan reports identically. Main reports none of the four. `detect-dir-json-all-fixtures`, `detect-dir-text-all-fixtures`, `detect-dir-quiet-all-fixtures`, `detect-scope-type`, `detect-scope-both`, `detect-no-advisory-json` and `detect-no-advisory-text` pick up the same four findings from the new fixture. They were not re-recorded here: on main they already differ from the engine on entries unrelated to this change (for example the `side-tab` description and the `line` of `astro-inset-shadow-stripe.astro`), so a re-record would carry that drift into this diff. No other fixture's findings change.
@@ -7710,3 +7727,39 @@ Per Paul (Loop answer `01a259a1-5c32-7b0d-b099-79f73ec13238`), customer-facing m
 ## Recorded 2026-12-10: `loop connect --upgrade` wires Claude Code's user-level `SessionStart` hook
 
 Because Claude Code is now strictly hook-only for How we build and Loop lines, `spec(io, &target, helper)` includes the standalone `SessionStart` hook (`IMPECCABLE_HOOK_HARNESS=claude '<launcher>' hook`, timeout 5) in `settings.json` alongside Loop's hooks and `#2010`'s `PostToolUse` (`Bash`) `designer-hook`. `loop-connect-upgrade-json` was re-recorded from the binary and reviewed line by line: stdout, stderr, exit code, and `.oracle-home/.claude-other/settings.json` are byte-identical, and `.oracle-home/.claude/settings.json` adds only those two entries.
+
+## Recorded 2026-12-10: `hover-layout-shift` browser-engine detector rule
+
+Adds the URL-only browser rule `hover-layout-shift` (63rd rule, category `quality`, scope `layout`), which forces `:hover` and `:focus` via CDP and flags controls whose box, siblings, or ancestors shift on hover/focus (while staying quiet on `transform`, color, shadow, and outline changes, and never running in static HTML or edit-hook scans). Re-recorded from the binary and reviewed line by line: `detect-list-rules`, `detect-list-rules-json`, and `detect-list-rules-quiet` (adding only the `hover-layout-shift` entry and bumping the rule count from 62 to 63), plus new static regression case `detect-hover-layout-shift-static` confirming static `detect` on `tests/fixtures/hover-layout-shift/states.html` emits no `hover-layout-shift` finding.
+
+## Recorded 2026-12-13: `live-poll --data-file` for safe Windows Apply payloads (#1841)
+
+Added `--data-file <path>` to `impeccable live-poll --reply` so structured JSON Apply replies never need shell-quoted double quotes under `impeccable.cmd` on Windows. Re-recorded `live-poll-help` and the four `live-poll-reply-*` usage-error goldens (plus the six `context-*` goldens including `context-command-overdrive` updated for literal quoting / `--prompt-file`) from the binary and verified by hand that only the new `--data-file` option and quoting changes moved.
+
+## Recorded 2026-12-13: stop silent `telemetry: true` write; ask once at World Builder (#2003)
+
+Removed `TELEMETRY_NOTICE`'s silent `"telemetry": true` auto-write in `impeccable context` and moved the one-time usage-data question to World Builder's first `concept-seed` roll (with zero telemetry sent until the person explicitly answers yes, while keeping catalog worlds and update checks available on opt-out). Re-recorded `cli-help`, `context-telemetry-notice`, and `seed-usage-question-unanswered` from the binary and reviewed each by hand.
+
+## Recorded 2026-12-13: remove `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` from `context` (#1836)
+
+Removed `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` completely from `crates/context/src/context_cli.rs` so `impeccable context` never emits harness-override or subagent-authorization instructions (product-interview and sub-agent flows live in the skill reference files and honor harness behavior directly). Re-recorded the 89 affected `context-*` goldens from the binary and verified programmatically and by hand that only those two directive blocks were removed; exit codes, stderr, files, and all other stdout lines are unchanged.
+
+## Recorded 2026-12-13: `world` existing-design notice adds unattended backup guidance
+
+When `impeccable world <id>` finds an existing `DESIGN.md`, its non-destructive stdout message now appends unattended replacement guidance (`If running unattended with no question tool to confirm replacing <file>, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.`). Re-recorded `world-refuses-docs-design` from the binary and reviewed line by line (`<IMPECCABLE>` normalization matches `next_step::command`); stderr, exit code, and `docs/DESIGN.md` are unchanged.
+
+## Recorded 2026-12-14: `loop listen` adds `--wait-one`, `--item`, `--session`, and `--timeout` (#2161)
+
+Added four new oracle cases (`loop-listen-help`, `loop-listen-once-wait-one`, `loop-listen-bad-timeout`, `loop-listen-bad-item`) in `tests/oracle/cases/loop-listen.mjs` pinning the `impeccable loop listen` usage output and flag validation for `--item`, `--session`, `--wait-one`, and `--timeout` with no network. Recorded from the binary and reviewed by hand; no existing goldens changed.
+
+## Recorded 2026-12-14: opencode joins offered Loop harnesses; blocking-only MCP clients re-gated
+
+opencode's `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`) passed live non-blocking wake verification, so `opencode` is now in `FULL_LIFECYCLE` alongside Claude Code, Codex, Antigravity, and Grok Build, and `impeccable mcp` re-gates Loop tools to harnesses with proven non-blocking wake (or explicit `IMPECCABLE_LOOP_WAKE=1` alongside `impeccable loop listen`). Re-recorded `harnesses-catalog` from the binary and reviewed by hand: only `opencode.loop.offered` changed from `false` to `true`; nothing else moved.
+
+## Recorded 2026-12-14: `loop listen` adds `--wake-codex` and `--codex-thread`
+
+Added `--wake-codex` and `--codex-thread <id>` to `impeccable loop listen` so remote or off-Mac Codex CLI sessions can be woken non-blocking via `codex queue --thread <id> --message ...`. Re-recorded `loop-listen-help` (adds the two options to usage output) and added two new oracle cases (`loop-listen-wake-codex-missing-thread`, `loop-listen-bad-codex-thread`); all goldens were reviewed by hand and no other goldens changed.
+
+## Recorded 2026-12-11: per-harness Loop lines keep `designer --wait` in Claude Code and Antigravity only
+
+`agent_block` now supports per-harness switch lines (`HARNESS_LINES`), so the background `npx impeccable designer --wait` sentence is emitted only for Claude Code (its session hook) and Antigravity (`~/.gemini/GEMINI.md`), while Codex, opencode, Grok Build, and the base `CATALOG` entry carry the plain Loop line. The earlier shared `"In Claude Code or Antigravity, ..."` wording moves to `ALIASES` so existing blocks are rewritten per harness on connect/refresh and removed cleanly on disconnect. `switches-catalog` was re-recorded from the binary and reviewed by hand; only the `"loop"` switch's `"line"` moved back to the base Loop sentence.

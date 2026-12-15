@@ -233,40 +233,64 @@ fn github_project_manifest_stays_portable_and_global_install_uses_home() {
 }
 
 #[test]
-fn grok_manifest_is_rewritten() {
-    // .grok is rewritten like the other command-hook providers (upstream
-    // 49571365, #642): a global install must not leave the bundled
-    // project-relative path behind.
-    let grok = json!({ "hooks": { "PostToolUse": [{ "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "node \".grok/skills/impeccable/scripts/hook.mjs\"" }] }] } });
-    let rel = rewrite_hook_commands_for_platform(&grok, ".grok", "/proj", false, false);
-    assert_eq!(
-        rel["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
-        "[ ! -f \".grok/skills/impeccable/scripts/impeccable\" ] || \".grok/skills/impeccable/scripts/impeccable\" hook"
+fn prune_retired_grok_install_removes_impeccable_files_and_keeps_user_files() {
+    let dir = tmp_dir("retired-grok-prune");
+    let root = dir.to_string_lossy().into_owned();
+    write(&jsp::join(&[&root, ".grok", "skills", "impeccable", "SKILL.md"]), "# impeccable\n");
+    write(
+        &jsp::join(&[&root, ".grok", "skills", "audit", "SKILL.md"]),
+        "---\nname: audit\n---\n\n<!-- impeccable-pinned-skill -->\n",
     );
-    let abs = rewrite_hook_commands_for_platform(&grok, ".grok", "/home/u", true, false);
-    let p = skill_launcher("/home/u", ".grok");
-    assert_eq!(
-        abs["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
-        serde_json::Value::String(format!("[ ! -f '{p}' ] || '{p}' hook"))
+    write(&jsp::join(&[&root, ".grok", "skills", "other-skill", "SKILL.md"]), "# user skill\n");
+    write(&jsp::join(&[&root, ".grok", "agents", "impeccable-finish-reviewer.md"]), "# reviewer\n");
+    write(&jsp::join(&[&root, ".grok", "agents", "custom-agent.md"]), "# mine\n");
+    let hook_file = jsp::join(&[&root, ".grok", "hooks", "impeccable.json"]);
+    write(
+        &hook_file,
+        &json!({ "hooks": { "PostToolUse": [{ "matcher": "Edit", "hooks": [{ "type": "command", "command": "\".grok/skills/impeccable/scripts/impeccable\" hook" }] }] } }).to_string(),
     );
-    // Grok is not Codex: no commandWindows sibling is added.
-    assert!(rel["hooks"]["PostToolUse"][0]["hooks"][0].get("commandWindows").is_none());
-    // Grok has no per-OS field and runs `command` in the session shell
-    // (PowerShell by default on Windows), so a Windows install writes the
-    // `cmd /c` form into `command` itself (#859).
-    let win_rel = rewrite_hook_commands_for_platform(&grok, ".grok", "/proj", false, true);
-    assert_eq!(
-        win_rel["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
-        r#"cmd /c if exist ".grok\skills\impeccable\scripts\impeccable.cmd" ".grok\skills\impeccable\scripts\impeccable.cmd" hook"#
-    );
-    assert!(win_rel["hooks"]["PostToolUse"][0]["hooks"][0].get("commandWindows").is_none());
-    assert!(value_has_impeccable_hook_marker(&win_rel));
-    let win_abs = rewrite_hook_commands_for_platform(&grok, ".grok", "/home/u", true, true);
-    let w = format!("{}.cmd", p.replace('/', "\\"));
-    assert_eq!(
-        win_abs["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
-        serde_json::Value::String(format!("cmd /c if exist \"{w}\" \"{w}\" hook"))
-    );
+
+    assert!(prune_retired_grok_install(&root).unwrap());
+    assert!(!exists(&jsp::join(&[&root, ".grok", "skills", "impeccable"])));
+    assert!(!exists(&jsp::join(&[&root, ".grok", "skills", "audit"])));
+    assert!(exists(&jsp::join(&[&root, ".grok", "skills", "other-skill", "SKILL.md"])));
+    assert!(!exists(&jsp::join(&[&root, ".grok", "agents", "impeccable-finish-reviewer.md"])));
+    assert!(exists(&jsp::join(&[&root, ".grok", "agents", "custom-agent.md"])));
+    assert!(!exists(&hook_file));
+    assert!(!exists(&jsp::join(&[&root, ".grok", "hooks"])));
+    // Second call is a clean no-op.
+    assert!(!prune_retired_grok_install(&root).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn prune_retired_grok_install_never_follows_symlinked_dirs_outside_root() {
+    use std::os::unix::fs::symlink;
+    let base = tmp_dir("retired-grok-symlink");
+    let other_skills = base.join("other-project/.claude/skills");
+    let other_skill_md = other_skills.join("impeccable/SKILL.md");
+    write(&other_skill_md.to_string_lossy(), "# other project\n");
+
+    let proj = base.join("proj");
+    std::fs::create_dir_all(proj.join(".grok")).unwrap();
+    symlink(&other_skills, proj.join(".grok/skills")).unwrap();
+
+    assert!(!prune_retired_grok_install(&proj.to_string_lossy()).unwrap());
+    assert!(other_skill_md.is_file(), "symlinked .grok/skills must not delete outside project");
+
+    // Also guard against `.grok` itself being a symlink to another directory.
+    let proj2 = base.join("proj2");
+    let external_grok = base.join("external-grok");
+    let ext_skill_md = external_grok.join("skills/impeccable/SKILL.md");
+    write(&ext_skill_md.to_string_lossy(), "# external\n");
+    std::fs::create_dir_all(&proj2).unwrap();
+    symlink(&external_grok, proj2.join(".grok")).unwrap();
+
+    assert!(!prune_retired_grok_install(&proj2.to_string_lossy()).unwrap());
+    assert!(ext_skill_md.is_file(), "symlinked .grok dir must not delete external files");
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -315,7 +339,7 @@ fn probe_and_wait(mut child: std::process::Child, at: &str) -> Option<i32> {
 
 /// The Windows form only counts if the shells the harnesses hand it to run it
 /// (#848, #859), so spawn it the way they do: PowerShell 5.1 and 7 with
-/// `-Command` (Grok, Codex), Git Bash with MSYS path conversion off (Grok),
+/// `-Command` (Codex), Git Bash with MSYS path conversion off,
 /// and cmd.exe behind Codex's raw `/C "<line>"` fallback. The stub shim saves
 /// the event piped to it and exits 3. It runs only on a Windows host.
 #[cfg(windows)]
@@ -363,34 +387,22 @@ fn windows_form_runs_the_shim_in_each_harness_shell() {
             optional: false,
             exit: Some(3),
         },
-        // `GROK_SHELL=cmd`: Grok passes the line as a plain argument, so its
-        // quotes reach cmd.exe as `\"` and the guard never finds the shim.
-        Shell {
-            name: "cmd (GROK_SHELL=cmd)",
-            spawn: |line| {
-                let mut c = Command::new("cmd");
-                c.args(["/C", line]);
-                c
-            },
-            optional: false,
-            exit: None,
-        },
     ];
 
     // A space in the install root, which the absolute form has to survive.
     let root = std::env::temp_dir().join(format!("imp hook {}", std::process::id()));
-    let scripts = root.join(".grok").join("skills").join("impeccable").join("scripts");
+    let scripts = root.join(".agents").join("skills").join("impeccable").join("scripts");
     let seen = scripts.join("seen-hook.txt");
     std::fs::create_dir_all(&root).unwrap();
-    let bundle = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "\".grok/skills/impeccable/scripts/impeccable\" hook" }] }] } });
+    let bundle = json!({ "hooks": { "Stop": [{ "type": "command", "command": "\".agents/skills/impeccable/scripts/impeccable\" hook" }] } });
     for present in [false, true] {
         if present {
             std::fs::create_dir_all(&scripts).unwrap();
             std::fs::write(scripts.join("impeccable.cmd"), "@echo off\r\nfindstr \"^\" > \"%~dp0seen-%1.txt\"\r\nexit /b 3\r\n").unwrap();
         }
         for absolute in [false, true] {
-            let out = rewrite_hook_commands_for_platform(&bundle, ".grok", root.to_str().unwrap(), absolute, true);
-            let line = out["hooks"]["Stop"][0]["hooks"][0]["command"].as_str().unwrap();
+            let out = rewrite_hook_commands_for_platform(&bundle, ".agents", root.to_str().unwrap(), absolute, true);
+            let line = out["hooks"]["Stop"][0]["commandWindows"].as_str().unwrap();
             for shell in &shells {
                 let _ = std::fs::remove_file(&seen);
                 let at = format!("{} absolute={absolute} present={present}: {line}", shell.name);
@@ -669,7 +681,7 @@ fn repair_leaves_dirs_without_an_impeccable_marker_alone() {
 
 #[test]
 fn hook_artifacts_map_providers_to_manifest_files() {
-    let dests = expected_hook_dests("/p", &[".claude", ".agents", ".cursor", ".github", ".grok", ".gemini"]);
+    let dests = expected_hook_dests("/p", &[".claude", ".agents", ".cursor", ".github", ".gemini"]);
     // Manifest destinations are joined with the host's path semantics, so the
     // expectations are joined the same way (backslashes on Windows).
     assert_eq!(dests, [
@@ -677,7 +689,6 @@ fn hook_artifacts_map_providers_to_manifest_files() {
         jsp::join(&["/p", ".codex", "hooks.json"]),
         jsp::join(&["/p", ".cursor", "hooks.json"]),
         jsp::join(&["/p", ".github", "hooks", "impeccable.json"]),
-        jsp::join(&["/p", ".grok", "hooks", "impeccable.json"]),
         jsp::join(&["/p", ".gemini", "settings.json"]),
     ]);
     let a = hook_artifacts_for_provider("/b", "/p", ".claude");
@@ -784,18 +795,16 @@ fn gemini_windows_command_is_powershell() {
     assert!(value_has_launcher_hook_marker(&Value::String(cmd)));
 }
 
-/// `hooks on` and a project install write the same Grok and Gemini commands
+/// `hooks on` and a project install write the same Gemini commands
 /// on both platforms (#1307).
 #[test]
-fn hooks_on_grok_and_gemini_match_the_project_install() {
-    use impeccable_context::hook_wiring::{gemini_manifest_for, grok_manifest_for};
-    for (provider, file, hooks_on) in [(".grok", "grok-hooks.json", grok_manifest_for as fn(bool) -> Value), (".gemini", "gemini-settings.json", gemini_manifest_for)] {
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/hook-manifests").join(file);
-        let bundle: Value = serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
-        for win32 in [false, true] {
-            let installed = rewrite_hook_commands_for_platform(&bundle, provider, "/proj", false, win32);
-            assert_eq!(hooks_on(win32), installed, "{provider} win32={win32}");
-        }
+fn hooks_on_gemini_matches_the_project_install() {
+    use impeccable_context::hook_wiring::gemini_manifest_for;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/hook-manifests/gemini-settings.json");
+    let bundle: Value = serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+    for win32 in [false, true] {
+        let installed = rewrite_hook_commands_for_platform(&bundle, ".gemini", "/proj", false, win32);
+        assert_eq!(gemini_manifest_for(win32), installed, ".gemini win32={win32}");
     }
 }
 
@@ -900,7 +909,7 @@ fn user_scope_keeps_project_hook_when_bundle_has_no_replacement() {
 
 #[test]
 fn user_scope_install_reports_each_manifest_path_it_wrote() {
-    // #1190: a global install writes the Claude, Codex and Grok hooks under
+    // #1190: a global install writes the Claude and Codex hooks under
     // home and reports each manifest path it wrote.
     let dir = tmp_dir("user-scope-hook-paths");
     let root = dir.to_string_lossy().into_owned();
@@ -909,24 +918,22 @@ fn user_scope_install_reports_each_manifest_path_it_wrote() {
     let project = jsp::join(&[&root, "project"]);
     write(&jsp::join(&[&bundle, ".claude", "settings.json"]), &claude_bundle_manifest().to_string());
     write(&jsp::join(&[&bundle, ".codex", "hooks.json"]), &claude_bundle_manifest().to_string());
-    write(&jsp::join(&[&bundle, ".grok", "hooks", "impeccable.json"]), &claude_bundle_manifest().to_string());
     std::fs::create_dir_all(&project).unwrap();
     let sys = home_sys(&home, &home, &[]);
 
-    let written = copy_provider_hooks(&sys, &bundle, &project, &[".claude", ".agents", ".grok"], false, Some(&home), Some(&project)).unwrap();
+    let written = copy_provider_hooks(&sys, &bundle, &project, &[".claude", ".agents"], false, Some(&home), Some(&project)).unwrap();
 
     assert_eq!(
         written,
         [
             jsp::join(&[&home, ".claude", "settings.json"]),
             jsp::join(&[&home, ".codex", "hooks.json"]),
-            jsp::join(&[&home, ".grok", "hooks", "impeccable.json"]),
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ─── #1190: global installs put Codex, Cursor and Grok hooks under home ─────
+// ─── #1190: global installs put Codex and Cursor hooks under home ───────────
 
 /// A `Sys` whose home is `home` on every platform, running in `cwd`.
 fn home_sys(home: &str, cwd: &str, extra: &[(&str, &str)]) -> Sys {
@@ -974,10 +981,10 @@ fn home_fixture(name: &str) -> HomeFixture {
     };
     std::fs::create_dir_all(&fx.project).unwrap();
     std::fs::create_dir_all(&fx.home).unwrap();
-    write_current_bundle(&fx.bundle, &[".agents", ".cursor", ".grok", ".github"]);
+    write_current_bundle(&fx.bundle, &[".agents", ".cursor", ".github"]);
     // The installed home skills: a home hook is current only when its
     // launcher exists.
-    for p in [".agents", ".cursor", ".grok"] {
+    for p in [".agents", ".cursor"] {
         write(&skill_launcher(&fx.home, p), "#!/bin/sh\n");
     }
     fx
@@ -1005,7 +1012,7 @@ fn skill_dir_match_reads_every_command_spelling_the_installer_writes() {
     let doubled = format!("[ ! -f {q} ] || {q} hook", q = serde_json::to_string(&format!(r"{dir}\scripts\impeccable")).unwrap());
     assert!(doubled.contains(r"\\"), "{doubled}");
     assert!(command_names_skill_dir_for(&doubled, &dir, true));
-    // The `cmd /c` shim form (Grok on Windows, Codex `commandWindows`).
+    // The `cmd /c` shim form (Antigravity on Windows, Codex `commandWindows`).
     let shim = format!(r#"cmd /c if exist "{dir}\scripts\impeccable.cmd" "{dir}\scripts\impeccable.cmd" hook"#);
     assert!(command_names_skill_dir_for(&shim, &dir, true));
     // A verbatim-prefixed or differently cased skill dir still matches.
@@ -1059,7 +1066,6 @@ fn a_dead_home_hook_does_not_count_as_installed() {
     for (provider, rel, legacy) in [
         (".agents", ".codex/hooks.json", json!({ "hooks": { "PostToolUse": [{ "matcher": "Edit|Write|apply_patch", "hooks": [{ "type": "command", "command": format!("node '{}/.agents/skills/impeccable/scripts/hook.mjs'", fx.home) }] }] } })),
         (".cursor", ".cursor/hooks.json", json!({ "version": 1, "hooks": { "preToolUse": [{ "command": format!("node '{}/.cursor/skills/impeccable/scripts/hook-before-edit.mjs'", fx.home) }] } })),
-        (".grok", ".grok/hooks/impeccable.json", json!({ "hooks": { "PostToolUse": [{ "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": format!("node '{}/.grok/skills/impeccable/scripts/hook.mjs'", fx.home) }] }] } })),
     ] {
         let path = jsp::join(&[&fx.home, rel]);
         write(&path, &legacy.to_string());
@@ -1074,27 +1080,25 @@ fn a_dead_home_hook_does_not_count_as_installed() {
 }
 
 #[test]
-fn global_install_writes_codex_cursor_and_grok_hooks_under_home() {
+fn global_install_writes_codex_and_cursor_hooks_under_home() {
     let fx = home_fixture("home-hooks");
     let sys = home_sys(&fx.home, &fx.project, &[]);
 
-    let written = copy_provider_hooks(&sys, &fx.bundle, &fx.project, &[".agents", ".cursor", ".grok", ".github"], false, Some(&fx.home), Some(&fx.project)).unwrap();
+    let written = copy_provider_hooks(&sys, &fx.bundle, &fx.project, &[".agents", ".cursor", ".github"], false, Some(&fx.home), Some(&fx.project)).unwrap();
 
     let codex = jsp::join(&[&fx.home, ".codex", "hooks.json"]);
     let cursor = jsp::join(&[&fx.home, ".cursor", "hooks.json"]);
-    let grok = jsp::join(&[&fx.home, ".grok", "hooks", "impeccable.json"]);
     let github = jsp::join(&[&fx.project, ".github", "hooks", "impeccable.json"]);
-    assert_eq!(written, [codex.clone(), cursor.clone(), grok.clone(), github.clone()]);
+    assert_eq!(written, [codex.clone(), cursor.clone(), github.clone()]);
     assert!(all_commands_name(&codex, &jsp::join(&[&fx.home, ".agents", "skills", "impeccable"])), "{}", read(&codex));
     assert!(all_commands_name(&cursor, &jsp::join(&[&fx.home, ".cursor", "skills", "impeccable"])), "{}", read(&cursor));
-    assert!(all_commands_name(&grok, &jsp::join(&[&fx.home, ".grok", "skills", "impeccable"])), "{}", read(&grok));
     // Copilot stays in the project; nothing else lands there.
     assert!(exists(&github));
-    for rel in [".codex", ".cursor", ".grok"] {
+    for rel in [".codex", ".cursor"] {
         assert!(!exists(&jsp::join(&[&fx.project, rel])), "{rel} written into the project");
     }
     // The installed check follows the manifests home.
-    for p in [".agents", ".cursor", ".grok"] {
+    for p in [".agents", ".cursor"] {
         assert!(hook_installed_for_provider_at_scope(&sys, &fx.project, p, true), "{p}");
         assert!(!hook_installed_for_provider_at_scope(&sys, &fx.project, p, false), "{p}");
     }
@@ -1152,17 +1156,16 @@ fn project_install_still_writes_project_manifests() {
     let fx = home_fixture("project-hooks");
     let sys = home_sys(&fx.home, &fx.project, &[]);
 
-    let written = copy_provider_hooks(&sys, &fx.bundle, &fx.project, &[".agents", ".cursor", ".grok"], false, None, None).unwrap();
+    let written = copy_provider_hooks(&sys, &fx.bundle, &fx.project, &[".agents", ".cursor"], false, None, None).unwrap();
 
     assert_eq!(
         written,
         [
             jsp::join(&[&fx.project, ".codex", "hooks.json"]),
             jsp::join(&[&fx.project, ".cursor", "hooks.json"]),
-            jsp::join(&[&fx.project, ".grok", "hooks", "impeccable.json"]),
         ]
     );
-    for rel in [".codex/hooks.json", ".cursor/hooks.json", ".grok/hooks"] {
+    for rel in [".codex/hooks.json", ".cursor/hooks.json"] {
         assert!(!exists(&jsp::join(&[&fx.home, rel])), "{rel} written under home");
     }
 }
@@ -1183,18 +1186,13 @@ fn global_install_prunes_only_the_stale_project_copy_of_the_home_hook() {
     let codex_skill = jsp::join(&[&fx.home, ".agents", "skills", "impeccable", "scripts", "impeccable"]);
     let project_codex = jsp::join(&[&fx.project, ".codex", "hooks.json"]);
     write(&project_codex, &json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": format!("[ ! -f '{codex_skill}' ] || '{codex_skill}' hook") }] }] } }).to_string());
-    // A Grok hook from a project install of the skill is not ours to move.
-    let project_grok = jsp::join(&[&fx.project, ".grok", "hooks", "impeccable.json"]);
-    let project_grok_text = json!({ "hooks": { "PostToolUse": [{ "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "[ ! -f \".grok/skills/impeccable/scripts/impeccable\" ] || \".grok/skills/impeccable/scripts/impeccable\" hook" }] }] } }).to_string();
-    write(&project_grok, &project_grok_text);
 
-    copy_provider_hooks(&sys, &fx.bundle, &fx.project, &[".agents", ".cursor", ".grok"], false, Some(&fx.home), Some(&fx.project)).unwrap();
+    copy_provider_hooks(&sys, &fx.bundle, &fx.project, &[".agents", ".cursor"], false, Some(&fx.home), Some(&fx.project)).unwrap();
 
     let cursor_after: Value = serde_json::from_str(&read(&project_cursor)).unwrap();
     assert_eq!(cursor_after, json!({ "version": 1, "hooks": { "postToolUse": [{ "command": "./format.sh" }] } }));
     assert!(!exists(&project_codex), "{}", read(&project_codex));
-    assert_eq!(read(&project_grok), project_grok_text);
-    for home_manifest in [jsp::join(&[&fx.home, ".cursor", "hooks.json"]), jsp::join(&[&fx.home, ".codex", "hooks.json"]), jsp::join(&[&fx.home, ".grok", "hooks", "impeccable.json"])] {
+    for home_manifest in [jsp::join(&[&fx.home, ".cursor", "hooks.json"]), jsp::join(&[&fx.home, ".codex", "hooks.json"])] {
         assert!(file_has_impeccable_hook_marker(&home_manifest), "{home_manifest}");
     }
 }

@@ -29,6 +29,35 @@ pub const CALL_WAIT: Duration = Duration::from_secs(6 * 60);
 pub const BUSY: &str = "Another agent is using the browser. Try again when it has finished.";
 /// What the agent reads when the extension went away mid-call.
 pub const GONE: &str = "The Impeccable extension stopped answering. Open Chrome and try again.";
+/// What the agent reads when the native-messaging host isn't registered with Chrome yet.
+pub const NOT_REGISTERED: &str = "Chrome isn't registered for Impeccable's browser bridge. Run `npx impeccable install`, then restart Chrome.";
+/// What the agent reads when the host is registered but no extension relay is listening on the socket.
+pub const NOT_CONNECTED: &str = "The Impeccable Chrome extension isn't connected. Open Chrome, check that the Impeccable extension is enabled and signed in, then try again.";
+/// What the agent reads when no supported Chromium browser profile is installed.
+pub const NO_CHROME: &str = "No Chromium browser was found for Impeccable's browser bridge. Install Chrome, run `npx impeccable install`, and restart Chrome.";
+/// What the agent reads when only a sandboxed Linux Chromium build (Snap/Flatpak) is present.
+pub const SANDBOXED_CHROME: &str = "Chrome runs sandboxed and can't start Impeccable's browser bridge. Use Chrome installed from google.com/chrome.";
+/// What the agent reads when IMPECCABLE_HOME is too long for a unix domain socket path.
+pub const PATH_TOO_LONG: &str = "Impeccable's home path is too long for Chrome's local bridge. Set IMPECCABLE_HOME to a shorter folder, run `npx impeccable install`, and restart Chrome.";
+/// What the agent reads on Windows, where the unix-socket relay isn't available yet.
+pub const UNSUPPORTED_OS: &str = "Impeccable's browser bridge isn't available on Windows yet.";
+
+/// What a quick probe of the browser relay socket observed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    /// The relay is running and free for this agent.
+    Ready,
+    /// The relay is running, and another agent is driving right now.
+    Busy,
+    /// No relay answered on the socket.
+    Down,
+}
+
+impl Probe {
+    pub fn is_up(self) -> bool {
+        !matches!(self, Probe::Down)
+    }
+}
 
 /// Whether `arg` is our extension's origin, as Chrome passes it to a native host.
 pub fn is_extension_origin(arg: &str) -> bool {
@@ -77,14 +106,15 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({ "name": "browser_open", "description": "Open a page in the person's own Chrome (they allow each site once or always); answers with its accessibility tree, each control's [ref] beside it.",
             "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"] } }),
-        json!({ "name": "browser_act", "description": "Act on the open page by a control's ref (or x, y): goto, back, click, type, press, scroll, or set the viewport (a real 390 wide). Answers with the tree after.",
+        json!({ "name": "browser_act", "description": "Act on the open page by a control's ref (or x, y): goto, back, click, hover, drag (toRef or toX, toY), type, press, scroll, or set the viewport (a real 390 wide). Answers with the tree after.",
             "inputSchema": { "type": "object", "properties": {
-                "op": { "type": "string", "enum": ["goto", "back", "click", "type", "press", "scroll", "viewport"] },
-                "ref": { "type": "integer" }, "x": num(), "y": num(), "dx": num(), "dy": num(), "width": num(), "height": num(),
+                "op": { "type": "string", "enum": ["goto", "back", "click", "hover", "drag", "type", "press", "scroll", "viewport"] },
+                "ref": { "type": "integer" }, "x": num(), "y": num(), "toRef": { "type": "integer" }, "toX": num(), "toY": num(),
+                "dx": num(), "dy": num(), "width": num(), "height": num(),
                 "text": { "type": "string" }, "key": { "type": "string" }, "url": { "type": "string" } }, "required": ["op"] } }),
-        json!({ "name": "browser_look", "description": "Look at the open page: a screenshot, a zoomed region (x, y, w, h), a motion filmstrip, computed styles and tokens or ink edges of a ref or point, the tree, align (edges off by a few px, as JSON) or a view of the screen.",
+        json!({ "name": "browser_look", "description": "Look at the open page: a screenshot, a zoomed region (x, y, w, h), a motion filmstrip, computed styles and tokens or ink edges of a ref or point, the tree, console errors, failed network requests, align (edges off by a few px, as JSON) or a view of the screen.",
             "inputSchema": { "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["screenshot", "zoom", "filmstrip", "styles", "ink", "tree", "align", "view"] },
+                "kind": { "type": "string", "enum": ["screenshot", "zoom", "filmstrip", "styles", "ink", "tree", "console", "network", "align", "view"] },
                 "view": { "type": "string", "enum": ["squint", "notan", "weight", "guides", "boxes", "gaps"] },
                 "ref": { "type": "integer" }, "x": num(), "y": num(), "w": num(), "h": num(), "seconds": num() }, "required": ["kind"] } }),
         json!({ "name": "browser_end", "description": "End your browser session and hand the tab back.",
@@ -110,7 +140,7 @@ pub fn is_browser_tool(name: &str) -> bool {
 }
 
 #[cfg(unix)]
-pub use unix::{host, ready, Link};
+pub use unix::{host, probe, ready, Link};
 
 #[cfg(not(unix))]
 pub struct Link;
@@ -121,8 +151,15 @@ impl Link {
         None
     }
     pub fn call(&mut self, _: &str, _: &Value) -> Result<Value, String> {
-        Err(GONE.to_string())
+        Err(UNSUPPORTED_OS.to_string())
     }
+    pub fn call_with_events(&mut self, _: &str, _: &Value, _: impl FnMut(&Value)) -> Result<Value, String> {
+        Err(UNSUPPORTED_OS.to_string())
+    }
+}
+#[cfg(not(unix))]
+pub fn probe(_: &Path) -> Probe {
+    Probe::Down
 }
 #[cfg(not(unix))]
 pub fn ready(_: &Path) -> bool {
@@ -179,8 +216,16 @@ mod unix {
         }
 
         // The extension: an answer goes back to the agent that asked, under its own id, while it still drives.
+        // Advisory id-less event frames (e.g. `ask-site` while Chrome waits for the person to allow a site) are
+        // forwarded to the current driver without completing its pending call.
         while let Ok(Some(mut frame)) = read_frame(&mut ext_in, FROM_EXTENSION_MAX) {
             let mut r = relay.lock().unwrap();
+            if frame.get("id").is_none() && frame.get("event").is_some() {
+                if let Some((_, s)) = r.driver.as_mut() {
+                    let _ = write_frame(s, &frame, FROM_EXTENSION_MAX);
+                }
+                continue;
+            }
             let to = frame["id"].as_u64().and_then(|rid| r.pending.remove(&rid));
             let Some((conn, theirs)) = to else { continue };
             if let Some((d, s)) = r.driver.as_mut() {
@@ -239,15 +284,26 @@ mod unix {
         }
     }
 
-    /// Whether the relay is up and free for this agent: a connect, a probe and its answer, within about 100 ms.
-    pub fn ready(socket: &Path) -> bool {
-        let Ok(mut s) = UnixStream::connect(socket) else { return false };
+    /// What the relay answered to a quick probe, within about 100 ms.
+    pub fn probe(socket: &Path) -> Probe {
+        let Ok(mut s) = UnixStream::connect(socket) else { return Probe::Down };
         let short = Some(Duration::from_millis(100));
         if s.set_read_timeout(short).is_err() || s.set_write_timeout(short).is_err() {
-            return false;
+            return Probe::Down;
         }
-        write_frame(&mut s, &json!({ "type": "probe" }), TO_EXTENSION_MAX).is_ok()
-            && matches!(read_frame(&mut s, FROM_EXTENSION_MAX), Ok(Some(f)) if f["type"] == "ready")
+        if write_frame(&mut s, &json!({ "type": "probe" }), TO_EXTENSION_MAX).is_err() {
+            return Probe::Down;
+        }
+        match read_frame(&mut s, FROM_EXTENSION_MAX) {
+            Ok(Some(f)) if f["type"] == "ready" => Probe::Ready,
+            Ok(Some(f)) if f.get("error").is_some() => Probe::Busy,
+            _ => Probe::Down,
+        }
+    }
+
+    /// Whether the relay is up and free for this agent: a connect, a probe and its answer, within about 100 ms.
+    pub fn ready(socket: &Path) -> bool {
+        probe(socket) == Probe::Ready
     }
 
     /// An agent's connection to the relay, held for its session once it has made a call.
@@ -266,6 +322,17 @@ mod unix {
 
         /// One tool call, answered with the extension's MCP result (content, isError) or the line the agent reads.
         pub fn call(&mut self, tool: &str, arguments: &Value) -> Result<Value, String> {
+            self.call_with_events(tool, arguments, |_| {})
+        }
+
+        /// As [`call`], also invoking `on_event` for each id-less advisory event frame the extension sends while
+        /// the call is in flight (such as `ask-site` / `ask-site-done`).
+        pub fn call_with_events(
+            &mut self,
+            tool: &str,
+            arguments: &Value,
+            mut on_event: impl FnMut(&Value),
+        ) -> Result<Value, String> {
             let id = self.next;
             self.next += 1;
             let frame = json!({ "id": id, "agent": self.agent, "tool": tool, "arguments": arguments });
@@ -279,7 +346,11 @@ mod unix {
                             None => Err(f["error"].as_str().unwrap_or(GONE).to_string()),
                         };
                     }
-                    Ok(Some(_)) => continue,
+                    Ok(Some(f)) => {
+                        if f.get("id").is_none() && f.get("event").is_some() {
+                            on_event(&f);
+                        }
+                    }
                     _ => return Err(GONE.to_string()),
                 }
             }

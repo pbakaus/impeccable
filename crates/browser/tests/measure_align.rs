@@ -1,7 +1,7 @@
 //! `impeccable measure align` against an installed browser, on
 //! tests/fixtures/instruments/align.html. Skips cleanly when there is none.
 //!
-//! The should-flag column plants one element per card off its anchor by 0.5
+//! The should-flag column plants one element per card off its anchor by 1
 //! to 4 px and marks it `data-expect="<edge> <direction> <px>"`. Recall is
 //! scored on the element, the edge, the direction and the px (within 0.25),
 //! and must reach 95%. The should-pass column holds intentional shapes whose
@@ -287,10 +287,13 @@ fn chart_frame_right_edge_and_compact_legend_row_measure_cleanly() {
     assert!((fix.px - 11.0).abs() <= 1.0, "expected ~11px right fix, got {}", fix.px);
 
     let legend_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.centre-y").collect();
-    assert_eq!(legend_hits.len(), 3, "expected 3 legend align.centre-y hits: {:#?}", m.findings);
-    for f in legend_hits {
-        assert!(f.subject.selector.contains("legend-row"), "unexpected legend hit: {:#?}", f);
-    }
+    assert_eq!(legend_hits.len(), 1, "expected 1 deduplicated legend align.centre-y hit: {:#?}", m.findings);
+    assert!(legend_hits[0].subject.selector.contains("legend-row"), "unexpected legend hit: {:#?}", legend_hits[0]);
+    assert!(
+        legend_hits[0].summary.contains("The same miss repeats 2 more times in this structure; fix it once."),
+        "expected repeat count in summary: {}",
+        legend_hits[0].summary
+    );
 }
 
 #[test]
@@ -396,4 +399,63 @@ fn pseudo_marker_box_split_header_and_scroll_reveal_measure_cleanly() {
     let split_hits: Vec<_> = m.findings.iter().filter(|f| f.check == "align.top").collect();
     assert_eq!(split_hits.len(), 1, "expected #split-head align.top after reveal_sweep (diag={diag}): {:#?}", m.findings);
     assert!(split_hits[0].subject.selector.contains("split-head"), "unexpected split hit: {:#?}", split_hits[0]);
+}
+
+#[test]
+fn autofocused_control_focus_ring_does_not_flag_align_left() {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let mut browser = match launch(&env) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("skip: no installed browser found ({e})");
+            return;
+        }
+    };
+    let html = r##"<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  * { box-sizing: border-box; }
+  body { margin: 40px; font: 16px/1.4 sans-serif; background: #fff; color: #111; }
+  form { width: 420px; }
+  label, p { display: block; margin: 0 0 10px 0; }
+  textarea {
+    display: block; width: 420px; height: 96px; margin: 0 0 12px 0;
+    padding: 10px; border: 1px solid #cbd5e1; background: #fff;
+  }
+  textarea:focus, textarea:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+  }
+</style></head><body>
+  <form>
+    <label for="invite-emails">Invite teammates</label>
+    <textarea id="invite-emails" autofocus placeholder="name@company.com"></textarea>
+    <p>Separate multiple email addresses with commas.</p>
+    <p>Invites expire after seven days.</p>
+  </form>
+</body></html>"##;
+    let tmp = std::env::temp_dir().join(format!(
+        "impeccable-measure-align-focus-ring-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, html).expect("write temp fixture");
+    let url = file_url(&tmp.canonicalize().expect("canonicalize"));
+
+    let mut page = browser.new_page().expect("page");
+    page.set_viewport(Viewport { width: 800, height: 600 }).expect("viewport");
+    page.goto(&url, "load", std::time::Duration::from_secs(15)).expect("load");
+    settle(&mut page);
+    let active_id = page
+        .evaluate_value("document.activeElement && document.activeElement.id")
+        .unwrap_or_default();
+    let m = instruments::measure(&mut page, &url, "align", &Options::default()).expect("measure");
+    page.close();
+    browser.close();
+    let _ = std::fs::remove_file(&tmp);
+
+    assert_eq!(active_id.as_str(), Some("invite-emails"), "expected #invite-emails focused");
+    assert!(
+        m.findings.is_empty(),
+        "autofocused focus ring outline must not trigger alignment findings: {:#?}",
+        m.findings
+    );
 }

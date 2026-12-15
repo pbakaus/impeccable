@@ -54,6 +54,21 @@ pub(crate) fn trust(exe: &Path, home: &Path, written: &[Written]) -> Result<(), 
     Ok(())
 }
 
+/// Read-only check via `codex app-server` (`hooks/list` only; never writes
+/// `config.toml`): returns `Ok(true)` if any of Impeccable's `written` hooks
+/// in `home/hooks.json` are not yet trusted by Codex.
+pub(crate) fn has_untrusted(exe: &Path, home: &Path, written: &[Written]) -> Result<bool, String> {
+    if written.is_empty() {
+        return Ok(false);
+    }
+    let mut server = Server::start(exe, home)?;
+    let hooks = server.ours(home, written)?;
+    if hooks.is_empty() {
+        return Ok(true);
+    }
+    Ok(hooks.iter().any(|h| h["trustStatus"] != "trusted"))
+}
+
 /// Impeccable's own user-scope skill hooks (`PostToolUse` + `Stop`) currently present in
 /// `codex_home/hooks.json`, matched strictly against the exact absolute launcher command
 /// Impeccable writes into the user's home directory. Never matches project-scope or third-party
@@ -96,25 +111,39 @@ fn expected_user_skill_hooks(homes: &[String]) -> Vec<Written> {
     out
 }
 
-/// Best-effort trust for Impeccable's user-scope Codex skill hooks (`$CODEX_HOME/hooks.json`)
-/// after `install` or `update`, so Codex doesn't greet the person with a "Hooks need review"
-/// dialog. Strictly user-scope only: never trusts repository `.codex/hooks.json` or third-party
-/// hooks, and skips when no Impeccable user-scope skill hooks are present.
+/// True when the caller opted out of touching Codex's hook trust store via
+/// `IMPECCABLE_NO_CODEX_TRUST` (any non-empty value other than `0` or `false`,
+/// matching `IMPECCABLE_NO_TELEMETRY`, `IMPECCABLE_NO_TASTE`, and `IMPECCABLE_OFFLINE`).
+pub(crate) fn opted_out(io: &Io) -> bool {
+    io.env("IMPECCABLE_NO_CODEX_TRUST")
+        .map(str::trim)
+        .is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
+}
+
+/// Locate `$CODEX_HOME` (or `~/.codex`) without spawning any subprocess.
+pub(crate) fn codex_home_dir(io: &Io) -> Option<std::path::PathBuf> {
+    match io.env("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => Some(io.cwd.join(dir)),
+        None => io.home().map(|h| h.join(".codex")),
+    }
+}
+
+/// Trust Impeccable's user-scope Codex skill hooks (`$CODEX_HOME/hooks.json`)
+/// after explicit user consent (`--trust-hooks`, interactive confirmation, or
+/// `impeccable hooks trust`). Strictly user-scope only: never trusts repository
+/// `.codex/hooks.json` or third-party hooks, and skips when
+/// `IMPECCABLE_NO_CODEX_TRUST` opts out.
+#[cfg(test)]
 pub(crate) fn trust_user_skill_hooks(args: &[String], io: &Io) {
     if !cfg!(unix)
+        || opted_out(io)
         || io.env("CI").is_some_and(|v| !v.is_empty())
         || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "--no-hooks" | "--project" | "--scope=project"))
         || args.windows(2).any(|w| w[0] == "--scope" && w[1] == "project")
     {
         return;
     }
-    let codex_root = match io.env("CODEX_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => io.cwd.join(dir),
-        None => match io.home() {
-            Some(h) => h.join(".codex"),
-            None => return,
-        },
-    };
+    let Some(codex_root) = codex_home_dir(io) else { return };
     let user = user_skill_hooks(io, &codex_root);
     if user.is_empty() {
         return;
@@ -374,6 +403,78 @@ mod tests {
         let mut matched = suffixes(&codex.join("hooks.json"), &found);
         matched.sort();
         assert_eq!(matched, [":post_tool_use:1:0", ":stop:0:0"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opted_out_matches_other_impeccable_no_switches() {
+        let dir = std::env::temp_dir();
+        for on in ["1", "true", "TRUE", "yes", " 1 "] {
+            let env = [("IMPECCABLE_NO_CODEX_TRUST".to_string(), on.to_string())].into();
+            let (io, _) = Io::captured("", dir.clone(), env);
+            assert!(opted_out(&io), "expected opt-out for {on:?}");
+        }
+        for off in ["", "   ", "0", " 0 ", "false", "FALSE", "False"] {
+            let env = [("IMPECCABLE_NO_CODEX_TRUST".to_string(), off.to_string())].into();
+            let (io, _) = Io::captured("", dir.clone(), env);
+            assert!(!opted_out(&io), "expected default trust for {off:?}");
+        }
+        let (io, _) = Io::captured("", dir, Default::default());
+        assert!(!opted_out(&io), "expected default trust when unset");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trust_user_skill_hooks_skips_spawning_codex_when_opted_out() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("codex-trust-optout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let codex = dir.join(".codex");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+
+        let marker = dir.join("codex-invoked");
+        let fake_codex = bin.join("codex");
+        std::fs::write(
+            &fake_codex,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let home_str = dir.to_string_lossy().into_owned();
+        let quoted = impeccable_skills::hook_manifest::quoted_launcher_path(&home_str, ".agents", true).unwrap();
+        let exact = impeccable_skills::hook_manifest::hook_command(&quoted, ".agents", false);
+        std::fs::write(
+            codex.join("hooks.json"),
+            json!({ "hooks": {
+                "PostToolUse": [{ "matcher": "Edit|Write|apply_patch", "hooks": [{ "type": "command", "command": exact, "timeout": 5 }] }],
+                "Stop": [{ "hooks": [{ "type": "command", "command": exact, "timeout": 30 }] }],
+            } })
+            .to_string(),
+        )
+        .unwrap();
+
+        let base_env = |opt_out: Option<&str>| {
+            let mut env: std::collections::HashMap<String, String> = [
+                ("HOME".to_string(), home_str.clone()),
+                ("USERPROFILE".to_string(), home_str.clone()),
+                ("CODEX_HOME".to_string(), codex.to_string_lossy().into_owned()),
+                ("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display())),
+            ]
+            .into();
+            if let Some(v) = opt_out {
+                env.insert("IMPECCABLE_NO_CODEX_TRUST".to_string(), v.to_string());
+            }
+            env
+        };
+
+        let (io_off, _) = Io::captured("", dir.clone(), base_env(Some("1")));
+        trust_user_skill_hooks(&[], &io_off);
+        assert!(!marker.exists(), "IMPECCABLE_NO_CODEX_TRUST=1 must never invoke codex");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

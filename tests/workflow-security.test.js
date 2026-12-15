@@ -18,6 +18,19 @@ describe('workflow execution boundaries', () => {
     }
   });
 
+  test('release engine builds never restore or seed Rust build caches before approval', () => {
+    const job = workflows['release.yml'].jobs['build-engine'];
+    expect(JSON.stringify(job)).not.toMatch(/secrets\.|"environment"|"permissions"/);
+    const cacheSteps = job.steps.filter((step) => (
+      step.uses?.startsWith('namespacelabs/nscloud-cache-action@')
+      || step.uses?.startsWith('Swatinem/rust-cache@')
+      || step.uses?.startsWith('actions/cache@')
+    ));
+    expect(cacheSteps).toEqual([]);
+    const cross = job.steps.find((step) => step.if === 'matrix.cross');
+    expect(cross?.run).toBe('cargo install cross --locked');
+  });
+
   test('CI uses a read-only repository token without job-level escalation', () => {
     const ci = workflows['ci.yml'];
     expect(ci.permissions).toEqual({ contents: 'read' });
@@ -66,6 +79,95 @@ describe('workflow execution boundaries', () => {
       }
     }
     expect(release.jobs['publish-plan'].if).toContain('inputs.dry_run == false');
+    // The 128-cell Loop & fallback matrix runs on the built Linux engine binary and gates publish + publish-plan.
+    const matrixJob = release.jobs['loop-fallback-matrix'];
+    expect(matrixJob).toBeDefined();
+    expect(matrixJob.needs).toEqual(['gates', 'build-engine']);
+    expect(matrixJob.permissions).toBeUndefined();
+    expect(matrixJob.environment).toBeUndefined();
+    const matrixCheckout = matrixJob.steps.find((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+    expect(matrixCheckout?.with?.ref).toBe('${{ github.sha }}');
+    const matrixDownload = matrixJob.steps.find((st) => String(st.uses ?? '').startsWith('actions/download-artifact@'));
+    expect(matrixDownload?.with?.name).toBe('impeccable-linux-x64');
+    const matrixRun = matrixJob.steps.find((st) => String(st.run ?? '').includes('loop-fallback-matrix.mjs'));
+    expect(matrixRun).toBeDefined();
+    expect(matrixRun?.['continue-on-error']).toBeUndefined();
+    expect(publish.needs).toContain('loop-fallback-matrix');
+    expect(publish.if).toContain("needs.loop-fallback-matrix.result == 'success'");
+    expect(release.jobs['publish-plan'].needs).toContain('loop-fallback-matrix');
+    // release-engine.yml also gates both Windows signing and GitHub Release publication on loop-fallback-matrix.
+    const engineMatrix = workflows['release-engine.yml'].jobs['loop-fallback-matrix'];
+    expect(engineMatrix).toBeDefined();
+    expect(engineMatrix.needs).toBe('build');
+    expect(engineMatrix.permissions).toBeUndefined();
+    expect(engineMatrix.environment).toBeUndefined();
+    expect(JSON.stringify(engineMatrix)).not.toMatch(/secrets\./);
+    expect(workflows['release-engine.yml'].jobs['sign-windows'].needs).toContain('loop-fallback-matrix');
+    expect(workflows['release-engine.yml'].jobs.publish.needs).toContain('loop-fallback-matrix');
+    // The tools that hold signing, app and npm credentials come from main at
+    // the dispatched commit; the release branch is a separate, pinned,
+    // read-only checkout (matching promote.yml).
+    expect(publish.if).toContain("github.ref == 'refs/heads/main'");
+    expect(JSON.stringify(publish.steps[0])).toContain('refs/heads/main');
+    const publishCheckouts = publish.steps.filter((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+    expect(publishCheckouts[0].with.ref).toBe('${{ github.sha }}');
+    expect(publishCheckouts[0].with.path).toBeUndefined();
+    expect(publishCheckouts[1].with).toMatchObject({ ref: '${{ needs.gates.outputs.sha }}', path: 'release-src' });
+    const releaseGatesStep = release.jobs.gates.steps.find((st) => String(st.run ?? '').includes('release-gates.mjs'));
+    expect(releaseGatesStep?.run).toContain('--root release-src');
+    const checksumStep = publish.steps.find((st) => String(st.run ?? '').includes('release-publish-engine.mjs checksums'));
+    expect(checksumStep?.run).toContain('--root release-src');
+    // Build jobs hold no credentials and must build the pinned release commit at root.
+    for (const buildJob of ['build-engine', 'build-skill']) {
+      const checkouts = release.jobs[buildJob].steps.filter((st) => String(st.uses ?? '').startsWith('actions/checkout@'));
+      expect(checkouts.length, buildJob).toBe(1);
+      expect(checkouts[0].with.ref, buildJob).toBe('${{ needs.gates.outputs.sha }}');
+      expect(checkouts[0].with.path, buildJob).toBeUndefined();
+    }
+    const installStep = release.jobs['build-skill'].steps.find((st) => String(st.run ?? '').includes('bun install'));
+    expect(installStep?.run).toContain('--frozen-lockfile');
+    // Tarball publish must use a leading ./ so npm does not parse dir/file.tgz as a GitHub repo shorthand,
+    // and publish-plan must dry-run that exact path so dry runs catch path regressions.
+    const npmShimStep = publish.steps.find((st) => String(st.run ?? '').includes('npm publish'));
+    expect(npmShimStep?.run).toContain('"./skill-dist/impeccable-${VERSION}.tgz"');
+    const dryRunTarballStep = release.jobs['publish-plan'].steps.find((st) => String(st.run ?? '').includes('npm publish'));
+    expect(dryRunTarballStep?.run).toContain('"./skill-dist/impeccable-${VERSION}.tgz"');
+    expect(dryRunTarballStep?.run).toContain('--dry-run');
+    // Resuming after skill-v<version> is already published must verify and hash the published bundle.
+    const verifyPublishedStep = publish.steps.find((st) => st.name === 'Verify the published skill bundle');
+    expect(verifyPublishedStep?.if).toContain("steps.skill.outputs.state == 'published'");
+    expect(verifyPublishedStep?.run).toContain('release-publish-skill.mjs verify');
+    // Engine checksums commit atomically across all tracked copies BEFORE tagging skill-v / cli-v.
+    const record = publish.steps.find((st) => st.name === 'Record the engine checksums on the release branch');
+    expect(record?.id).toBe('checksums');
+    expect(record?.run).toContain('--base "$SHA"');
+    const patchIndex = publish.steps.findIndex((st) => st.name === 'Patch the engine checksums into the bundle and the npm package');
+    expect(publish.steps.indexOf(record)).toBe(patchIndex + 1);
+    for (const prefix of ['Publish skill-v', 'Publish cli-v', 'Verify the published skill bundle', 'Verify the locally signed bundle', 'Stop for local signing']) {
+      const step = publish.steps.find((st) => st.name?.startsWith(prefix));
+      expect(publish.steps.indexOf(record)).toBeLessThan(publish.steps.indexOf(step));
+      expect(step?.env?.TAG_SHA).toBe('${{ steps.checksums.outputs.tag_sha }}');
+      expect(step?.run).toContain('[ -n "$TAG_SHA" ]');
+      expect(step?.run).not.toMatch(/\$SHA\b|\$\{SHA\}/);
+      expect(step?.run).toContain(prefix.startsWith('Verify') ? '[ "$tagged" = "$TAG_SHA" ]' : prefix === 'Stop for local signing' ? '--target ${TAG_SHA}' : '--target "$TAG_SHA"');
+    }
+    const engineRelease = publish.steps.find((st) => st.name?.startsWith('Publish the engine-v'));
+    expect(engineRelease?.run).toContain('--target "$SHA"');
+    expect(engineRelease?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
+    const engineReuse = publish.steps.find((st) => st.name?.startsWith('Reuse the published engine-v'));
+    expect(engineReuse?.run).toContain('commits/refs/tags/engine-v${ENGINE}');
+    const skillPublish = publish.steps.find((st) => st.name?.startsWith('Publish skill-v'));
+    expect(skillPublish?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
+    const cliPublish = publish.steps.find((st) => st.name?.startsWith('Publish cli-v'));
+    expect(cliPublish?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
+    // Beta release finishes pointer before dispatching the Pro engine bump asynchronously.
+    const pointerIdx = publish.steps.findIndex((st) => st.name === 'Move the beta pointer');
+    const proIdx = publish.steps.findIndex((st) => st.name === 'Dispatch the Pro engine bump');
+    expect(pointerIdx).toBeGreaterThan(publish.steps.indexOf(record));
+    expect(proIdx).toBeGreaterThan(pointerIdx);
+    expect(publish.steps[proIdx]?.run).toContain('release-pro.mjs --dispatch-only');
+    expect(publish.steps[proIdx]?.run).toContain('commits/refs/tags/engine-v${ENGINE}');
+    expect(publish.steps[proIdx]?.run).toContain('--sha "$engine_sha"');
   });
 
   // REN-2843: promotion moves stable only through the release environment,
@@ -88,9 +190,10 @@ describe('workflow execution boundaries', () => {
     expect(job.steps[0].env?.GITHUB_TOKEN).toBe('${{ github.token }}');
     const promoteGatesStep = promote.jobs.gates.steps.find((st) => String(st.run ?? '').includes('release-promote.mjs gates'));
     expect(promoteGatesStep?.env?.GITHUB_TOKEN).toBe('${{ github.token }}');
+    expect(job.permissions).toEqual({ actions: 'read', contents: 'read', 'id-token': 'write' });
     for (const [name, j] of Object.entries(promote.jobs)) {
-      expect(j.permissions, name).toBeUndefined();
       if (name !== 'promote') {
+        expect(j.permissions, name).toBeUndefined();
         expect(JSON.stringify(j), name).not.toMatch(/secrets\./);
         expect(j.environment, name).toBeUndefined();
       }

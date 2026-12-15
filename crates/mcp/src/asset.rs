@@ -53,34 +53,47 @@ pub struct Local {
 /// Read the file the agent named: a regular file (never a symlink, which could point anywhere), of a type the service
 /// stores, within the size cap.
 pub fn read(cwd: &Path, path: &str) -> Result<Local, String> {
-    let file = cwd.join(path);
-    let meta = std::fs::symlink_metadata(&file).map_err(|_| format!("There's no file at {path}."))?;
+    read_path(&cwd.join(path), path)
+}
+
+/// Return the MIME content type for a supported Studio artifact asset extension, if any.
+pub(crate) fn content_type_for(file: &Path) -> Option<&'static str> {
+    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)?;
+    TYPES.iter().find(|(e, _)| *e == ext).map(|(_, ct)| *ct)
+}
+
+/// Read an already-resolved path as an artifact asset, using `named` in any error message.
+pub(crate) fn read_path(file: &Path, named: &str) -> Result<Local, String> {
+    let meta = std::fs::symlink_metadata(file).map_err(|_| format!("There's no file at {named}."))?;
     if !meta.file_type().is_file() {
-        return Err(format!("{path} isn't a plain file (a symlink or folder can't be uploaded)."));
+        return Err(format!("{named} isn't a plain file (a symlink or folder can't be uploaded)."));
     }
     if meta.len() == 0 || meta.len() > MAX_BYTES {
-        return Err(format!("{path} is {} bytes; an asset is 1 byte to 50 MB.", meta.len()));
+        return Err(format!("{named} is {} bytes; an asset is 1 byte to 50 MB.", meta.len()));
     }
-    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    let Some((_, content_type)) = TYPES.iter().find(|(e, _)| *e == ext) else {
+    let Some(content_type) = content_type_for(file) else {
         let known: Vec<&str> = TYPES.iter().map(|(e, _)| *e).collect();
-        return Err(format!("{path} isn't a type an artifact can use. Use one of: {}.", known.join(", ")));
+        return Err(format!("{named} isn't a type an artifact can use. Use one of: {}.", known.join(", ")));
     };
     // Read through one handle, checked to be the file just looked at: a symlink swapped in between is refused, and
     // a file that grows can't be read past the cap.
-    let mut handle = std::fs::File::open(&file).map_err(|e| format!("Couldn't read {path}: {e}."))?;
-    let opened = handle.metadata().map_err(|e| format!("Couldn't read {path}: {e}."))?;
+    let mut handle = std::fs::File::open(file).map_err(|e| format!("Couldn't read {named}: {e}."))?;
+    let opened = handle.metadata().map_err(|e| format!("Couldn't read {named}: {e}."))?;
     if !opened.is_file() || !same_file(&meta, &opened) {
-        return Err(format!("{path} changed while it was read. Try again."));
+        return Err(format!("{named} changed while it was read. Try again."));
     }
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(&mut handle, MAX_BYTES + 1), &mut bytes)
-        .map_err(|e| format!("Couldn't read {path}: {e}."))?;
+        .map_err(|e| format!("Couldn't read {named}: {e}."))?;
     if bytes.len() as u64 != meta.len() {
-        return Err(format!("{path} changed while it was read. Try again."));
+        return Err(format!("{named} changed while it was read. Try again."));
     }
-    let sha256 = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let sha256 = hash_bytes(&bytes);
     Ok(Local { bytes, sha256, content_type })
+}
+
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(unix)]

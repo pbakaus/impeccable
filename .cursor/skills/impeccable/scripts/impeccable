@@ -126,6 +126,15 @@ if [ -n "${IMPECCABLE_BIN:-}" ]; then
     echo "impeccable: IMPECCABLE_BIN is set to ${IMPECCABLE_BIN} but it is not executable; refusing to fall back" >&2
     exit 127
   fi
+  launcher_base=${0##*/}
+  launcher_base=${launcher_base##*\\}
+  launcher_self="$dir/$launcher_base"
+  if [ "${IMPECCABLE_BIN_LAUNCHER_GUARD:-}" = "$launcher_self" ]; then
+    echo "impeccable: IMPECCABLE_BIN is set to ${IMPECCABLE_BIN}, which recursed back into this skill launcher; unset IMPECCABLE_BIN or point it to a native engine binary (refusing to fall back)" >&2
+    exit 127
+  fi
+  IMPECCABLE_BIN_LAUNCHER_GUARD="$launcher_self"
+  export IMPECCABLE_BIN_LAUNCHER_GUARD
   if [ -z "$openai_plugin_root" ]; then
     exec "${IMPECCABLE_BIN}" "$@"
   fi

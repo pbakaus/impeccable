@@ -224,6 +224,12 @@
     "description": "A multi-column opening section lets one column run far past the fold while its sibling fits in a single viewport, so the short column floats in dead space and the fold falls deep inside one section. Balance the columns, cap the tall one, or let the long content flow below the opening row."
   },
   {
+    "id": "hover-layout-shift",
+    "name": "Layout shifts on hover or focus",
+    "category": "quality",
+    "description": "Hovering or focusing a control moves the things around it: a border, padding, margin or bolder text appears in the state without room reserved at rest, so neighbors jump as the pointer passes. Keep every state the same size as rest; change color, shadow, outline or transform instead. URL scans only."
+  },
+  {
     "id": "gray-on-color",
     "name": "Gray text on colored background",
     "category": "quality",

@@ -10,7 +10,9 @@ use std::process::{Command, Output, Stdio};
 
 /// The account service every entry pins when nothing names another.
 const ACCOUNT: &str = "https://api.impeccable.style";
-const INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+const INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+const ANTIGRAVITY_INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+const OLD_SHARED_INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 
 struct Box {
     root: PathBuf,
@@ -284,6 +286,7 @@ fn connect_adds_the_mcp_server_and_hooks_and_disconnect_removes_exactly_them() {
     // Codex gets the Loop line in its rule file; Claude Code is hook-only (never writes CLAUDE.md).
     let codex_rules = fs::read_to_string(b.home().join(".codex/AGENTS.md")).unwrap_or_default();
     assert!(codex_rules.contains(INSTRUCTION), ".codex/AGENTS.md: {codex_rules}");
+    assert!(!codex_rules.contains("In Claude Code or Antigravity"), ".codex/AGENTS.md: {codex_rules}");
     assert!(
         !b.home().join(".claude/CLAUDE.md").exists(),
         "Claude Code must stay hook-only and never write CLAUDE.md"
@@ -1274,7 +1277,8 @@ fn status_tells_the_truth_after_things_change_by_hand() {
     fs::write(&settings_path, serde_json::to_string_pretty(&settings).unwrap()).unwrap();
     let plain = text(&b.run(&["loop", "status"]));
     assert!(
-        plain.contains("Claude Code: not connected") && plain.contains("instruction missing"),
+        plain.contains("Claude Code: not connected")
+            && plain.contains("instruction missing (SessionStart hook)"),
         "{plain}"
     );
     // The hooks removed by hand: the journal alone no longer counts.
@@ -1326,6 +1330,7 @@ fn codex_gets_the_loop_line_in_the_override_file_it_reads() {
     let t = read(&over);
     assert!(t.starts_with("Local rules.\n"), "{t}");
     assert!(t.contains(&format!("{START}\n{INSTRUCTION}\n")), "{t}");
+    assert!(!t.contains("In Claude Code or Antigravity"), "{t}");
     assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION));
     let status = b.run(&["loop", "status"]);
     assert!(text(&status).contains("Codex: connected."), "{}", text(&status));
@@ -2006,7 +2011,7 @@ fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
     fs::create_dir_all(&root).unwrap();
     let out = b.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Grok Build: not connected. Update Loop to use it with Grok Build: impeccable loop update"), "{}", text(&out));
+    assert!(text(&out).contains("Grok Build: not connected. Update Loop to use it with Grok Build: npx impeccable loop update"), "{}", text(&out));
     for file in ["mcp.json", "hooks.json", "cli-config.json", "rules/impeccable.mdc"] {
         assert!(!root.join(file).exists(), "{file} was written");
     }
@@ -2802,12 +2807,173 @@ fn loop_hooks_in(b: &Box, harness: &str) -> Vec<String> {
 }
 
 #[test]
-fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
-    // Catches (REN-3045, Paul: "the loop should either work, or not"): Loop's hooks, line and record written into a
-    // harness whose lifecycle doesn't work (Copilot, opencode), and status or connect silent about why.
-    // Claude Code, Codex, Antigravity (back under REN-3139) and Cursor (back under REN-2916) connect.
+fn scoped_disconnect_remove_mcp_and_json_leave_other_harnesses_and_custom_servers_intact() {
+    let b = every_agent("scoped-disconnect", "0.2.9");
+
+    // Connect Claude Code, Codex, and Cursor with taste enabled.
+    let conn = b.run(&["loop", "connect", "--taste"]);
+    assert!(conn.status.success(), "{}", text(&conn));
+
+    let claude_json = b.home().join(".claude.json");
+    let codex_toml = b.home().join(".codex/config.toml");
+    let cursor_mcp = b.home().join(".cursor/mcp.json");
+    let cursor_rules = b.home().join(".cursor/rules/impeccable.mdc");
+    let codex_agents = b.home().join(".codex/AGENTS.md");
+    assert!(read(&claude_json).contains("impeccable"));
+    assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"));
+    assert!(read(&cursor_mcp).contains("impeccable"));
+    assert!(read(&codex_agents).contains(INSTRUCTION));
+    assert!(!read(&codex_agents).contains("In Claude Code or Antigravity"));
+    assert!(read(&cursor_rules).contains(INSTRUCTION));
+
+    // 1. Unknown agent fails with structured JSON error and leaves everything connected.
+    let bad = b.run(&["loop", "disconnect", "--agent", "nope", "--json"]);
+    assert!(!bad.status.success());
+    let bad_v: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(bad_v["ok"], false, "{bad_v}");
+    assert!(bad_v["error"].as_str().unwrap().contains("Unknown agent: nope"), "{bad_v}");
+    assert_eq!(bad_v["agents"].as_array().unwrap().len(), 0);
+
+    // 2. Scoped disconnect of Codex WITHOUT --remove-mcp: Codex hooks/block/record go,
+    //    Codex MCP stays ("kept"), and Claude + Cursor stay completely connected!
+    let d_codex = b.run(&["loop", "disconnect", "--agent", "codex", "--json"]);
+    assert!(d_codex.status.success(), "{}", text(&d_codex));
+    let v_codex: serde_json::Value = serde_json::from_slice(&d_codex.stdout).unwrap();
+    assert_eq!(v_codex["ok"], true, "{v_codex}");
+    let rows = v_codex["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{v_codex}");
+    assert_eq!(rows[0]["agent"], "codex");
+    assert_eq!(rows[0]["label"], "Codex");
+    assert_eq!(rows[0]["result"], "disconnected");
+    assert_eq!(rows[0]["mcp"], "kept");
+    assert_eq!(rows[0]["conflicts"], 0);
+    assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"), "MCP stays without --remove-mcp");
+    assert!(!codex_agents.exists() || !read(&codex_agents).contains(INSTRUCTION));
+
+    // Verify Claude Code and Cursor are still 100% connected via `loop status --json`.
+    let st = b.run(&["loop", "status", "--json"]);
+    assert!(st.status.success(), "{}", text(&st));
+    let st_v: serde_json::Value = serde_json::from_slice(&st.stdout).unwrap();
+    let by_agent = |h: &str| {
+        st_v["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["agent"] == h)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_agent("codex")["connected"], false, "{st_v}");
+    assert_eq!(by_agent("claude")["connected"], true, "{st_v}");
+    assert_eq!(by_agent("claude")["hooks"], true, "{st_v}");
+    assert_eq!(by_agent("cursor")["connected"], true, "{st_v}");
+    assert_eq!(by_agent("cursor")["hooks"], true, "{st_v}");
+    assert!(cursor_rules.is_file(), "Cursor's rule file must remain untouched");
+
+    // 3. Re-running scoped disconnect for already-disconnected Codex with --remove-mcp
+    //    removes Codex's leftover Impeccable MCP server!
+    let d_codex_mcp = b.run(&["loop", "disconnect", "--agent", "codex", "--remove-mcp", "--json"]);
+    assert!(d_codex_mcp.status.success(), "{}", text(&d_codex_mcp));
+    let v_codex_mcp: serde_json::Value = serde_json::from_slice(&d_codex_mcp.stdout).unwrap();
+    assert_eq!(v_codex_mcp["ok"], true, "{v_codex_mcp}");
+    assert_eq!(v_codex_mcp["agents"][0]["agent"], "codex");
+    assert_eq!(v_codex_mcp["agents"][0]["result"], "disconnected");
+    assert_eq!(v_codex_mcp["agents"][0]["mcp"], "removed");
+    assert!(!read(&codex_toml).contains("[mcp_servers.impeccable]"), "Codex MCP must be removed");
+
+    // 4. Running again when Codex has neither Loop hooks nor MCP returns not_connected + absent.
+    let d_codex_again = b.run(&["loop", "disconnect", "--agent", "codex", "--remove-mcp", "--json"]);
+    assert!(d_codex_again.status.success(), "{}", text(&d_codex_again));
+    let v_again: serde_json::Value = serde_json::from_slice(&d_codex_again.stdout).unwrap();
+    assert_eq!(v_again["ok"], true, "{v_again}");
+    assert_eq!(v_again["agents"][0]["result"], "not_connected");
+    assert_eq!(v_again["agents"][0]["mcp"], "absent");
+
+    // 5. Scoped disconnect of Cursor (journal-owned): hooks + MCP both undone via journal!
+    let d_cursor = b.run(&["loop", "disconnect", "--agent", "cursor", "--remove-mcp", "--json"]);
+    assert!(d_cursor.status.success(), "{}", text(&d_cursor));
+    let v_cursor: serde_json::Value = serde_json::from_slice(&d_cursor.stdout).unwrap();
+    assert_eq!(v_cursor["ok"], true, "{v_cursor}");
+    assert_eq!(v_cursor["agents"][0]["agent"], "cursor");
+    assert_eq!(v_cursor["agents"][0]["result"], "disconnected");
+    assert_eq!(v_cursor["agents"][0]["mcp"], "removed");
+    assert!(!cursor_mcp.exists() || !read(&cursor_mcp).contains("impeccable"));
+
+    // 6. Scoped disconnect of Claude Code WITH --remove-mcp removes Claude's Impeccable MCP server.
+    let d_claude = b.run(&["loop", "disconnect", "--agent", "claude", "--remove-mcp", "--json"]);
+    assert!(d_claude.status.success(), "{}", text(&d_claude));
+    let v_claude: serde_json::Value = serde_json::from_slice(&d_claude.stdout).unwrap();
+    assert_eq!(v_claude["ok"], true, "{v_claude}");
+    assert_eq!(v_claude["agents"][0]["agent"], "claude");
+    assert_eq!(v_claude["agents"][0]["result"], "disconnected");
+    assert_eq!(v_claude["agents"][0]["mcp"], "removed");
+    assert!(!read(&claude_json).contains("\"impeccable\""), "Claude MCP must be removed");
+
+    // 7. Safety check: if a user has an unrelated custom MCP server named `impeccable`,
+    //    `--remove-mcp` MUST NEVER remove it (reports `mcp: "kept"`).
+    fs::write(
+        &claude_json,
+        r#"{"mcpServers":{"impeccable":{"command":"/usr/local/bin/my-custom-mcp"}}}"#,
+    )
+    .unwrap();
+    let d_custom = b.run(&["loop", "disconnect", "--agent", "claude", "--remove-mcp", "--json"]);
+    assert!(d_custom.status.success(), "{}", text(&d_custom));
+    let v_custom: serde_json::Value = serde_json::from_slice(&d_custom.stdout).unwrap();
+    assert_eq!(v_custom["ok"], true, "{v_custom}");
+    assert_eq!(v_custom["agents"][0]["result"], "not_connected");
+    assert_eq!(v_custom["agents"][0]["mcp"], "kept");
+    assert!(
+        read(&claude_json).contains("/usr/local/bin/my-custom-mcp"),
+        "custom user MCP server must never be removed"
+    );
+
+    // 8. Unscoped `loop disconnect --remove-mcp --json` also removes CLI-owned MCP servers
+    //    that have no Loop journal (e.g. after `connect --mcp-only`), while still leaving
+    //    the unrelated custom Claude server untouched.
+    let mcp_only = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex"]);
+    assert!(mcp_only.status.success(), "{}", text(&mcp_only));
+    assert!(read(&codex_toml).contains("[mcp_servers.impeccable]"));
+    let d_all_mcp = b.run(&["loop", "disconnect", "--remove-mcp", "--json"]);
+    assert!(d_all_mcp.status.success(), "{}", text(&d_all_mcp));
+    let v_all_mcp: serde_json::Value = serde_json::from_slice(&d_all_mcp.stdout).unwrap();
+    assert_eq!(v_all_mcp["ok"], true, "{v_all_mcp}");
+    assert!(
+        v_all_mcp["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["agent"] == "codex" && r["result"] == "disconnected" && r["mcp"] == "removed"),
+        "{v_all_mcp}"
+    );
+    assert!(!read(&codex_toml).contains("[mcp_servers.impeccable]"));
+    assert!(read(&claude_json).contains("/usr/local/bin/my-custom-mcp"));
+
+    // 9. Scoped disconnect fails closed when an unreadable journal exists (never claims not_connected + ok:true).
+    let journal_dir = b.home().join(".impeccable/agents");
+    fs::create_dir_all(&journal_dir).unwrap();
+    let broken_journal = journal_dir.join("impeccable-loop-claude-broken.json");
+    fs::write(&broken_journal, "{not json").unwrap();
+    let d_broken = b.run(&["loop", "disconnect", "--agent", "claude", "--json"]);
+    assert!(!d_broken.status.success(), "{}", text(&d_broken));
+    let v_broken: serde_json::Value = serde_json::from_slice(&d_broken.stdout).unwrap();
+    assert_eq!(v_broken["ok"], false, "{v_broken}");
+    assert!(
+        v_broken["error"]
+            .as_str()
+            .unwrap()
+            .contains("impeccable-loop-claude-broken.json"),
+        "{v_broken}"
+    );
+    let _ = fs::remove_file(&broken_journal);
+}
+
+#[test]
+fn loop_is_full_or_nothing_claude_code_codex_antigravity_cursor_and_opencode_only() {
+    // Catches Loop's hooks, line and record written into a harness without non-blocking wake (Copilot),
+    // and status or connect silent about why.
+    // Claude Code, Codex, Antigravity, Grok Build (Cursor) and opencode connect.
     let b = every_agent("full-or-nothing", "0.2.6");
-    let unsupported = [("copilot", "GitHub Copilot CLI"), ("opencode", "opencode")];
+    let unsupported = [("copilot", "GitHub Copilot CLI")];
     for (harness, label) in unsupported {
         let out = b.run(&["loop", "connect", "--agent", harness, "--no-taste"]);
         assert!(!out.status.success(), "{harness}");
@@ -2819,24 +2985,38 @@ fn loop_is_full_or_nothing_claude_code_codex_antigravity_and_cursor_only() {
     let out = b.run(&["loop", "connect", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(said.contains("Claude Code: connected.") && said.contains("Codex: connected.") && said.contains("Antigravity: connected.") && said.contains("Grok Build: connected."), "{said}");
-    // The hook files themselves, not the install records: 0.2.6 is the first Loop that wakes Antigravity and Cursor.
+    assert!(
+        said.contains("Claude Code: connected.")
+            && said.contains("Codex: connected.")
+            && said.contains("Antigravity: connected.")
+            && said.contains("Grok Build: connected.")
+            && said.contains("opencode: connected."),
+        "{said}"
+    );
+    // The hook/plugin files themselves, not just install records.
     assert!(read(&b.home().join(".gemini/config/hooks.json")).contains("loop-hook"));
     assert!(read(&b.home().join(".cursor/hooks.json")).contains("loop-hook"));
-    assert!(read(&b.home().join(".cursor/rules/impeccable.mdc")).contains(INSTRUCTION));
+    let cursor_rules = read(&b.home().join(".cursor/rules/impeccable.mdc"));
+    assert!(cursor_rules.contains(INSTRUCTION) && !cursor_rules.contains("designer --wait"), "{cursor_rules}");
+    assert!(read(&b.home().join(".config/opencode/plugin/impeccable-loop.ts")).contains("promptAsync"));
+    let opencode_agents = read(&b.home().join(".config/opencode/AGENTS.md"));
+    assert!(opencode_agents.contains(INSTRUCTION), "{opencode_agents}");
+    assert!(!opencode_agents.contains("designer --wait"), "{opencode_agents}");
     for (harness, label) in unsupported {
         assert!(said.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{said}");
         assert!(loop_hooks_in(&b, harness).is_empty(), "{harness}: {:?}", loop_hooks_in(&b, harness));
     }
     assert!(!read(&b.home().join(".copilot/copilot-instructions.md")).contains(INSTRUCTION));
-    assert!(read(&b.home().join(".gemini/GEMINI.md")).contains(INSTRUCTION));
+    assert!(read(&b.home().join(".gemini/GEMINI.md")).contains(ANTIGRAVITY_INSTRUCTION));
+    let codex_rules = read(&b.home().join(".codex/AGENTS.md"));
+    assert!(codex_rules.contains(INSTRUCTION) && !codex_rules.contains("designer --wait"), "{codex_rules}");
     let status = text(&b.run(&["loop", "status"]));
     for (_, label) in unsupported {
         assert!(status.contains(&format!("{label}: Loop doesn't support {label} yet.")), "{status}");
     }
     let rows: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     for row in rows["agents"].as_array().unwrap() {
-        let full = ["claude", "codex", "antigravity", "cursor"].iter().any(|a| row["agent"] == *a);
+        let full = ["claude", "codex", "antigravity", "cursor", "opencode"].iter().any(|a| row["agent"] == *a);
         assert_eq!(row["supported"], full, "{row}");
     }
     // Impeccable's MCP server (its other tools) still reaches them through --mcp-only, as login gives it.
@@ -2875,11 +3055,11 @@ fn an_old_loop_connects_nothing_for_codex_and_says_to_update() {
     b.install_loop_version("0.1.3");
     let out = b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Codex: not connected. Update Loop to use it with Codex: impeccable loop update"), "{}", text(&out));
+    assert!(text(&out).contains("Codex: not connected. Update Loop to use it with Codex: npx impeccable loop update"), "{}", text(&out));
     assert!(!b.home().join(".codex/hooks.json").exists());
     assert!(!read(&b.home().join(".codex/config.toml")).contains("mcp_servers.impeccable"));
     assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION));
-    assert!(text(&b.run(&["loop", "status"])).contains("Update Loop to use it with Codex: impeccable loop update"));
+    assert!(text(&b.run(&["loop", "status"])).contains("Update Loop to use it with Codex: npx impeccable loop update"));
     let current = Box::new("new-loop-codex");
     current.install_loop_version("0.2.4");
     let out = current.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
@@ -2961,7 +3141,15 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
         assert_eq!(loop_hooks["Stop"][0]["timeout"], 30);
         assert!(loop_hooks["Stop"][0]["command"].as_str().unwrap().ends_with("antigravity lifecycle"));
         assert_eq!(loop_hooks["SessionStart"].as_array().unwrap().len(), 2);
-        assert!(read(&root.join("GEMINI.md")).contains(INSTRUCTION));
+        if loop_version == "0.2.6" {
+            assert!(loop_hooks.get("PreInvocation").is_none(), "PreInvocation nudge is gated on Loop 0.2.9+: {loop_hooks}");
+        } else {
+            let nudge = &loop_hooks["PreInvocation"][0];
+            assert_eq!(nudge["type"], "command", "{nudge}");
+            assert_eq!(nudge["timeout"], 5, "{nudge}");
+            assert!(nudge["command"].as_str().unwrap().ends_with("antigravity nudge"), "{nudge}");
+        }
+        assert!(read(&root.join("GEMINI.md")).contains(ANTIGRAVITY_INSTRUCTION));
         let record_file = b.support().join("antigravity-install.json");
         let record = read_json(&record_file);
         assert_eq!(record["enabled"], true);
@@ -2978,7 +3166,29 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
         assert!(!root.join("antigravity-cli/settings.json").exists(), "the settings file connect created goes with it");
         assert!(!root.join("antigravity-cli").exists(), "the directory connect created goes with it");
         assert!(!read(&root.join("GEMINI.md")).contains(INSTRUCTION));
+        assert!(!read(&root.join("GEMINI.md")).contains(ANTIGRAVITY_INSTRUCTION));
     }
+}
+
+#[test]
+fn old_shared_loop_line_is_rewritten_per_harness_on_connect_and_removed_on_disconnect() {
+    let b = every_agent("per-harness-loop-rewrite", "0.2.6");
+    let codex_md = b.home().join(".codex/AGENTS.md");
+    let gemini_md = b.home().join(".gemini/GEMINI.md");
+    let old_block = format!("# mine\n\n{START}\n{OLD_SHARED_INSTRUCTION}\n{END}\n");
+    fs::write(&codex_md, &old_block).unwrap();
+    fs::write(&gemini_md, &old_block).unwrap();
+
+    let out = b.run(&["loop", "connect", "--no-taste"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(read(&codex_md), format!("# mine\n\n{START}\n{INSTRUCTION}\n{END}\n"));
+    assert!(!read(&codex_md).contains("designer --wait"));
+    assert_eq!(read(&gemini_md), format!("# mine\n\n{START}\n{ANTIGRAVITY_INSTRUCTION}\n{END}\n"));
+
+    let off = b.run(&["loop", "disconnect"]);
+    assert!(off.status.success(), "{}", text(&off));
+    assert_eq!(read(&codex_md), "# mine\n");
+    assert_eq!(read(&gemini_md), "# mine\n");
 }
 
 #[test]
@@ -3024,6 +3234,61 @@ fn an_older_loop_connects_nothing_for_antigravity() {
     assert!(text(&out).contains("Antigravity: not connected. Update Loop to use it with Antigravity"), "{}", text(&out));
     assert!(!b.home().join(".gemini/config/mcp_config.json").exists());
     assert!(!b.home().join(".gemini/config/hooks.json").exists());
+}
+
+#[test]
+fn antigravity_upgrade_adds_preinvocation_nudge_on_loop_0_2_9() {
+    let mut b = Box::new("agy-preinvocation-upgrade");
+    b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
+    b.install_loop_version("0.2.8");
+    script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
+    let root = b.home().join(".gemini");
+    fs::create_dir_all(root.join("config")).unwrap();
+    let detector = serde_json::json!({"impeccable": {"Stop": [{"type": "command", "command": "detector", "timeout": 30}]}});
+    fs::write(root.join("config/hooks.json"), detector.to_string()).unwrap();
+
+    let connect = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste", "--json"]);
+    assert!(connect.status.success(), "{}", text(&connect));
+    let read_json = |p: &Path| -> serde_json::Value { serde_json::from_slice(&fs::read(p).unwrap()).unwrap() };
+    assert!(
+        read_json(&root.join("config/hooks.json"))["impeccable-loop"].get("PreInvocation").is_none(),
+        "Loop 0.2.8 must not register PreInvocation nudge"
+    );
+
+    // Upgrade installed Loop to 0.2.9 and verify --check / --upgrade add PreInvocation:nudge.
+    b.install_loop_version("0.2.9");
+    let hooks_before = fs::read_to_string(root.join("config/hooks.json")).unwrap();
+    let chk = b.run(&["loop", "connect", "--check", "--agent", "antigravity", "--json"]);
+    assert!(chk.status.success(), "{}", text(&chk));
+    let cv: serde_json::Value = serde_json::from_slice(&chk.stdout).unwrap();
+    assert_eq!(cv["ok"], true, "{cv}");
+    let row = cv["folders"].as_array().unwrap().iter().find(|f| f["agent"] == "antigravity").unwrap();
+    assert_eq!(row["added"], serde_json::json!(["PreInvocation:nudge"]), "{row}");
+    assert_eq!(fs::read_to_string(root.join("config/hooks.json")).unwrap(), hooks_before);
+
+    let upg = b.run(&["loop", "connect", "--upgrade", "--agent", "antigravity", "--json"]);
+    assert!(upg.status.success(), "{}", text(&upg));
+    let uv: serde_json::Value = serde_json::from_slice(&upg.stdout).unwrap();
+    assert_eq!(uv["ok"], true, "{uv}");
+    let urow = uv["folders"].as_array().unwrap().iter().find(|f| f["agent"] == "antigravity").unwrap();
+    assert_eq!(urow["added"], serde_json::json!(["PreInvocation:nudge"]), "{urow}");
+
+    let hooks = read_json(&root.join("config/hooks.json"));
+    assert_eq!(hooks["impeccable"], detector["impeccable"]);
+    let nudge = &hooks["impeccable-loop"]["PreInvocation"][0];
+    assert_eq!(nudge["type"], "command", "{nudge}");
+    assert_eq!(nudge["timeout"], 5, "{nudge}");
+    assert!(nudge["command"].as_str().unwrap().ends_with("antigravity nudge"), "{nudge}");
+
+    let chk2 = b.run(&["loop", "connect", "--check", "--agent", "antigravity", "--json"]);
+    assert!(chk2.status.success(), "{}", text(&chk2));
+    let cv2: serde_json::Value = serde_json::from_slice(&chk2.stdout).unwrap();
+    let row2 = cv2["folders"].as_array().unwrap().iter().find(|f| f["agent"] == "antigravity").unwrap();
+    assert_eq!(row2["added"], serde_json::json!([]), "{row2}");
+    assert!(row2["had"].as_array().unwrap().iter().any(|x| x == "PreInvocation:nudge"), "{row2}");
+
+    assert!(b.run(&["loop", "disconnect"]).status.success());
+    assert_eq!(read_json(&root.join("config/hooks.json")), detector);
 }
 
 #[test]
@@ -3097,6 +3362,9 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
         revocation_endpoint: None,
         login: 1,
         signed_out_at: 0,
+        file_until_signed: false,
+        pending_file_cleanup: false,
+        keychain_migration_attempted: false,
     };
     let secret = impeccable_account::store::Secret {
         generation: 1,
@@ -4136,7 +4404,7 @@ fn mcp_only_warns_and_marks_json_when_loop_is_not_offered() {
     assert_eq!(ov["ok"], true, "{ov}");
     assert_eq!(ov["agents"][0]["agent"], "opencode", "{ov}");
     assert_eq!(ov["agents"][0]["result"], "connected", "{ov}");
-    assert_eq!(ov["agents"][0]["loop"], "unsupported", "{ov}");
+    assert!(ov["agents"][0].get("loop").is_none(), "offered harness should not carry unsupported loop field: {ov}");
 
     // Offered harnesses stay clean without the unsupported warning or JSON field.
     let codex_text = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex"]);
@@ -4328,4 +4596,767 @@ fn antigravity_zero_byte_migrated_mcp_config_works_end_to_end() {
     let disc = b2.run(&["loop", "disconnect"]);
     assert!(disc.status.success(), "loop disconnect failed: {}", text(&disc));
     assert!(migrated2.exists());
+}
+
+#[test]
+fn codex_trust_opt_out_skips_trust_across_install_update_skills_login_and_connect() {
+    let mut b = Box::new("codex-trust-opt-out");
+    b.install_loop_version("0.2.8");
+    script(
+        &b.root.join("bin/codex"),
+        r#"#!/bin/sh
+home="${CODEX_HOME:-$HOME/.codex}"
+f="$home/config.toml"
+t="$home/trusted.list"
+if [ "$1" = app-server ]; then
+  touch "$t"
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | jq '.id // empty')
+    [ -n "$id" ] || continue
+    case $(printf '%s' "$line" | jq -r .method) in
+    hooks/list) r=$(jq -c --arg p "$home/hooks.json" --rawfile t "$t" '{data:[{hooks:[.hooks|to_entries[]|.key as $e|.value|to_entries[]|.key as $g|.value.hooks|to_entries[]|($p+":"+($e|gsub("(?<a>[a-z])(?<b>[A-Z])";"\(.a)_\(.b)")|ascii_downcase)+":"+($g|tostring)+":"+(.key|tostring)) as $k|{key:$k,sourcePath:$p,currentHash:("h-"+$k),trustStatus:(if ($t|split("\n")|index($k)) then "trusted" else "untrusted" end)}]}]}' "$home/hooks.json");;
+    config/batchWrite)
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value!=null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' >> "$t"
+      printf '%s' "$line" | jq -r '.params.edits[]|select(.value==null)|.keyPath|capture("hooks.state.\"(?<k>.*)\"").k' | while IFS= read -r k; do grep -vxF "$k" "$t" > "$t.n"; mv "$t.n" "$t"; done
+      r='{}';;
+    *) r='{}';;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$r"
+  done
+  exit 0
+fi
+case "$2" in
+add)
+  n="$3"; shift 3
+  if [ "$1" = --url ]; then printf '\n[mcp_servers.%s]\nurl = "%s"\n' "$n" "$2" >> "$f"; exit 0; fi
+  env=""
+  while [ "$1" = --env ]; do env="$env$2
+"; shift 2; done
+  [ "$1" = -- ] && shift
+  cmd="$1"; shift
+  args=""; for a in "$@"; do args="$args${args:+, }\"$a\""; done
+  printf '\n[mcp_servers.%s]\ncommand = "%s"\nargs = [%s]\n' "$n" "$cmd" "$args" >> "$f"
+  if [ -n "$env" ]; then
+    printf '\n[mcp_servers.%s.env]\n' "$n" >> "$f"
+    printf '%s' "$env" | while IFS== read -r k v; do [ -n "$k" ] && printf '%s = "%s"\n' "$k" "$v" >> "$f"; done
+  fi;;
+remove) awk -v n="$3" '/^\[/{skip = ($0 == "[mcp_servers." n "]" || index($0, "[mcp_servers." n ".") == 1)} !skip' "$f" > "$f.t" && mv "$f.t" "$f";;
+esac
+exit 0
+"#,
+    );
+
+    // Offline bundle for .agents (Codex user-scope skill + hooks).
+    let bundle_root = b.root.join("bundle");
+    let skill_dir = bundle_root.join(".agents/skills/impeccable");
+    let bin_dir = skill_dir.join(format!(
+        "scripts/bin/{}-{}",
+        std::env::consts::OS,
+        match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            a => a,
+        }
+    ));
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::write(skill_dir.join("SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n").unwrap();
+    fs::write(skill_dir.join("scripts/impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(bin_dir.join("impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::create_dir_all(bundle_root.join(".codex")).unwrap();
+    fs::write(
+        bundle_root.join(".codex/hooks.json"),
+        serde_json::json!({
+            "hooks": {
+                "PostToolUse": [{
+                    "matcher": "Edit|Write|apply_patch",
+                    "hooks": [{
+                        "type": "command",
+                        "command": ".agents/skills/impeccable/scripts/impeccable hook",
+                        "timeout": 5
+                    }]
+                }],
+                "Stop": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": ".agents/skills/impeccable/scripts/impeccable hook",
+                        "timeout": 30
+                    }]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let project = b.root.join("proj");
+    fs::create_dir_all(project.join(".git")).unwrap();
+
+    b.env.insert("IMPECCABLE_BUNDLE_PATH".into(), bundle_root.display().to_string());
+    b.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    b.env.insert("IMPECCABLE_NO_TELEMETRY".into(), "1".into());
+    b.env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+
+    let codex = b.home().join(".codex");
+    let trusted_list = codex.join("trusted.list");
+
+    // 1. `install`, `update`, `skills install`, `skills update` all install Codex hooks without trusting them.
+    for args in [
+        &["install", "-y", "--user", "--providers=codex"][..],
+        &["update", "-y", "--user", "--providers=codex"][..],
+        &["skills", "install", "-y", "--user", "--providers=codex", "--force"][..],
+        &["skills", "update", "-y", "--user", "--providers=codex", "--force"][..],
+    ] {
+        let out = b.run_in(&project, args);
+        assert!(out.status.success(), "{args:?} failed: {}", text(&out));
+        assert!(codex.join("hooks.json").is_file(), "hooks.json must still be written for {args:?}");
+        assert!(!trusted_list.exists(), "{args:?} touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+    }
+
+    // 2. First `login` that auto-installs the user-level Codex skill leaves Codex trust untouched.
+    let login_home = b.root.join("login-home");
+    fs::create_dir_all(login_home.join(".codex")).unwrap();
+    let login_imp = b.root.join("login-imp");
+    let offer_dir = impeccable_account::config::Account {
+        issuer: ACCOUNT.into(),
+        home: login_imp.clone(),
+    }
+    .dir();
+    fs::create_dir_all(&offer_dir).unwrap();
+    fs::write(offer_dir.join("sign-in-open"), "0 99999999999\n").unwrap();
+    let mut login_env = b.env.clone();
+    login_env.insert("HOME".into(), login_home.display().to_string());
+    login_env.insert("USERPROFILE".into(), login_home.display().to_string());
+    login_env.insert("CODEX_HOME".into(), login_home.join(".codex").display().to_string());
+    login_env.insert("IMPECCABLE_HOME".into(), login_imp.display().to_string());
+    // Home-rooted cwd forces user-level install during login's initial skill install.
+    let login_out = Command::new(env!("CARGO_BIN_EXE_impeccable"))
+        .current_dir(&login_home)
+        .args(["login", "--no-browser"])
+        .env_clear()
+        .envs(&login_env)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(login_out.status.success(), "login install failed: {}", text(&login_out));
+    assert!(login_home.join(".codex/hooks.json").is_file(), "login install should still write Codex hooks");
+    assert!(!login_home.join(".codex/trusted.list").exists(), "login touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+
+    // 3. `loop connect` leaves trust untouched and keeps the `/hooks` manual step.
+    let conn = b.run_in(&project, &["loop", "connect", "--agent", "codex", "--no-taste"]);
+    assert!(conn.status.success(), "loop connect failed: {}", text(&conn));
+    assert!(!trusted_list.exists(), "loop connect touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+    assert!(text(&conn).contains("/hooks"), "expected manual /hooks step when trust is opted out: {}", text(&conn));
+
+    // 4. `loop connect --upgrade` with opt-out skips trust and still surfaces `/hooks` in text and JSON.
+    let raw_hooks = fs::read_to_string(codex.join("hooks.json")).unwrap();
+    let mut hooks_doc: serde_json::Value = serde_json::from_str(&raw_hooks).unwrap();
+    hooks_doc["hooks"].as_object_mut().unwrap().remove("Stop");
+    fs::write(codex.join("hooks.json"), hooks_doc.to_string()).unwrap();
+    let up_json = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex", "--json"]);
+    assert!(up_json.status.success(), "upgrade --json failed: {}", text(&up_json));
+    let up_v: serde_json::Value = serde_json::from_slice(&up_json.stdout).unwrap();
+    assert_eq!(up_v["folders"][0]["nextStep"], "Approve hooks in Codex via /hooks", "{up_v}");
+    assert!(!trusted_list.exists(), "upgrade --json touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+
+    // Re-trigger a changed upgrade to verify text output carries the `/hooks` reminder too.
+    fs::write(codex.join("hooks.json"), hooks_doc.to_string()).unwrap();
+    let up_txt = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex"]);
+    assert!(up_txt.status.success(), "upgrade text failed: {}", text(&up_txt));
+    assert!(text(&up_txt).contains("/hooks"), "expected /hooks reminder in upgrade text: {}", text(&up_txt));
+    assert!(!trusted_list.exists(), "upgrade text touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
+
+    // 5. Default non-interactive install/update (IMPECCABLE_NO_CODEX_TRUST unset)
+    // NEVER silently trusts Codex hooks: it leaves trust untouched and tells an
+    // agent to ask the user once (naming `hooks trust`, `--trust-hooks`, `/hooks`).
+    b.env.remove("IMPECCABLE_NO_CODEX_TRUST");
+    let out = b.run_in(&project, &["update", "-y", "--user", "--providers=codex"]);
+    assert!(out.status.success(), "default update failed: {}", text(&out));
+    let out_text = text(&out);
+    assert!(
+        !trusted_list.exists() || fs::read_to_string(&trusted_list).unwrap_or_default().trim().is_empty(),
+        "default non-interactive update must not silently trust Codex hooks"
+    );
+    assert!(
+        out_text.contains("Ask the user once")
+            && out_text.contains("npx impeccable hooks trust")
+            && out_text.contains("--trust-hooks")
+            && out_text.contains("/hooks"),
+        "expected ask-once hook guidance: {out_text}"
+    );
+
+    // 5b. Explicit `impeccable hooks trust` respects IMPECCABLE_NO_CODEX_TRUST=1,
+    // and when unset trusts Impeccable's user-scope hooks cleanly.
+    b.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    let skipped = b.run_in(&project, &["hooks", "trust"]);
+    assert!(skipped.status.success(), "hooks trust under opt-out failed: {}", text(&skipped));
+    assert!(text(&skipped).contains("IMPECCABLE_NO_CODEX_TRUST"), "{}", text(&skipped));
+    assert!(
+        !trusted_list.exists() || fs::read_to_string(&trusted_list).unwrap_or_default().trim().is_empty(),
+        "hooks trust must honor IMPECCABLE_NO_CODEX_TRUST=1"
+    );
+
+    b.env.remove("IMPECCABLE_NO_CODEX_TRUST");
+    let trusted_cmd = b.run_in(&project, &["hooks", "trust"]);
+    assert!(trusted_cmd.status.success(), "hooks trust failed: {}", text(&trusted_cmd));
+    assert!(text(&trusted_cmd).contains("Codex: trusted"), "{}", text(&trusted_cmd));
+    let trusted_after_cmd = fs::read_to_string(&trusted_list).expect("hooks trust should trust Codex hooks");
+    assert!(trusted_after_cmd.contains(":post_tool_use:") && trusted_after_cmd.contains(":stop:"), "{trusted_after_cmd}");
+
+    // Once hooks are already trusted, a repeat update prints no redundant ask-once prompt.
+    let repeat = b.run_in(&project, &["update", "-y", "--user", "--providers=codex"]);
+    assert!(repeat.status.success(), "repeat update failed: {}", text(&repeat));
+    assert!(!text(&repeat).contains("Ask the user once"), "already-trusted hooks should not prompt again: {}", text(&repeat));
+
+    // Clearing trust and passing `--trust-hooks` explicitly trusts user-scope hooks on update.
+    fs::remove_file(&trusted_list).unwrap();
+    let explicit_flag = b.run_in(&project, &["update", "-y", "--user", "--providers=codex", "--trust-hooks"]);
+    assert!(explicit_flag.status.success(), "explicit --trust-hooks failed: {}", text(&explicit_flag));
+    let trusted_after_flag = fs::read_to_string(&trusted_list).expect("--trust-hooks should trust Codex hooks");
+    assert!(trusted_after_flag.contains(":post_tool_use:") && trusted_after_flag.contains(":stop:"), "{trusted_after_flag}");
+
+    // `loop connect --upgrade` still trusts Loop + user skill hooks when IMPECCABLE_NO_CODEX_TRUST is unset.
+    let up_default = b.run_in(&project, &["loop", "connect", "--upgrade", "--agent", "codex"]);
+    assert!(up_default.status.success(), "default upgrade failed: {}", text(&up_default));
+    let trusted_before = fs::read(&trusted_list).expect("default upgrade should trust Codex hooks");
+    let trusted_str = String::from_utf8_lossy(&trusted_before);
+    assert!(trusted_str.contains(":post_tool_use:") && trusted_str.contains(":stop:"), "{trusted_str}");
+
+    // 6. Teardown with IMPECCABLE_NO_CODEX_TRUST=1 (`loop disconnect` + `logout`):
+    // hooks are removed from hooks.json while existing trust entries stay byte-for-byte unchanged.
+    b.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    let disc = b.run_in(&project, &["loop", "disconnect"]);
+    assert!(disc.status.success(), "loop disconnect failed: {}", text(&disc));
+    assert_eq!(
+        fs::read(&trusted_list).unwrap(),
+        trusted_before,
+        "loop disconnect modified Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1"
+    );
+    let after_disc = fs::read_to_string(codex.join("hooks.json")).unwrap();
+    assert!(!after_disc.contains("loop-hook"), "Loop hooks should be removed on disconnect: {after_disc}");
+
+    // Seed a SessionStart hook and a file-backed sign-in, then run `logout` with IMPECCABLE_NO_CODEX_TRUST=1.
+    let mut hooks_v: serde_json::Value = serde_json::from_str(&after_disc).unwrap();
+    hooks_v["hooks"]["SessionStart"] = serde_json::json!([{
+        "hooks": [{
+            "type": "command",
+            "command": "IMPECCABLE_HOOK_HARNESS=codex '/tmp/fake-launcher' hook",
+            "timeout": 5
+        }]
+    }]);
+    fs::write(codex.join("hooks.json"), hooks_v.to_string()).unwrap();
+    let account = impeccable_account::config::Account {
+        issuer: ACCOUNT.into(),
+        home: PathBuf::from(&b.env["IMPECCABLE_HOME"]),
+    };
+    let store = impeccable_account::store::Store::new(&account);
+    let lock = store.lock().unwrap();
+    let state = impeccable_account::store::State {
+        taste: false,
+        schema: 1,
+        scopes: vec![],
+        issuer: ACCOUNT.into(),
+        generation: 1,
+        signed_in: true,
+        backend: impeccable_account::store::Backend::File,
+        token_endpoint: format!("{ACCOUNT}/oauth/token"),
+        revocation_endpoint: None,
+        login: 1,
+        signed_out_at: 0,
+        file_until_signed: false,
+        pending_file_cleanup: false,
+        keychain_migration_attempted: false,
+    };
+    let secret = impeccable_account::store::Secret {
+        generation: 1,
+        refresh_token: "rt".into(),
+        access_token: "at".into(),
+        access_expires_at: impeccable_account::session::now() + 3600,
+    };
+    store.save(&lock, &state, &secret).unwrap();
+    drop(lock);
+
+    let lo = b.run_in(&project, &["logout"]);
+    assert!(lo.status.success(), "logout failed: {}", text(&lo));
+    assert_eq!(
+        fs::read(&trusted_list).unwrap(),
+        trusted_before,
+        "logout modified Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1"
+    );
+    let after_lo = fs::read_to_string(codex.join("hooks.json")).unwrap();
+    assert!(
+        !after_lo.contains("IMPECCABLE_HOOK_HARNESS=codex"),
+        "SessionStart hook should be removed on logout: {after_lo}"
+    );
+}
+
+#[test]
+fn hooks_trust_enables_pending_hermes_plugin_on_explicit_opt_in() {
+    let mut b = Box::new("hermes-hooks-trust");
+    let hermes_home = b.home().join(".hermes");
+    let plugin_dir = hermes_home.join("plugins/impeccable-design-hook");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    for file in ["plugin.yaml", "__init__.py"] {
+        fs::write(plugin_dir.join(file), "# test plugin\n").unwrap();
+    }
+    let enabled_log = b.root.join("hermes-enabled.log");
+    script(
+        &b.root.join("bin/hermes"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = plugins ] && [ \"$2\" = enable ]; then\n  printf 'plugins:\\n  enabled:\\n    - %s\\n' \"$3\" > '{}/config.yaml'\nfi\nexit 0\n",
+            enabled_log.display(),
+            hermes_home.display(),
+        ),
+    );
+    b.env.insert("HERMES_HOME".into(), hermes_home.display().to_string());
+
+    // Explicit `impeccable hooks trust` enables the pending Hermes plugin.
+    let out = b.run_in(b.root.as_path(), &["hooks", "trust"]);
+    assert!(out.status.success(), "hooks trust failed: {}", text(&out));
+    assert!(text(&out).contains("Hermes: enabled"), "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(&enabled_log).unwrap().trim(),
+        "plugins enable impeccable-design-hook"
+    );
+
+    // Running `impeccable hooks trust` a second time reports nothing pending.
+    let again = b.run_in(b.root.as_path(), &["hooks", "trust"]);
+    assert!(again.status.success(), "second hooks trust failed: {}", text(&again));
+    assert!(
+        text(&again).contains("No pending Impeccable hooks need approval"),
+        "{}",
+        text(&again)
+    );
+}
+
+#[test]
+fn first_run_consolidates_owned_impeccable_bins_without_rewriting_mcp_configs() {
+    use sha2::{Digest, Sha256};
+
+    let mut b = every_agent("single-engine-consolidation", "0.2.8");
+    b.env.insert("IMPECCABLE_FORCE_ENGINE_CONSOLIDATION".into(), "1".into());
+    let cur = env!("CARGO_PKG_VERSION");
+    let exe_bytes = fs::read(env!("CARGO_BIN_EXE_impeccable")).unwrap();
+    let digest: String = Sha256::digest(&exe_bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    let manifest_path = b.root.join("engine-checksums.txt");
+    fs::write(&manifest_path, format!("{cur} impeccable-darwin-{arch} {digest}\n")).unwrap();
+    b.env.insert(
+        "IMPECCABLE_ENGINE_MANIFEST".into(),
+        manifest_path.display().to_string(),
+    );
+
+    let bin_dir = b.home().join(".impeccable/bin");
+    fs::create_dir_all(bin_dir.join("0.1.36")).unwrap();
+    fs::create_dir_all(bin_dir.join("0.1.41")).unwrap();
+    fs::write(bin_dir.join("0.1.36/impeccable"), b"old-36").unwrap();
+    fs::write(bin_dir.join("0.1.36/impeccable.verified"), "deadbeef 6\n").unwrap();
+    fs::write(bin_dir.join("0.1.41/impeccable"), b"old-41").unwrap();
+    script(&bin_dir.join("impeccable"), "#!/bin/sh\necho 'impeccable-engine 0.1.36'\n");
+    script(&bin_dir.join("mcp-engine"), "#!/bin/sh\necho 'impeccable-engine 0.1.36'\n");
+    fs::write(bin_dir.join("mcp"), "#!/bin/sh\nconnected_version='0.1.36'\n").unwrap();
+
+    // Codex config.toml still pointing at 0.1.36: must NOT be rewritten AND 0.1.36 must NOT be pruned.
+    let codex_cfg = b.home().join(".codex/config.toml");
+    let original_codex = format!(
+        "[mcp_servers.impeccable]\ncommand = \"{}\"\nargs = [\"mcp\"]\nstartup_timeout_sec = 45\n",
+        bin_dir.join("0.1.36/impeccable").display()
+    );
+    fs::write(&codex_cfg, &original_codex).unwrap();
+
+    // Run `agents running --json` first: must NOT trigger consolidation.
+    let running = b.run(&["agents", "running", "--json"]);
+    assert!(running.status.success(), "{}", text(&running));
+    assert!(bin_dir.join("0.1.41").is_dir(), "agents running must not run consolidation");
+
+    // Run a normal command (`loop status --json`): seeds current engine & refreshes mcp-engine/mcp with zero deletion.
+    let status = b.run(&["loop", "status", "--json"]);
+    assert!(status.status.success(), "{}", text(&status));
+
+    assert!(bin_dir.join(cur).join("impeccable").is_file(), "current version must be seeded");
+    assert!(bin_dir.join(cur).join("impeccable.verified").is_file(), "verified stamp must be written");
+    assert!(bin_dir.join(format!(".consolidated-{cur}")).is_file(), "consolidation stamp must be written");
+    assert!(bin_dir.join("0.1.36/impeccable").is_file(), "older version dirs are never deleted");
+    assert!(bin_dir.join("0.1.41/impeccable").is_file(), "older version dirs are never deleted");
+    assert!(bin_dir.join("impeccable").is_file(), "legacy bin is never deleted");
+    assert_eq!(fs::read(bin_dir.join("mcp-engine")).unwrap(), exe_bytes);
+    assert!(read(&bin_dir.join("mcp")).contains(&format!("connected_version='{cur}'")));
+    assert_eq!(read(&codex_cfg), original_codex, "MCP config must never be rewritten");
+}
+
+#[test]
+fn doctor_loop_status_and_update_report_stale_path_binary_without_deleting_it() {
+    let mut b = every_agent("stale-path-binary", "0.2.9");
+    let local_bin = b.home().join(".local/bin");
+    fs::create_dir_all(&local_bin).unwrap();
+    let stale_bin = local_bin.join("impeccable");
+    script(&stale_bin, "#!/bin/sh\necho 'impeccable-engine 0.1.30'\n");
+
+    let existing_path = b.env.get("PATH").cloned().unwrap_or_default();
+    b.env.insert(
+        "PATH".into(),
+        format!("{}:{existing_path}", local_bin.display()),
+    );
+    b.env.remove("IMPECCABLE_NO_PATH_PROBE");
+
+    // 1. `doctor --json` exposes staleBinaries and a stale-path-binary finding.
+    let doc_json = b.run(&["doctor", "--json"]);
+    assert!(doc_json.status.success(), "{}", text(&doc_json));
+    let v: serde_json::Value = serde_json::from_slice(&doc_json.stdout).unwrap();
+    let stale = v["staleBinaries"].as_array().expect("staleBinaries array");
+    assert_eq!(stale.len(), 1, "{v}");
+    assert_eq!(stale[0]["path"], stale_bin.display().to_string());
+    assert_eq!(stale[0]["version"], "0.1.30");
+    assert!(
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == "stale-path-binary"
+                && f["path"] == stale_bin.display().to_string()
+                && f["summary"].as_str().is_some_and(|s| s.contains("0.1.30"))),
+        "{v}"
+    );
+
+    // 2. `doctor` text output warns with exact path and version.
+    let doc_text = b.run(&["doctor"]);
+    assert!(doc_text.status.success(), "{}", text(&doc_text));
+    let doc_out = String::from_utf8_lossy(&doc_text.stdout);
+    assert!(doc_out.contains("stale-path-binary"), "{doc_out}");
+    assert!(doc_out.contains(&stale_bin.display().to_string()), "{doc_out}");
+    assert!(doc_out.contains("0.1.30"), "{doc_out}");
+
+    // 3. `loop status --json` exposes staleBinaries + signInNeeded: null.
+    let ls_json = b.run(&["loop", "status", "--json"]);
+    assert!(ls_json.status.success(), "{}", text(&ls_json));
+    let lsv: serde_json::Value = serde_json::from_slice(&ls_json.stdout).unwrap();
+    assert_eq!(lsv["signedIn"], false, "{lsv}");
+    assert!(lsv["signInNeeded"].is_null(), "{lsv}");
+    let ls_stale = lsv["staleBinaries"].as_array().expect("staleBinaries array");
+    assert_eq!(ls_stale.len(), 1, "{lsv}");
+    assert_eq!(ls_stale[0]["path"], stale_bin.display().to_string());
+    assert_eq!(ls_stale[0]["version"], "0.1.30");
+
+    // 4. `loop status` text output warns too.
+    let ls_text = b.run(&["loop", "status"]);
+    assert!(ls_text.status.success(), "{}", text(&ls_text));
+    let ls_out = String::from_utf8_lossy(&ls_text.stdout);
+    assert!(ls_out.contains(&stale_bin.display().to_string()), "{ls_out}");
+    assert!(ls_out.contains("0.1.30"), "{ls_out}");
+
+    // 5. Never auto-deleted outside ~/.impeccable.
+    assert!(stale_bin.is_file(), "stale PATH binary must never be auto-deleted");
+}
+
+#[test]
+fn loop_connect_mcp_only_wires_every_claude_account_and_registers_browser_host() {
+    // Catches sibling Claude Code accounts (~/.claude-b, ~/.claude-c) keeping the
+    // remote HTTP MCP entry (or missing impeccable) so none of their sessions get local browser_*
+    // tools, or loop connect skipping Chrome native-messaging host registration.
+    let mut b = Box::new("claude-multi-mcp");
+    b.env.remove("CI");
+
+    let default_claude = b.home().join(".claude");
+    let claude_b = b.home().join(".claude-b");
+    let claude_c = b.home().join(".claude-c");
+    let claude_empty = b.home().join(".claude-empty");
+    let claude_notes = b.home().join(".claude-notes");
+    let claude_custom = b.home().join(".claude-custom");
+    fs::create_dir_all(&default_claude).unwrap();
+    fs::create_dir_all(&claude_b).unwrap();
+    fs::create_dir_all(&claude_c).unwrap();
+    fs::create_dir_all(&claude_empty).unwrap();
+    fs::create_dir_all(&claude_notes).unwrap();
+    fs::create_dir_all(&claude_custom).unwrap();
+    // A folder holding only CLAUDE.md isn't an account; leave it alone.
+    fs::write(claude_notes.join("CLAUDE.md"), "# notes only\n").unwrap();
+    // A sibling holding a custom wrapper whose binary starts with `impeccable` stays untouched.
+    let custom_wrapper = r#"{"mcpServers":{"impeccable":{"type":"stdio","command":"/opt/impeccable-proxy","args":["mcp"]}}}"#;
+    fs::write(claude_custom.join(".claude.json"), custom_wrapper).unwrap();
+    // A symlink pointing outside HOME must never be written.
+    let outside = b.root.join("outside-claude");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("settings.json"), "{}\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, b.home().join(".claude-link")).unwrap();
+
+    fs::write(
+        b.home().join(".claude.json"),
+        r#"{"mcpServers":{"impeccable-staging":{"type":"http","url":"https://api.impeccable-staging.style/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        claude_b.join(".claude.json"),
+        r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"},"impeccable-staging":{"type":"http","url":"https://api.impeccable-staging.style/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::write(claude_c.join("settings.json"), "{}\n").unwrap();
+
+    // Seed a Chrome profile + verified cached engine so native-host registration runs.
+    let chrome = if cfg!(target_os = "macos") {
+        b.home().join("Library/Application Support/Google/Chrome")
+    } else {
+        b.home().join(".config/google-chrome")
+    };
+    fs::create_dir_all(&chrome).unwrap();
+    let eng_dir = b.home().join(".impeccable/bin/0.1.49");
+    fs::create_dir_all(&eng_dir).unwrap();
+    let eng_bin = eng_dir.join("impeccable");
+    script(&eng_bin, "#!/bin/sh\nexit 0\n");
+    fs::write(
+        eng_dir.join("impeccable.verified"),
+        format!("sha {}\n", fs::metadata(&eng_bin).unwrap().len()),
+    )
+    .unwrap();
+
+    let out = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    let launcher = b.launcher();
+    for path in [
+        b.home().join(".claude.json"),
+        claude_b.join(".claude.json"),
+        claude_c.join(".claude.json"),
+    ] {
+        let v: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+        assert_eq!(v["mcpServers"]["impeccable"]["type"], "stdio", "{path:?}: {v}");
+        assert_eq!(v["mcpServers"]["impeccable"]["command"], launcher, "{path:?}: {v}");
+        assert_eq!(v["mcpServers"]["impeccable"]["args"], serde_json::json!(["mcp"]), "{path:?}: {v}");
+        assert_eq!(
+            v["mcpServers"]["impeccable"]["env"]["IMPECCABLE_ACCOUNT_URL"],
+            "https://api.impeccable.style",
+            "{path:?}: {v}"
+        );
+    }
+    // Other servers (such as impeccable-staging) stay untouched.
+    let top_default: serde_json::Value = serde_json::from_str(&read(&b.home().join(".claude.json"))).unwrap();
+    assert_eq!(
+        top_default["mcpServers"]["impeccable-staging"]["url"],
+        "https://api.impeccable-staging.style/mcp"
+    );
+    let top_b: serde_json::Value = serde_json::from_str(&read(&claude_b.join(".claude.json"))).unwrap();
+    assert_eq!(
+        top_b["mcpServers"]["impeccable-staging"]["url"],
+        "https://api.impeccable-staging.style/mcp"
+    );
+    // Unrelated empty, CLAUDE.md-only, outside-HOME symlink, and custom-wrapper siblings stay untouched.
+    assert!(!claude_empty.join(".claude.json").exists());
+    assert!(!claude_notes.join(".claude.json").exists());
+    assert!(!outside.join(".claude.json").exists());
+    assert_eq!(read(&claude_custom.join(".claude.json")), custom_wrapper);
+    // Chrome's native-messaging host manifest is registered alongside MCP setup.
+    #[cfg(unix)]
+    {
+        assert!(b.home().join(".impeccable/browser/host").is_file());
+        assert!(chrome.join("NativeMessagingHosts/style.impeccable.browser.json").is_file());
+    }
+
+    // Running with CLAUDE_CONFIG_DIR=$HOME/.claude writes BOTH $HOME/.claude/.claude.json AND $HOME/.claude.json.
+    fs::write(
+        b.home().join(".claude.json"),
+        r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#,
+    )
+    .unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), default_claude.display().to_string());
+    let out2 = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out2.status.success(), "{}", text(&out2));
+    let replaced_default: serde_json::Value = serde_json::from_str(&read(&b.home().join(".claude.json"))).unwrap();
+    assert_eq!(replaced_default["mcpServers"]["impeccable"]["type"], "stdio");
+    let replaced_dir: serde_json::Value = serde_json::from_str(&read(&default_claude.join(".claude.json"))).unwrap();
+    assert_eq!(replaced_dir["mcpServers"]["impeccable"]["type"], "stdio");
+
+    // Under CI, sibling accounts are not rewritten.
+    let remote_only = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#;
+    fs::write(claude_b.join(".claude.json"), remote_only).unwrap();
+    b.env.insert("CI".into(), "true".into());
+    b.env.remove("CLAUDE_CONFIG_DIR");
+    let out3 = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out3.status.success(), "{}", text(&out3));
+    assert_eq!(read(&claude_b.join(".claude.json")), remote_only);
+}
+
+#[test]
+fn loop_connect_isolated_home_never_touches_sibling_claude_accounts() {
+    let mut b = Box::new("claude-isolated-mcp");
+    let isolated_imp = b.root.join("isolated-impeccable");
+    let isolated_claude = b.root.join("isolated-claude");
+    let sibling = b.home().join(".claude-b");
+    fs::create_dir_all(&isolated_imp).unwrap();
+    fs::create_dir_all(&isolated_claude).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    let untouched = r#"{"mcpServers":{"impeccable":{"type":"http","url":"https://api.impeccable.style/mcp"}}}"#;
+    fs::write(sibling.join(".claude.json"), untouched).unwrap();
+
+    b.env.insert("IMPECCABLE_HOME".into(), isolated_imp.display().to_string());
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), isolated_claude.display().to_string());
+
+    let out = b.run(&["loop", "connect", "--mcp-only", "--agent", "claude"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(isolated_claude.join(".claude.json").is_file());
+    assert_eq!(read(&sibling.join(".claude.json")), untouched);
+}
+
+#[test]
+fn loop_connect_taste_warns_and_session_hook_skips_when_sign_in_lacks_taste_read() {
+    let mut b = Box::new("taste-missing-scope");
+    b.install_loop();
+    let claude = b.home().join(".claude");
+    fs::create_dir_all(&claude).unwrap();
+    b.env.insert("CLAUDE_CONFIG_DIR".into(), claude.display().to_string());
+    b.env.insert("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into());
+    let account = impeccable_account::config::Account::from_env(&b.env).unwrap();
+    impeccable_account::store::private_dir(&account.dir()).unwrap();
+    let state = serde_json::json!({
+        "taste": false,
+        "schema": 1,
+        "scopes": ["account:read", "rules:read"],
+        "issuer": account.issuer,
+        "generation": 1,
+        "signed_in": true,
+        "backend": "file",
+        "token_endpoint": format!("{}/oauth/token", account.issuer),
+        "login": 1,
+        "signed_out_at": 0
+    });
+    impeccable_account::store::write_private(
+        &account.dir().join("state.json"),
+        state.to_string().as_bytes(),
+    )
+    .unwrap();
+
+    // Plain `loop connect` must not nag about Taste when the active sign-in lacks taste:read.
+    let plain = b.run(&["loop", "connect", "--agent", "claude"]);
+    assert!(plain.status.success(), "{}", text(&plain));
+    assert!(!text(&plain).contains("loop connect --taste"), "{}", text(&plain));
+
+    // Explicit `loop connect --taste` warns clearly, and SessionStart skips the taste.get line.
+    let explicit = b.run(&["loop", "connect", "--agent", "claude", "--taste"]);
+    assert!(explicit.status.success(), "{}", text(&explicit));
+    let out = text(&explicit);
+    assert!(out.contains("Taste: warning"), "{out}");
+    assert!(out.contains("does not include Taste yet"), "{out}");
+
+    b.env.insert("IMPECCABLE_HOOK_HARNESS".into(), "claude".into());
+    let hook = b.run_with_stdin(&["hook"], b"{\"hook_event_name\":\"SessionStart\"}");
+    assert!(hook.status.success(), "{}", text(&hook));
+    let hook_out = String::from_utf8_lossy(&hook.stdout);
+    assert!(!hook_out.contains(TASTE_LINE), "{hook_out}");
+    assert!(hook_out.contains("Ask the person through Loop:"), "{hook_out}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn loop_connect_status_and_upgrade_work_when_loop_lives_in_system_applications() {
+    let mut b = Box::new("loop-in-system-applications");
+    let sys_apps = b.root.join("system-applications");
+    let macos = sys_apps.join("Impeccable Loop.app/Contents/MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    let sys_helper = macos.join("loop-hook");
+    script(&sys_helper, "#!/bin/sh\nexit 0\n");
+    fs::write(
+        sys_apps.join("Impeccable Loop.app/Contents/Info.plist"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.3.0</string></dict></plist>\n",
+    )
+    .unwrap();
+    b.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), sys_apps.display().to_string());
+
+    // `loop status --json` sees Loop in /Applications without ~/Applications existing.
+    assert!(!b.home().join("Applications/Impeccable Loop.app").exists());
+    let status_out = b.run(&["loop", "status", "--json"]);
+    assert!(status_out.status.success(), "{}", text(&status_out));
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["loop"]["installed"], true);
+    assert_eq!(status_json["loop"]["version"], "0.3.0");
+
+    // `loop connect --json` connects Claude Code and Codex using the /Applications helper.
+    let connect_out = b.run(&["loop", "connect", "--json", "--no-taste"]);
+    assert!(connect_out.status.success(), "{}", text(&connect_out));
+    let connect_json: serde_json::Value = serde_json::from_slice(&connect_out.stdout).unwrap();
+    assert_eq!(connect_json["ok"], true);
+    let claude_settings = read(&b.home().join(".claude/settings.json"));
+    assert!(
+        claude_settings.contains(&sys_helper.display().to_string()),
+        "Claude hooks should point to /Applications helper:\n{claude_settings}"
+    );
+    let codex_hooks = read(&b.home().join(".codex/hooks.json"));
+    assert!(
+        codex_hooks.contains(&sys_helper.display().to_string()),
+        "Codex hooks should point to /Applications helper:\n{codex_hooks}"
+    );
+
+    // Moving Loop from ~/Applications into /Applications: `loop connect --upgrade --json` rewrites hooks to /Applications.
+    let mut moved = Box::new("loop-moved-to-system-applications");
+    moved.install_loop_version("0.3.0");
+    assert!(moved.run(&["loop", "connect", "--json", "--no-taste"]).status.success());
+    let moved_sys_apps = moved.root.join("system-applications");
+    fs::create_dir_all(&moved_sys_apps).unwrap();
+    fs::rename(
+        moved.home().join("Applications/Impeccable Loop.app"),
+        moved_sys_apps.join("Impeccable Loop.app"),
+    )
+    .unwrap();
+    moved.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), moved_sys_apps.display().to_string());
+    moved.env.insert("IMPECCABLE_NO_CODEX_TRUST".into(), "1".into());
+    // Before upgrade: `loop status` flags stale hooks (`hooks: false`) and `loop connect --check` flags needed rewrites.
+    let stale_status_out = moved.run(&["loop", "status", "--json"]);
+    assert!(stale_status_out.status.success(), "{}", text(&stale_status_out));
+    let stale_status: serde_json::Value = serde_json::from_slice(&stale_status_out.stdout).unwrap();
+    let stale_claude = stale_status["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "claude")
+        .unwrap();
+    assert_eq!(stale_claude["hooks"], false, "moved Loop must not report stale ~/Applications hooks as active");
+    let check_out = moved.run(&["loop", "connect", "--check", "--json"]);
+    assert!(check_out.status.success(), "{}", text(&check_out));
+    let check_json: serde_json::Value = serde_json::from_slice(&check_out.stdout).unwrap();
+    let check_claude = check_json["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["agent"] == "claude" && f["skipped"] == false)
+        .unwrap();
+    assert!(
+        !check_claude["added"].as_array().unwrap().is_empty(),
+        "--check must flag hooks still pointing at ~/Applications after Loop moved: {check_json}"
+    );
+    let upgrade_out = moved.run(&["loop", "connect", "--upgrade", "--json"]);
+    assert!(upgrade_out.status.success(), "{}", text(&upgrade_out));
+    let upgraded_claude = read(&moved.home().join(".claude/settings.json"));
+    let upgraded_codex = read(&moved.home().join(".codex/hooks.json"));
+    let moved_helper = moved_sys_apps.join("Impeccable Loop.app/Contents/MacOS/loop-hook");
+    assert!(
+        upgraded_claude.contains(&moved_helper.display().to_string())
+            && !upgraded_claude.contains(&moved.home().join("Applications/Impeccable Loop.app").display().to_string()),
+        "upgrade should migrate Claude hooks from ~/Applications to /Applications:\n{upgraded_claude}"
+    );
+    assert!(
+        upgraded_codex.contains(&moved_helper.display().to_string())
+            && !upgraded_codex.contains(&moved.home().join("Applications/Impeccable Loop.app").display().to_string()),
+        "upgrade should migrate Codex hooks from ~/Applications to /Applications:\n{upgraded_codex}"
+    );
+    // After upgrade: both `loop status` and `loop connect --check` report clean hooks.
+    let fresh_status_out = moved.run(&["loop", "status", "--json"]);
+    assert!(fresh_status_out.status.success(), "{}", text(&fresh_status_out));
+    let fresh_status: serde_json::Value = serde_json::from_slice(&fresh_status_out.stdout).unwrap();
+    let fresh_claude = fresh_status["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "claude")
+        .unwrap();
+    assert_eq!(fresh_claude["hooks"], true, "after upgrade, /Applications hooks read active");
+    let post_check_out = moved.run(&["loop", "connect", "--check", "--json"]);
+    assert!(post_check_out.status.success(), "{}", text(&post_check_out));
+    let post_check: serde_json::Value = serde_json::from_slice(&post_check_out.stdout).unwrap();
+    let post_claude = post_check["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["agent"] == "claude" && f["skipped"] == false)
+        .unwrap();
+    assert!(
+        post_claude["added"].as_array().unwrap().is_empty(),
+        "after upgrade, --check should report no pending hook rewrites: {post_check}"
+    );
 }

@@ -257,16 +257,20 @@ pub fn dir(env: &HashMap<String, String>) -> Option<PathBuf> {
 pub struct Presence {
     file: PathBuf,
     record: Value,
+    served_tools: bool,
+    authenticated: Option<bool>,
 }
 
 impl Presence {
     pub fn start(env: &HashMap<String, String>, harness: &str, cwd: &Path) -> Option<Presence> {
+        let issuer = impeccable_account::config::Account::from_env(env).ok()?.issuer;
         let procs = snapshot();
         let me = procs.get(&std::process::id())?;
         let parent = harness_process(&procs, me.pid);
         let repo = impeccable_account::repo::repo_key(&cwd.display().to_string(), env);
         let record = json!({
             "v": 1,
+            "issuer": issuer,
             "pid": me.pid,
             "start": me.start,
             "parent": parent.map(|p| json!({ "pid": p.pid, "start": p.start })),
@@ -278,7 +282,7 @@ impl Presence {
             "since": now(),
         });
         let dir = dir(env)?;
-        let presence = Presence { file: dir.join(format!("{}.json", me.pid)), record };
+        let presence = Presence { file: dir.join(format!("{}.json", me.pid)), record, served_tools: false, authenticated: None };
         presence.save(&dir).then_some(presence)
     }
 
@@ -291,6 +295,32 @@ impl Presence {
         self.record["from"] = json!(from);
         if let Some(dir) = self.file.parent().map(Path::to_path_buf) {
             self.save(&dir);
+        }
+    }
+
+    /// Remember an OK/Auth answer; list delivery alone is not an authentication check.
+    pub fn tools(&mut self, authenticated: bool) {
+        self.authenticated = Some(authenticated);
+        self.save_tools();
+    }
+
+    /// Only lists actually answered to this agent count; a background refresh is not a served list.
+    pub fn served_tools(&mut self, service_tools: bool) {
+        self.served_tools = service_tools;
+        self.save_tools();
+    }
+
+    fn save_tools(&mut self) {
+        let status = match self.authenticated {
+            None => return,
+            Some(false) => "signed_out",
+            Some(true) if self.served_tools => "signed_in",
+            Some(true) => "not_listed",
+        };
+        self.record["tools"] = json!(status);
+        self.record["tools_at"] = json!(now());
+        if let Some(dir) = self.file.parent() {
+            self.save(dir);
         }
     }
 
@@ -336,7 +366,6 @@ fn display_name(r: &Value) -> String {
 fn harness_display_label(harness: &str) -> &str {
     match harness {
         "cursor" | "cursor-vscode" | "cursor-agent" | "Cursor" => "Grok Build",
-        "grok" | "grok-build" => "Grok Build TUI",
         "claude-code" | "claude" => "Claude Code",
         "codex" | "codex-mcp-client" => "Codex",
         "antigravity" | "antigravity-client" => "Antigravity",
@@ -446,6 +475,8 @@ pub(crate) fn agents_with_loop(
     }
     let mut parents = Vec::new();
     let mut cursor_app_mcp_alive = false;
+    let mut cursor_tools = None;
+    let mut antigravity_tools = None;
     let mut antigravity_app_mcp_alive = false;
     let mut antigravity_app_unnamed_mcp_keys = std::collections::HashSet::new();
     for (path, r) in records {
@@ -456,7 +487,9 @@ pub(crate) fn agents_with_loop(
             .and_then(|p| u32::try_from(p).ok())
             .filter(|&p| p > 0)
             .and_then(|pp| procs.get(&pp))
-            .filter(|p| r["parent"]["start"].as_str().is_some_and(|s| !s.is_empty() && s == p.start));
+            .filter(|p| {
+                r["parent"]["start"].as_str().is_some_and(|s| !s.is_empty() && s == p.start)
+            });
         let Some(self_proc) = self_proc else {
             let _ = std::fs::remove_file(&path);
             continue;
@@ -469,15 +502,17 @@ pub(crate) fn agents_with_loop(
         let key = format!("{pid}@{}", r["start"].as_str().unwrap_or(""));
         if r["harness"].as_str() == Some("cursor-vscode") {
             cursor_app_mcp_alive = true;
+            cursor_tools = Some(r.clone());
         }
         if is_antigravity_app_process(&parent_proc.args) {
             antigravity_app_mcp_alive = true;
             if r["from"].as_str().and_then(clean_name).is_none() {
+                antigravity_tools = Some(r.clone());
                 antigravity_app_unnamed_mcp_keys.insert(key.clone());
             }
         }
         parents.push(parent_proc.pid);
-        out.push(json!({
+        let mut row = json!({
             "key": key,
             "name": display_name(&r),
             "harness": r["harness"],
@@ -487,13 +522,20 @@ pub(crate) fn agents_with_loop(
             "parent": r["parent"],
             "since": r["since"],
             "connected": true,
-        }));
+        });
+        for field in ["issuer", "tools", "tools_at"] {
+            if let Some(value) = r.get(field) {
+                row[field] = value.clone();
+            }
+        }
+        out.push(row);
     }
     let mut repos_by_cwd: HashMap<String, Option<(String, Option<String>)>> = HashMap::new();
     let mut emit_app_records = |app_records: Vec<Value>,
                                 harness: &str,
                                 is_host: fn(&[String]) -> bool,
-                                connected: bool|
+                                connected: bool,
+                                tools: Option<&Value>|
      -> bool {
         let mut emitted = false;
         let mut seen_sessions = std::collections::HashSet::new();
@@ -526,7 +568,7 @@ pub(crate) fn agents_with_loop(
                     .or_insert_with(|| impeccable_account::repo::repo_key(c, env))
                     .clone()
             });
-            out.push(json!({
+            let mut row = json!({
                 "key": format!("{harness}:{session}"),
                 "name": harness,
                 "harness": harness,
@@ -536,17 +578,28 @@ pub(crate) fn agents_with_loop(
                 "parent": { "pid": proc.pid, "start": proc.start },
                 "since": null,
                 "connected": connected,
-            }));
+            });
+            if let Some(tools) = tools {
+                for field in ["issuer", "tools", "tools_at"] {
+                    if let Some(value) = tools.get(field) {
+                        row[field] = value.clone();
+                    }
+                }
+            }
+            out.push(row);
             emitted = true;
         }
         emitted
     };
-    let cursor_app_emitted = emit_app_records(cursor_app_records, "cursor", is_cursor_app_process, cursor_app_mcp_alive);
+    let cursor_app_emitted = emit_app_records(cursor_app_records, "cursor", is_cursor_app_process, cursor_app_mcp_alive,
+        cursor_tools.as_ref(),
+    );
     let antigravity_app_emitted = emit_app_records(
         antigravity_app_records,
         "antigravity",
         is_antigravity_app_process,
         antigravity_app_mcp_alive,
+        antigravity_tools.as_ref(),
     );
     // Cursor.app runs one shared `impeccable mcp` (`cursor-vscode`) for every chat. Once open
     // `cursor-app` chat records are joined onto it, drop the raw shared MCP row so Loop and
@@ -792,8 +845,6 @@ mod tests {
         assert_eq!(harness_display_label("cursor"), "Grok Build");
         assert_eq!(harness_display_label("cursor-vscode"), "Grok Build");
         assert_eq!(harness_display_label("cursor-agent"), "Grok Build");
-        assert_eq!(harness_display_label("grok"), "Grok Build TUI");
-        assert_eq!(harness_display_label("grok-build"), "Grok Build TUI");
         assert_eq!(harness_display_label("antigravity-client"), "Antigravity");
     }
 
@@ -915,7 +966,8 @@ mod tests {
                 "v": 1, "pid": 702, "start": mcp_lstart,
                 "parent": { "pid": 701, "start": server_lstart },
                 "harness": "antigravity-client", "session": null, "from": null,
-                "cwd": "/", "repo": null, "since": mcp_sec
+                "cwd": "/", "repo": null, "since": mcp_sec,
+                "tools": "signed_in", "tools_at": 42, "issuer": "https://api.impeccable-staging.style"
             })
             .to_string(),
         )
@@ -926,7 +978,8 @@ mod tests {
                 "v": 1, "pid": 703, "start": mcp_lstart,
                 "parent": { "pid": 701, "start": server_lstart },
                 "harness": "antigravity-client", "session": null, "from": "ia-simplify",
-                "cwd": repo_a.display().to_string(), "repo": null, "since": mcp_sec
+                "cwd": repo_a.display().to_string(), "repo": null, "since": mcp_sec,
+                "tools": "not_listed", "tools_at": 43, "issuer": "https://api.impeccable.style"
             })
             .to_string(),
         )
@@ -942,6 +995,15 @@ mod tests {
         );
         assert!(loop_dir.join("antigravity-sess-closed.json").exists());
         assert!(loop_dir.join("antigravity-sess-stale.json").exists());
+
+        let joined = online.iter().find(|a| a["key"] == "antigravity:sess-1").unwrap();
+        assert_eq!(joined["tools"], "signed_in", "chat uses the unnamed shared MCP");
+        assert_eq!(joined["tools_at"], 42);
+        assert_eq!(joined["issuer"], "https://api.impeccable-staging.style");
+        let named = online.iter().find(|a| a["pid"] == 703).unwrap();
+        assert_eq!(named["tools"], "not_listed", "named session keeps its own tools state");
+        assert_eq!(named["tools_at"], 43);
+        assert_eq!(named["issuer"], "https://api.impeccable.style");
 
         // Without open `antigravity-app` Loop records, the unnamed app MCP (702) stays listed as fallback.
         let empty_loop = root.join("loop-empty");
@@ -1097,13 +1159,15 @@ mod tests {
                 "v": 1, "pid": 600, "start": mcp_lstart,
                 "parent": { "pid": 599, "start": mcp_lstart },
                 "harness": "cursor-vscode", "session": null, "from": null,
-                "cwd": "/", "repo": null, "since": mcp_sec
+                "cwd": "/", "repo": null, "since": mcp_sec,
+                "issuer": "https://api.impeccable-staging.style"
             })
             .to_string(),
         )
         .unwrap();
         let online = agents_with_loop(Some(&running_dir), Some(&loop_dir), &env, || procs.clone());
         assert_eq!(online.len(), 2, "{online:?}");
+        assert!(online.iter().all(|a| a["issuer"] == "https://api.impeccable-staging.style"));
         assert!(online.iter().all(|a| a["connected"] == true && a["harness"] == "cursor"), "{online:?}");
         // key_in resolves each single-chat host to its session key (matching `--url`).
         assert_eq!(key_in(&online, 501).as_deref(), Some("cursor:sess-agents"));
@@ -1128,6 +1192,7 @@ mod tests {
         assert_eq!(fallback.len(), 1, "{fallback:?}");
         assert_eq!(fallback[0]["harness"], "cursor-vscode");
         assert_eq!(fallback[0]["connected"], true);
+        assert_eq!(fallback[0]["issuer"], "https://api.impeccable-staging.style");
 
         let _ = std::fs::remove_dir_all(&root);
     }

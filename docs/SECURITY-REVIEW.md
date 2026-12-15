@@ -13,7 +13,7 @@ Most of what a whole-repo scan reads is not that. Exclude these paths, or triage
 | `tests/` | Test suites, the oracle cases (about 1,800 files) and HTML fixtures written to contain the patterns the detector flags |
 | `crates/*/tests/`, `crates/*/examples/`, `crates/wasm/tools/` | Rust integration tests, examples, and developer scripts |
 | `demos/` | Demo pages |
-| `.agent/`, `.agents/`, `.claude/`, `.cursor/`, `.devin/`, `.dsh/`, `.gemini/`, `.github/skills/`, `.grok/`, `.hermes/`, `.kiro/`, `.omp/`, `.opencode/`, `.pi/`, `.qoder/`, `.rovodev/`, `.trae/`, `.trae-cn/`, `.veto/`, `.vibe/`, `plugin/`, `cursor-plugin/`, `workspace/custom-skills/` | Generated copies of `skill/`, one per agent harness. `live-browser.js` alone is tracked 24 times, so one pattern there becomes 24 findings |
+| `.agent/`, `.agents/`, `.claude/`, `.cursor/`, `.devin/`, `.dsh/`, `.gemini/`, `.github/skills/`, `.hermes/`, `.kiro/`, `.omp/`, `.opencode/`, `.pi/`, `.qoder/`, `.rovodev/`, `.trae/`, `.trae-cn/`, `.veto/`, `.vibe/`, `plugin/`, `cursor-plugin/`, `workspace/custom-skills/` | Generated copies of `skill/`, one per agent harness. `live-browser.js` alone is tracked 23 times, so one pattern there becomes 23 findings |
 | `crates/live/assets/detect-antipatterns-browser.js`, `crates/context/assets/component-review.js`, `skill/scripts/modern-screenshot.umd.js` | Generated or vendored bundles. Review their sources (`browser-bundle/`, `ui/component-review/`) instead |
 
 Scan `skill/`, `crates/*/src/`, `cli/`, `ui/`, and `extension/` (without the generated `extension/detector/`).
@@ -38,7 +38,8 @@ The rest are false positives:
 
 - The live server's `/source` route is token-gated, refuses `..`, resolves symlinks on both the project root and the target, and compares relative paths, so a sibling directory such as `project-backup` does not pass as `project`.
 - Annotation screenshots are named from an event id that must match `[A-Za-z0-9_-]{1,64}`.
-- Manual edits from the live page write only to files inside the project root, and never to generated files.
+- Manual edits from the live page write only to files inside the project root, and never to generated files. A `sourceHint` from the page reaches the agent only when its file exists inside the root. The page's own markup is passed on as text, and the applier is told to edit only inside the root.
+- Commands the agent runs carry page, repository and user text as single-quoted literals. `impeccable.cmd` parses the line again and cmd has no single quotes, so on Windows the value is double-quoted, and one that cannot be spelled safely is left out of the printed command.
 - The static servers used for capture and snapshots refuse percent-encoded separators, `..`, drive letters, and symlinks, and serve only an explicit list of files.
 - `impeccable install` and `update` verify the skill ZIP's Ed25519 signature before extracting it, and extraction refuses entries that resolve outside the staging directory and never creates symlinks.
 - The launcher and the npm shim name their cache directory after the shipped `VERSION` and check every engine download against `engine-checksums.txt`.
@@ -56,6 +57,21 @@ Everything else that makes a request falls into one of four groups:
 - **Loopback only:** the dev-server probe, `detect --cdp` (refuses non-loopback endpoints), and the live page's calls back to its own server.
 
 No local server exposes a route that fetches a URL taken from a request.
+
+## Agent context directives
+
+When you invoke the skill, `SKILL.md` instructs your agent to run `impeccable context` once to load project files (`PRODUCT.md`, `DESIGN.md`, surface briefs) and short routing directives. Lifecycle hooks (`SessionStart`, `PostToolUse`, `Stop`) never emit these directives; they appear only in `impeccable context` output, defined in `crates/context/src/context_cli.rs` and specified in [docs/CLI-CONTRACT.md](CLI-CONTRACT.md).
+
+None of these directives instruct a model to ignore its system prompt or bypass harness permission prompts. The full set of directives `impeccable context` can emit is:
+
+- `TARGET_SELECTION_REQUIRED` / `MONOREPO_TARGET_REQUIRED`: asks the user which workspace app to target in a monorepo.
+- `NO_PRODUCT_MD` / `INCUMBENT_WORLD_UNDOCUMENTED` / `WORLD_DISCOVERY_REQUIRED` / `SEEDED_WORLD` / `PLATFORM_TARGET_WEB` / `SURFACE_CONTEXT_AVAILABLE` / `RESOLVED_CONTEXT` / `CONTEXT_STALE` / `WARNING`: reports which project files and platform rules exist in the workspace (or flags an unrecognized `## Platform` value).
+- `MANUAL_DETECTOR_REQUIRED` / `INSTRUMENTS` / `IMAGE_GEN_AVAILABLE`: reports whether an automatic hook, measurement tools, or an optional image-generation fallback are available.
+- `OPENAI_PLUGIN_WEB` / `OPENAI_PLUGIN_LOCAL_HOOKS_OFFER` (OpenAI Codex plugin installs only): on web/sandboxed hosts, notes that local hooks are unavailable; on local Codex hosts without hooks yet, asks the agent to offer hook installation once and request explicit user permission to run `npx -y <pkg> hooks install-codex` (leaving Codex's own `/hooks` trust prompt to the user), with undo and decline commands.
+- `UPDATE_AVAILABLE`: surfaces an optional skill-update notice.
+- `PLAN` / `FOUNDATIONS_CONNECT` / `LOOP_ROUND` / `HOW_WE_BUILD` / `YOUR_TASTE` / `TASTE_SETTLED` / `TASTE_APPLY` (only when signed in with cached account data): reports the person's active plan, Loop/Foundations links, and standing preferences.
+
+Previously, `impeccable context` also emitted `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` directives; both have been removed completely so `context` never injects instructions about harness autonomy defaults or subagent consent.
 
 ## Fixed in source, shipping next
 
