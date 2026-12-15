@@ -1771,12 +1771,17 @@ impl Service {
         };
         let url = format!("{}/mcp", account.issuer);
         // Never a Keychain dialog from a process an agent started: a secret that needs one reads as signed out.
+        let login_before = self.signed_in_as();
         let mut session = match Session::load_quietly(&account) {
             Ok(s) => s,
-            Err(SessionError::NotSignedIn | SessionError::Expired) => return (Err(Failure::Auth), None),
+            Err(SessionError::NotSignedIn | SessionError::Expired) => {
+                // Carry the login observed before the failed quiet load so an unreadable or
+                // expired secret for the current sign-in updates presence to `signed_out`
+                // instead of leaving a stale `signed_in`, without overwriting a newer login.
+                return (Err(Failure::Auth), login_before);
+            }
             Err(e) => return (Err(Failure::Other(e.to_string())), None),
         };
-        let used_login = Some(session.state.login);
         let instance = self.inbox.get().and_then(|c| c.instance());
         let project = self.project_key();
         let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
@@ -1797,7 +1802,7 @@ impl Service {
                 let login = session.state.login;
                 if let Some(taste_scope) = required_taste_scope(request) {
                     if self.is_ungranted(login, taste_scope) {
-                        return (Err(Failure::Unavailable(unavailable_scope_message(request))), used_login);
+                        return (Err(Failure::Unavailable(unavailable_scope_message(request))), Some(login));
                     }
                     match impeccable_account::scope_offered(
                         &account,
@@ -1806,12 +1811,12 @@ impl Service {
                     ) {
                         Some(false) => {
                             self.remember_ungranted(login, taste_scope, None);
-                            return (Err(Failure::Unavailable(unavailable_scope_message(request))), used_login);
+                            return (Err(Failure::Unavailable(unavailable_scope_message(request))), Some(login));
                         }
                         // Unreadable metadata (transient outage/timeout): don't open the browser
                         // blindly, and don't cache so recovery can re-auth on the next call.
                         None => {
-                            return (Err(Failure::Unavailable(unavailable_scope_message(request))), used_login);
+                            return (Err(Failure::Unavailable(unavailable_scope_message(request))), Some(login));
                         }
                         Some(true) => {}
                     }
@@ -1825,7 +1830,9 @@ impl Service {
             Err(SessionError::Api(ApiError::Network(_))) => Err(Failure::Other("Impeccable can’t be reached right now. Try again in a minute.".into())),
             Err(e) => Err(Failure::Other(e.to_string())),
         };
-        (result, used_login)
+        // Capture `session.state.login` AFTER `session.call` because a 401 refresh may adopt a
+        // replacement sign-in and retry with its token.
+        (result, Some(session.state.login))
     }
     /// Where the service's last `kind` result is kept: per account, beside its sign-in.
     fn kept_path(&self, kind: &str) -> Option<PathBuf> {

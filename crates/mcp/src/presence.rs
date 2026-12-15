@@ -169,9 +169,10 @@ fn is_bundle_process(args: &[String], bundle_marker: &str) -> bool {
     valid_app_path_prefix(&cmd[..pos])
 }
 
-/// Highest ancestor of `pid` (including `pid` itself) running inside the desktop app bundle
-/// (`bundle_marker`), stopping before any shared launcher shell so two separate instances of the
-/// same desktop app never share one root.
+/// Highest contiguous ancestor of `pid` (including `pid` itself) running inside the desktop app
+/// bundle (`bundle_marker`). Stops immediately when leaving the app bundle (for example at an
+/// integrated terminal shell) so a second instance launched from inside the first never climbs
+/// through the shell into the outer instance.
 fn owning_app_root(procs: &HashMap<u32, Proc>, pid: u32, bundle_marker: &str) -> Option<u32> {
     let mut cur = procs.get(&pid)?;
     let mut root = is_bundle_process(&cur.args, bundle_marker).then_some(cur.pid);
@@ -184,6 +185,8 @@ fn owning_app_root(procs: &HashMap<u32, Proc>, pid: u32, bundle_marker: &str) ->
         };
         if is_bundle_process(&parent.args, bundle_marker) {
             root = Some(parent.pid);
+        } else if root.is_some() {
+            break;
         }
         cur = parent;
     }
@@ -1353,15 +1356,17 @@ mod tests {
 
         let sec: i64 = 1_796_726_001;
         let lstart = format_lstart_local(sec).unwrap();
-        // Two separate Cursor instances launched from the same zsh (pid 100), plus one Antigravity instance
-        // with two conflicting MCP servers under the same language_server.
+        // Two separate Cursor instances: the second (pid 800) is launched from a shell (pid 550)
+        // inside the first Cursor instance's integrated terminal (pid 500), plus one Antigravity
+        // instance with two conflicting MCP servers under the same language_server.
         let ps = format!(
             "  100     1 {lstart}     /bin/zsh\n\
                500   100 {lstart}     /Applications/Cursor.app/Contents/MacOS/Cursor\n\
                501   500 {lstart}     /Applications/Cursor.app/Contents/Resources/app/resources/helpers/node /Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs\n\
+               550   500 {lstart}     /bin/zsh\n\
                599   500 {lstart}     /Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper --type=utility\n\
                600   599 {lstart}     /Users/u/.impeccable/bin/impeccable mcp\n\
-               800   100 {lstart}     /Applications/Cursor.app/Contents/MacOS/Cursor\n\
+               800   550 {lstart}     /Applications/Cursor.app/Contents/MacOS/Cursor\n\
                801   800 {lstart}     /Applications/Cursor.app/Contents/Resources/app/resources/helpers/node /Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs\n\
                899   800 {lstart}     /Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper --type=utility\n\
                900   899 {lstart}     /Users/u/.impeccable/bin/impeccable mcp\n\
