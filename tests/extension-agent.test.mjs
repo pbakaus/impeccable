@@ -922,6 +922,24 @@ describe('agent session', () => {
         assert.equal(consoleDump.includes(secret), false, `console leaked ${secret}: ${consoleDump}`);
       }
 
+      // Filmstrip refuses cleanly if a later frame learns a new secret so stale earlier frames are never returned.
+      const prevExec = chrome.scripting.executeScript;
+      let filmCalls = 0;
+      chrome.scripting.executeScript = async ({ func, args }) => {
+        if (func?.name === 'coverEchoes' && args?.[0] === true) {
+          filmCalls += 1;
+          return [{ frameId: 0, result: { covered: 0, bare: 0, learned: filmCalls === 2 ? ['lateFilmSecret99'] : [] } }];
+        }
+        return prevExec({ func, args });
+      };
+      try {
+        const filmRes = await call('browser_look', { kind: 'filmstrip', seconds: 0.5 });
+        assert.equal(filmRes.isError, true, 'filmstrip must refuse when a later frame discovers a new secret');
+        assert.match(said(filmRes), /secret appeared/i);
+      } finally {
+        chrome.scripting.executeScript = prevExec;
+      }
+
       await call('browser_end');
       toExtension({ type: 'agent-gone' });
     } finally {

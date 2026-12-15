@@ -1465,7 +1465,7 @@ describe('walk worker', () => {
       const second = await ops.hear({ what: 'tree' });
       const byId2 = new Map(second.value.nodes.map((n) => [n.nodeId, n]));
       const dumped2 = JSON.stringify(second.value);
-      for (const secret of ['739104', 'My Pass&1', 'My%20Pass%261', 'My+Pass%261', '%37%33%39', btoa('739104'), btoa('My Pass&1').replace(/=+$/, ''), btoa('otp=739104'), btoa('842'), '&#55;', 'My Pass&amp;1', '373339313034', 'NzM5 MTA0', 'TXkgUGFzcyYx', 'Use 739', '104 now', 'CVV: 842', '8 4 2', '%38%34%32', 'CVV 842']) {
+      for (const secret of ['739104', 'My Pass&1', 'My%20Pass%261', 'My+Pass%261', '%37%33%39', btoa('739104'), btoa('My Pass&1').replace(/=+$/, ''), btoa('otp=739104'), btoa('842'), '&#55;', 'My Pass&amp;1', '373339313034', 'NzM5 MTA0', 'TXkgUGFzcyYx', 'TXklMjBQYXNzJTI2MQ', 'Use 739', '104 now', 'CVV: 842', '8 4 2', '%38%34%32', 'CVV 842']) {
         assert.equal(dumped2.includes(secret), false, `must not leak ${secret}`);
       }
       // Link stays clickable with host/path intact and secret scrubbed from nested properties.
@@ -1494,12 +1494,41 @@ describe('walk worker', () => {
       // even when the 64-entry walk secret store is already at capacity and evicts the oldest entry.
       clearSecrets();
       const { rememberSecret, compileSecretMatcher } = await import('../extension/walks/redact.js');
-      // Expanding Unicode case-folding (İ -> i\u0307) must not shift spans or throw on percent-decoded maps.
-      const uniMatcher = compileSecretMatcher(['hunter22', '842']);
+      // Expanding Unicode case-folding (İ -> i\u0307), Greek final sigma (ΚΩΔΙΚΟΣ), and non-BMP letters (𐐀abc).
+      const uniMatcher = compileSecretMatcher(['hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc']);
       assert.equal(uniMatcher.redact('İİİİİİİİ hunter22'), 'İİİİİİİİ (hidden)');
       assert.equal(uniMatcher.redact('İ hun%74er22'), 'İ (hidden)');
+      assert.equal(uniMatcher.redact('Code ΚΩΔΙΚΟΣ and κωδικος and 𐐀abc and 𐐨abc'), 'Code (hidden) and (hidden) and (hidden) and (hidden)');
       // 3-char hex secrets (direct 6-hex and embedded payload) are redacted while boundary-violating hex ('18429') stays intact.
       assert.equal(uniMatcher.redact('hex 383432 and 7838343278 and 3138343239'), 'hex (number hidden) and (number hidden) and 3138343239');
+
+      // Learning via lookout input/paste binding, numeric spinbutton CVVs, numeric AX values, origin scrubbing, and evaluate keys/numbers/depth.
+      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', payload: 'pastedSecret42' });
+      const spinTree = [
+        { nodeId: 'sr', role: { value: 'RootWebArea' }, name: { value: 'Pay' }, backendDOMNodeId: 3099, childIds: ['scvv', 'ssld', 'stxt'] },
+        { nodeId: 'scvv', role: { value: 'spinbutton' }, name: { value: 'CVV' }, value: { type: 'number', value: 749 }, backendDOMNodeId: 491, childIds: [] },
+        { nodeId: 'ssld', role: { value: 'slider' }, name: { value: 'Step' }, value: { type: 'number', value: 749 }, properties: [{ name: 'valuemax', value: { type: 'number', value: 749 } }], backendDOMNodeId: 492, childIds: [] },
+        { nodeId: 'stxt', role: { value: 'StaticText' }, name: { value: 'Pasted pastedSecret42 and 749' }, childIds: [] },
+      ];
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-sp', url: `${SITE}/pay` }, childFrames: [] } }),
+        'Accessibility.getFullAXTree': () => ({ nodes: spinTree }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 491 ? { nodeName: 'INPUT', attributes: ['type', 'number', 'name', 'cvv'] } : { nodeName: 'DIV', attributes: [] } }),
+      });
+      const spinRes = await ops.hear({ what: 'tree' });
+      assert.equal(JSON.stringify(spinRes.value).includes('749'), false, 'spinbutton CVV and numeric slider value/valuemax must be redacted');
+      assert.equal(JSON.stringify(spinRes.value).includes('pastedSecret42'), false, 'binding-learned secret must be redacted');
+      const { say: emitSay } = await import('../extension/walks/driver.js');
+      const originMark = told.length;
+      emitSay({ event: 'asking', kind: 'go', origin: 'https://pastedSecret42.example.com' });
+      assert.equal(told.slice(originMark).find((m) => m.event === 'asking')?.origin, 'https://(hidden).example.com');
+      let deep = { leaf: 'pastedSecret42' };
+      for (let d = 0; d < 36; d++) deep = { nested: deep };
+      answers['Runtime.evaluate'] = (params) => (params.expression.includes('documentTitle') ? { result: { value: { pastedSecret42: 749, deep } } } : was['Runtime.evaluate'](params));
+      const evalObj = await ops.evaluate({ helper: 'documentTitle', args: [] });
+      assert.equal(JSON.stringify(evalObj.value).includes('pastedSecret42'), false, 'evaluate keys and deep subtrees must be redacted');
+      assert.equal(JSON.stringify(evalObj.value).includes('749'), false, 'evaluate numeric values must be redacted');
+      clearSecrets();
 
       for (let i = 0; i < 64; i++) rememberSecret(now.secretValues, `seedSecret${String(i).padStart(2, '0')}`);
       assert.equal(now.secretValues.size, 64);
@@ -1583,8 +1612,10 @@ describe('walk worker', () => {
         <div id="e-url">hun%74er22</div>
         <div id="e-ent">&#57;&#49;&#56;&#50;&#55;&#51;</div>
         <div id="e-cvv">CVV 842</div>
-        <div id="e-uni">İİİİİİİİ hunter22</div>
+        <div id="e-uni" style="text-shadow: 24px 0 red">İİİİİİİİ hunter22</div>
         <div id="e-uni-pct">İ hun%74er22</div>
+        <div id="e-greek">ΚΩΔΙΚΟΣ</div>
+        <div id="e-nonbmp">𐐀abc</div>
         <div id="e-hex3">383432</div>
         <div id="e-hex3-wrap">7838343278</div>
         <div id="p-hex-safe">3138343239</div>
@@ -1600,12 +1631,12 @@ describe('walk worker', () => {
       });
       await p.waitForFunction(() => Boolean(document.getElementById('inner-frame')?.contentDocument?.getElementById('f-echo')));
 
-      const onRes = await p.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842']);
+      const onRes = await p.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc']);
       assert.equal(onRes.bare, 0);
       assert.ok(onRes.learned.includes('554433'), 'learns live secret input values directly from the page');
       // Simulate allFrames: true also injecting coverEchoes inside the same-origin child frame after the parent ran.
       const childFrame = p.frames().find((f) => f !== p.mainFrame());
-      const childOnRes = await childFrame.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842']);
+      const childOnRes = await childFrame.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc']);
       assert.equal(childOnRes.bare, 0);
 
       const stateOn = await p.evaluate(() => {
@@ -1613,21 +1644,23 @@ describe('walk worker', () => {
           const cs = el.ownerDocument.defaultView.getComputedStyle(el);
           return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
         };
-        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-hex3', 'e-hex3-wrap', 'p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe'];
+        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe'];
         const top = Object.fromEntries(ids.map((id) => [id, isCovered(document.getElementById(id))]));
         const sh = document.getElementById('sh-host').shadowRoot;
         const fr = document.getElementById('inner-frame').contentDocument;
         return {
           ...top,
+          uniShadow: getComputedStyle(document.getElementById('e-uni')).textShadow,
           shEcho: isCovered(sh.getElementById('sh-echo')),
           shSafe: isCovered(sh.getElementById('sh-safe')),
           frEcho: isCovered(fr.getElementById('f-echo')),
           frSafe: isCovered(fr.getElementById('f-safe')),
         };
       });
-      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-hex3', 'e-hex3-wrap', 'shEcho', 'frEcho']) {
+      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'shEcho', 'frEcho']) {
         assert.equal(stateOn[id], true, `${id} must be covered`);
       }
+      assert.equal(stateOn.uniShadow, 'none', 'displaced text-shadow must be cleared while covered');
       for (const id of ['p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe', 'shSafe', 'frSafe']) {
         assert.equal(stateOn[id], false, `${id} must NOT be covered`);
       }

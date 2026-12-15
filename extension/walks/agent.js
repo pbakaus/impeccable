@@ -16,7 +16,7 @@
 // agent's own covered screenshot, never Chrome's capture of the tab in front.
 // The person's Allow comes from the side panel only, never from the page. How it ends: Stop, the tab
 // closing, `browser_end`, the agent going away, the host going away, ten minutes idle, or an hour in all.
-import { AGENT, DEVICES, ops, redactWalkText, redactWalkUrl, releaseMouse, stopOpening, walk, hooks } from './driver.js';
+import { AGENT, DEVICES, ops, redactWalkText, redactWalkUrl, releaseMouse, stopOpening, walk, walkSecretGen, hooks } from './driver.js';
 import { askSite } from './control.js';
 import { sync as rulesNow } from './net-hold.js';
 import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
@@ -559,11 +559,13 @@ export function alignAnswer(m) {
 
 /** A motion filmstrip: stills across `seconds`, as one contact sheet of three by two, oldest first. */
 async function filmstrip(seconds) {
+  const genBefore = walkSecretGen();
   const stills = [];
   const gap = (seconds * 1000) / (FILM_FRAMES - 1);
   for (let n = 0; n < FILM_FRAMES; n++) {
     const started = Date.now();
     stills.push((await ops.screenshot({ format: 'jpeg', quality: 70 })).value.data);
+    if (walkSecretGen() !== genBefore) return refused('A secret appeared during capture; take the filmstrip again.');
     if (n < FILM_FRAMES - 1) await new Promise((resolve) => setTimeout(resolve, Math.max(0, gap - (Date.now() - started))));
   }
   const bitmaps = await Promise.all(stills.map(async (data) => createImageBitmap(await (await fetch(`data:image/jpeg;base64,${data}`)).blob())));

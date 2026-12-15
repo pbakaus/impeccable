@@ -58,11 +58,20 @@ export function redactWalkUrl(raw, tab = walk) {
   return matcher && !matcher.empty ? matcher.redact(raw) : raw;
 }
 
-/** Recursively redacts remembered walk secret values from any string inside plain JSON-shaped helper/inspect/measure output. */
-function redactWalkData(value, tab = walk, depth = 0) {
+/** Monotonic counter incremented whenever a new secret value is learned during the current walk. */
+export const walkSecretGen = (tab = walk) => tab?.secretGen ?? 0;
+
+/** Recursively redacts remembered walk secret values from strings, numbers, and object keys inside plain JSON-shaped output. */
+export function redactWalkData(value, tab = walk, depth = 0) {
   const matcher = walkMatcher(tab);
-  if (!matcher || matcher.empty || depth > 12 || value == null) return value;
+  if (!matcher || matcher.empty || value == null) return value;
+  if (depth > 32) return '(hidden)';
   if (typeof value === 'string') return matcher.redact(value);
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const s = String(value);
+    const next = matcher.redact(s);
+    return next !== s ? next : value;
+  }
   if (Array.isArray(value)) {
     let changed = false;
     const out = value.map((item) => {
@@ -76,9 +85,10 @@ function redactWalkData(value, tab = walk, depth = 0) {
     let changed = false;
     const out = {};
     for (const [k, v] of Object.entries(value)) {
+      const nk = matcher.redact(k);
       const next = redactWalkData(v, tab, depth + 1);
-      if (next !== v) changed = true;
-      out[k] = next;
+      if (nk !== k || next !== v) changed = true;
+      out[nk] = next;
     }
     return changed ? out : value;
   }
@@ -309,12 +319,14 @@ export function say(message) {
   let clean = message;
   if (clean && typeof clean === 'object') {
     const nextUrl = typeof clean.url === 'string' ? redactWalkUrl(clean.url) : clean.url;
+    const nextOrigin = typeof clean.origin === 'string' ? redactWalkUrl(clean.origin) : clean.origin;
     const nextMsg = typeof clean.message === 'string' ? redactWalkText(clean.message) : clean.message;
     const nextTitle = typeof clean.title === 'string' ? redactWalkText(clean.title) : clean.title;
-    if (nextUrl !== clean.url || nextMsg !== clean.message || nextTitle !== clean.title) {
+    if (nextUrl !== clean.url || nextOrigin !== clean.origin || nextMsg !== clean.message || nextTitle !== clean.title) {
       clean = {
         ...clean,
         ...(nextUrl !== clean.url ? { url: nextUrl } : {}),
+        ...(nextOrigin !== clean.origin ? { origin: nextOrigin } : {}),
         ...(nextMsg !== clean.message ? { message: nextMsg } : {}),
         ...(nextTitle !== clean.title ? { title: nextTitle } : {}),
       };
@@ -644,15 +656,75 @@ const OWN_INPUT_MS = 250;
  * scripts, so it hears first.
  */
 const FELT = '__impeccableWalkFelt';
-function feelInput(binding) {
+const SECRET_SEEN = '__impeccableWalkSecret';
+function feelInput(binding, secretBinding) {
   if (globalThis.__impeccableWalkFeels) return;
   globalThis.__impeccableWalkFeels = true;
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, (event) => { if (event.isTrusted) globalThis[binding]?.(type); }, { capture: true, passive: true });
+  const NON_TEXT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
+  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+  const EXACT = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
+  const norm = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const isSecret = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = String(el.tagName ?? '').toUpperCase();
+    const editable = el.isContentEditable === true;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !editable) return false;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (tag === 'INPUT' && NON_TEXT.test(type)) return false;
+    if (el.hasAttribute?.('data-impeccable-secret-field') || el.hasAttribute?.('data-impeccable-secret-maybe')) return true;
+    if (tag === 'INPUT' && type === 'password') return true;
+    const ac = String(el.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/);
+    if (ac.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
+    if (['name', 'id', 'placeholder', 'aria-label'].some((a) => /passw|pwd/i.test(el.getAttribute?.(a) ?? ''))) return true;
+    const parts = ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description'].map((a) => el.getAttribute?.(a) ?? '');
+    for (const l of Array.from(el.labels ?? [])) parts.push(l.textContent ?? '');
+    const root = el.getRootNode?.();
+    for (const refAttr of ['aria-labelledby', 'aria-describedby']) {
+      for (const id of String(el.getAttribute?.(refAttr) ?? '').trim().split(/\s+/)) {
+        const ref = id && (root?.getElementById?.(id) ?? document.getElementById?.(id));
+        if (ref) parts.push(ref.textContent ?? '');
+      }
+    }
+    const grp = el.closest?.('fieldset, [role="group"]');
+    if (grp) parts.push(grp.getAttribute?.('aria-label') ?? grp.querySelector?.('legend')?.textContent ?? '');
+    const n = norm(parts.join(' '));
+    return Boolean(n) && (EXACT.has(n) || SECRET_RE.test(n));
+  };
+  const emit = (val) => {
+    const v = String(val ?? '').replace(/\s+/g, ' ').trim();
+    if (v.length >= 3 && v.length <= 2048) globalThis[secretBinding]?.(v);
+  };
+  const inspectTarget = (el) => {
+    if (!isSecret(el)) return;
+    const raw = el.isContentEditable ? el.textContent : el.value;
+    emit(raw);
+    const scope = el.closest?.('fieldset, [role="group"], form') ?? el.parentElement;
+    if (scope?.querySelectorAll) {
+      const parts = [];
+      for (const peer of Array.from(scope.querySelectorAll('input, textarea'))) {
+        if (!isSecret(peer)) continue;
+        const pv = String(peer.value ?? '').replace(/\s+/g, ' ').trim();
+        if (pv.length >= 1 && pv.length <= 4) parts.push(pv);
+      }
+      if (parts.length >= 2) emit(parts.join(''));
+    }
+  };
+  for (const type of ['input', 'change']) addEventListener(type, (event) => {
+    const target = event.composedPath?.()[0] ?? event.target;
+    inspectTarget(target);
+  }, { capture: true, passive: true });
+  addEventListener('paste', (event) => {
+    const target = event.composedPath?.()[0] ?? event.target;
+    if (!isSecret(target)) return;
+    emit(event.clipboardData?.getData?.('text'));
+  }, { capture: true, passive: true });
 }
 hooks.opened.push(async (tab, again = false) => {
-  const source = `(${feelInput})(${JSON.stringify(FELT)})`;
+  const source = `(${feelInput})(${JSON.stringify(FELT)}, ${JSON.stringify(SECRET_SEEN)})`;
   await cmd('Runtime.enable');
   await cmd('Runtime.addBinding', { name: FELT, executionContextName: LOOKOUT });
+  await cmd('Runtime.addBinding', { name: SECRET_SEEN, executionContextName: LOOKOUT });
   await cmd('Page.addScriptToEvaluateOnNewDocument', { source, worldName: LOOKOUT });
   // A document already there (the person's own tab, or the debugger back on it) is felt from now on.
   if (tab.adopted || again) await inLookout(source);
@@ -1090,9 +1162,9 @@ export function coverEchoes(on, forMs, needles) {
   const attr = 'data-impeccable-echo-cover';
   const htmlNs = 'http://www.w3.org/1999/xhtml';
   const svgNs = 'http://www.w3.org/2000/svg';
-  const wear = { filter: 'brightness(0)', 'background-color': '#000', 'box-shadow': 'inset 0 0 0 100vmax #000', color: 'transparent', '-webkit-text-fill-color': 'transparent', 'caret-color': 'transparent', transition: 'none' };
+  const wear = { filter: 'brightness(0)', 'background-color': '#000', 'box-shadow': 'inset 0 0 0 100vmax #000', color: 'transparent', '-webkit-text-fill-color': 'transparent', 'text-shadow': 'none', 'caret-color': 'transparent', transition: 'none' };
   const svgWear = { opacity: '0', visibility: 'hidden', transition: 'none' };
-  const rule = `@layer secret-echo-cover { [${attr}] { ${mark}: 1; filter: brightness(0) !important; background-color: #000 !important; box-shadow: inset 0 0 0 100vmax #000 !important; color: transparent !important; -webkit-text-fill-color: transparent !important; caret-color: transparent !important; } }`;
+  const rule = `@layer secret-echo-cover { [${attr}] { ${mark}: 1; filter: brightness(0) !important; background-color: #000 !important; box-shadow: inset 0 0 0 100vmax #000 !important; color: transparent !important; -webkit-text-fill-color: transparent !important; text-shadow: none !important; caret-color: transparent !important; } }`;
   const keptSym = Symbol.for('secret-echo-kept');
   const keptOf = (el) => {
     const view = el?.ownerDocument?.defaultView ?? g;
@@ -1181,7 +1253,8 @@ export function coverEchoes(on, forMs, needles) {
   const learned = [];
   const addVal = (raw) => {
     const v = String(raw ?? '').replace(/\s+/g, ' ').trim();
-    if (v.length < 3 || MASK_RE.test(v) || vals.has(v) || vals.size >= 64) return;
+    if (v.length < 3 || MASK_RE.test(v) || vals.has(v)) return;
+    if (vals.size >= 64) { const oldest = vals.values().next().value; if (oldest !== undefined) vals.delete(oldest); }
     vals.add(v);
     if (!given.has(v)) learned.push(v);
   };
@@ -1259,23 +1332,27 @@ export function coverEchoes(on, forMs, needles) {
   const foldLower = (text) => {
     let lower = '';
     const starts = [], ends = [];
-    for (let i = 0; i < text.length; i++) {
-      const f = text[i].toLowerCase();
+    for (let i = 0; i < text.length;) {
+      const cp = text.codePointAt(i);
+      const step = cp > 0xffff ? 2 : 1;
+      const f = text.slice(i, i + step).toLowerCase().replace(/ς/g, 'σ');
       lower += f;
-      for (let k = 0; k < f.length; k++) { starts.push(i); ends.push(i + 1); }
+      for (let k = 0; k < f.length; k++) { starts.push(i); ends.push(i + step); }
+      i += step;
     }
     return { lower, starts, ends };
   };
   const entries = [...vals].sort((a, b) => b.length - a.length).map((raw) => {
     const compactNum = raw.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff\u00ad-]+/g, '');
     const isNumeric = compactNum.length >= 3 && compactNum.length <= 32 && /^\d+$/.test(compactNum);
-    const compact = raw.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff\u00ad]+/g, '').toLowerCase();
+    const lower = foldLower(raw).lower;
+    const compact = foldLower(raw.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff\u00ad]+/g, '')).lower;
     const b64Set = new Set();
     for (const base of isNumeric && compactNum !== raw ? [raw, compactNum] : [raw]) {
       const std = toB64(base).replace(/=+$/, '');
       if (std.length >= 4) { b64Set.add(std); b64Set.add(std.replace(/\+/g, '-').replace(/\//g, '_')); }
     }
-    return { raw, lower: raw.toLowerCase(), isNumeric, compactNum, compact, b64: [...b64Set] };
+    return { raw, lower, isNumeric, compactNum, compact, b64: [...b64Set] };
   });
   const okBound = (text, start, end, numeric, needle) => {
     if (numeric) return !(start > 0 && DIGIT.test(text[start - 1])) && !(end < text.length && DIGIT.test(text[end]));
@@ -1291,12 +1368,16 @@ export function coverEchoes(on, forMs, needles) {
     const prep = () => {
       if (normStr !== null) return;
       normStr = ''; normStarts = []; normEnds = []; caseStr = ''; caseIdx = [];
-      for (let i = 0; i < text.length; i++) {
-        if (SEP_NO_H.test(text[i])) continue;
-        const f = text[i].toLowerCase();
+      for (let i = 0; i < text.length;) {
+        const cp = text.codePointAt(i);
+        const step = cp > 0xffff ? 2 : 1;
+        const unit = text.slice(i, i + step);
+        if (step === 1 && SEP_NO_H.test(unit)) { i += 1; continue; }
+        const f = unit.toLowerCase().replace(/ς/g, 'σ');
         normStr += f;
-        for (let k = 0; k < f.length; k++) { normStarts.push(i); normEnds.push(i + 1); }
-        caseStr += text[i]; caseIdx.push(i);
+        for (let k = 0; k < f.length; k++) { normStarts.push(i); normEnds.push(i + step); }
+        for (let k = 0; k < step; k++) { caseStr += text[i + k]; caseIdx.push(i + k); }
+        i += step;
       }
     };
     for (const e of entries) {
@@ -1327,7 +1408,7 @@ export function coverEchoes(on, forMs, needles) {
             if (!ok) continue;
             const start = normStarts[at], end = normEnds[at + e.compact.length - 1];
             const slice = text.slice(start, end);
-            const inserted = slice.toLowerCase() !== e.lower && /\s/.test(slice);
+            const inserted = foldLower(slice).lower !== e.lower && /\s/.test(slice);
             if ((e.compact.length === 3 || inserted) && !okBound(text, start, end, false, e.compact)) continue;
             out.push([start, end]);
           }
@@ -1362,7 +1443,14 @@ export function coverEchoes(on, forMs, needles) {
         if (seen.has(key)) continue;
         seen.add(key);
         const dec = fromB64(m[0]);
-        if (dec && scanDirect(dec).length) out.push([m.index, m.index + m[0].length]);
+        if (dec) {
+          let hit = scanDirect(dec).length > 0;
+          if (!hit && (dec.includes('%') || dec.includes('+'))) {
+            const pct = decPct(dec, false) ?? decPct(dec, true);
+            if (pct) hit = scanDirect(pct.text).length > 0;
+          }
+          if (hit) out.push([m.index, m.index + m[0].length]);
+        }
       }
     };
     check(/[A-Za-z0-9+_-]{4,}={0,2}/g);
@@ -2173,6 +2261,10 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       break;
     }
     case 'Runtime.bindingCalled':
+      if (params.name === SECRET_SEEN && typeof params.payload === 'string') {
+        learnWalkSecret(params.payload, walk);
+        break;
+      }
       // The walk sends no input while paused: a press or key then, not one of its own still being answered, is the person's.
       if (params.name === FELT && driver.by === 'sign-in' && ownInput.busy === 0 && Date.now() - ownInput.at > OWN_INPUT_MS) {
         touched = Date.now();
@@ -2594,6 +2686,7 @@ const MARKED_EXPR = "(() => { const out = []; const walk = (r) => { if (!r || !r
 const SECRET_STATES = new Set(['focusable', 'focused', 'disabled', 'required', 'invalid', 'editable', 'readonly', 'hidden', 'multiline', 'checked', 'pressed', 'expanded', 'selected']);
 const isFrameNode = (n) => (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
 const axStr = (v) => (typeof v?.value === 'string' ? v.value.replace(/\s+/g, ' ').trim() : '');
+const axValStr = (v) => (typeof v?.value === 'string' ? v.value.replace(/\s+/g, ' ').trim() : typeof v?.value === 'number' && Number.isFinite(v.value) ? String(v.value) : '');
 const axProp = (n, name) => n.properties?.find((p) => p.name === name)?.value?.value;
 const isFieldNode = (n) => FIELD_ROLES.has(axStr(n.role)) || (axProp(n, 'editable') !== undefined && axProp(n, 'focusable') === true);
 const isTextLikeRole = (n) => {
@@ -2700,6 +2793,10 @@ function redactAxValue(axVal, redact) {
   if (typeof value === 'string') {
     const next = redact(value);
     if (next !== value) { value = next; changed = true; }
+  } else if (typeof value === 'number' && Number.isFinite(value)) {
+    const s = String(value);
+    const next = redact(s);
+    if (next !== s) { value = next; changed = true; }
   }
   let relatedNodes = axVal.relatedNodes;
   if (Array.isArray(relatedNodes)) {
@@ -2793,7 +2890,7 @@ function learnConfirmedSecrets(nodes, byId, parentOf, confirmedTyped, tab = walk
   for (const n of nodes) {
     if (!isFieldNode(n)) continue;
     if (!confirmedTyped.has(n.nodeId)) { flushShort(); continue; }
-    let v = axStr(n.value);
+    let v = axValStr(n.value);
     if (v && !MASK_ONLY_RE.test(v)) {
       if (byField && Number.isInteger(n.backendDOMNodeId)) byField.set(n.backendDOMNodeId, v);
     } else if (byField && Number.isInteger(n.backendDOMNodeId)) {

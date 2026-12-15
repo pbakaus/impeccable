@@ -226,13 +226,16 @@ function foldLowerWithMap(text) {
   let lower = '';
   const starts = [];
   const ends = [];
-  for (let i = 0; i < text.length; i++) {
-    const folded = text[i].toLowerCase();
+  for (let i = 0; i < text.length;) {
+    const cp = text.codePointAt(i);
+    const step = cp > 0xffff ? 2 : 1;
+    const folded = text.slice(i, i + step).toLowerCase().replace(/ς/g, 'σ');
     lower += folded;
     for (let k = 0; k < folded.length; k++) {
       starts.push(i);
-      ends.push(i + 1);
+      ends.push(i + step);
     }
+    i += step;
   }
   return { lower, starts, ends };
 }
@@ -369,7 +372,8 @@ export function compileSecretMatcher(values) {
   const entries = unique.map((raw) => {
     const compactNum = stripSeparators(raw, true);
     const isNumeric = compactNum.length >= 3 && compactNum.length <= 32 && /^\d+$/.test(compactNum);
-    const compact = stripSeparators(raw, false).toLowerCase();
+    const lower = foldLowerWithMap(raw).lower;
+    const compact = foldLowerWithMap(stripSeparators(raw, false)).lower;
     const label = isNumeric ? '(number hidden)' : '(hidden)';
     const b64Set = new Set();
     for (const base of isNumeric && compactNum !== raw ? [raw, compactNum] : [raw]) {
@@ -378,7 +382,7 @@ export function compileSecretMatcher(values) {
       if (std.length >= 4) b64Set.add(std);
       if (url.length >= 4) b64Set.add(url);
     }
-    return { raw, lower: raw.toLowerCase(), isNumeric, compactNum, compact, label, b64: [...b64Set] };
+    return { raw, lower, isNumeric, compactNum, compact, label, b64: [...b64Set] };
   });
 
   const scanDirect = (text, minLen = 3) => {
@@ -397,13 +401,16 @@ export function compileSecretMatcher(values) {
       normEnds = [];
       caseStr = '';
       caseIdx = [];
-      for (let i = 0; i < text.length; i++) {
-        if (SEP_NO_HYPHEN_RE.test(text[i])) continue;
-        const folded = text[i].toLowerCase();
+      for (let i = 0; i < text.length;) {
+        const cp = text.codePointAt(i);
+        const step = cp > 0xffff ? 2 : 1;
+        const unit = text.slice(i, i + step);
+        if (step === 1 && SEP_NO_HYPHEN_RE.test(unit)) { i += 1; continue; }
+        const folded = unit.toLowerCase().replace(/ς/g, 'σ');
         normStr += folded;
-        for (let k = 0; k < folded.length; k++) { normStarts.push(i); normEnds.push(i + 1); }
-        caseStr += text[i];
-        caseIdx.push(i);
+        for (let k = 0; k < folded.length; k++) { normStarts.push(i); normEnds.push(i + step); }
+        for (let k = 0; k < step; k++) { caseStr += text[i + k]; caseIdx.push(i + k); }
+        i += step;
       }
     };
 
@@ -445,7 +452,7 @@ export function compileSecretMatcher(values) {
             const start = normStarts[at];
             const end = normEnds[at + e.compact.length - 1];
             const slice = text.slice(start, end);
-            const insertedSpace = slice.toLowerCase() !== e.lower && /\s/.test(slice);
+            const insertedSpace = foldLowerWithMap(slice).lower !== e.lower && /\s/.test(slice);
             if ((e.compact.length === 3 || insertedSpace) && !checkBoundary(text, start, end, false, e.compact)) continue;
             spans.push({ start, end, label: e.label });
           }
@@ -486,7 +493,11 @@ export function compileSecretMatcher(values) {
         seen.add(key);
         const decoded = decodeBase64Utf8(m[0]);
         if (!decoded) continue;
-        const inner = scanDirect(decoded);
+        let inner = scanDirect(decoded);
+        if (!inner.length && (decoded.includes('%') || decoded.includes('+'))) {
+          const pct = decodePercentOnce(decoded, false) ?? decodePercentOnce(decoded, true);
+          if (pct) inner = scanDirect(pct.text);
+        }
         if (inner.length) {
           const label = inner.some((s) => s.label === '(hidden)') ? '(hidden)' : '(number hidden)';
           spans.push({ start: m.index, end: m.index + m[0].length, label });
