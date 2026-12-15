@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "Usage: impeccable critique-sheet <page or url> [--after <page or url>] [--out <file-or-dir>] [--json]\n",
+  "exit": 2,
+  "signal": null,
+  "files": {}
+}
