@@ -124,7 +124,7 @@ export async function mergeOrEnqueue(api, repo, pr, { log = console.log, sleep, 
     if (cur.head?.sha && cur.head.sha !== pr.head.sha) throw new NeedsPerson(`${repo}#${pr.number} changed after it was checked (head ${cur.head.sha}, checked ${pr.head.sha})`);
     if (cur.state === 'closed' && !cur.merged) throw new NeedsPerson(`${repo}#${pr.number} was closed without merging`);
     return cur.merged;
-  }, { timeoutMs: 90 * 60_000 * minutes, everyMs: 60_000 * minutes, sleep, now });
+  }, { timeoutMs: 90 * 60_000 * minutes, everyMs: 15_000 * minutes, sleep, now });
   log(`✓ merged ${repo}#${pr.number}`);
 }
 

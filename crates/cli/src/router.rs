@@ -693,10 +693,12 @@ fn register_browser_host(args: &[String], io: &mut Io) {
 
 /// Whether this invocation is a scan the Pro engine may take over: the
 /// verbs that run rule packs (`detect`, its path shorthand, and the hooks).
-/// `detect --before` / `--kept` run no rules, and a Pro build older than
-/// those flags would ignore them and scan instead, so they stay here.
+/// `detect --before` / `--kept` / `--element` run no rules, and a Pro build
+/// older than those flags would ignore them and scan instead, so they stay here.
 pub fn is_scan(args: &[String], io: &Io) -> bool {
-    if args.iter().any(|a| a == "--before" || a == "--kept") {
+    if args.iter().any(|a| {
+        a == "--before" || a == "--kept" || a == "--element" || a.starts_with("--element=")
+    }) {
         return false;
     }
     match args.first().map(String::as_str) {
@@ -849,6 +851,8 @@ mod verb_tests {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(super::is_scan(&args(&["detect", "page.html"]), &io));
         assert!(!super::is_scan(&args(&["detect", "--before", "page.html"]), &io));
+        assert!(!super::is_scan(&args(&["detect", "--element", ".hero", "http://localhost:5173"]), &io));
+        assert!(!super::is_scan(&args(&["detect", "--element=.hero", "http://localhost:5173"]), &io));
         assert!(!super::is_scan(&args(&["detect", "--kept", "--json", "page.html"]), &io));
         assert!(!super::is_scan(&args(&["--kept", "page.html"]), &io));
     }

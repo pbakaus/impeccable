@@ -142,6 +142,7 @@ resolution; those frozen vectors are not regenerated.
 | `--no-design-system` | `designSystemEnabled = configEnabled && !flag && detectionConfig.designSystem?.enabled !== false` |
 | `--scope <v>` / `--scope=<v>` | comma-split, trimmed, filtered; repeated occurrences accumulate; the flag+value are spliced out of `args`. Value missing or starting with `--` → `stderr> Error: --scope requires a value. Valid scopes: ${[...RULE_SCOPES].join(', ')}\n`, `exit 1`. Unknown → `stderr> Error: unknown --scope value(s): ${unknown.join(', ')}. Valid scopes: ...\n`, `exit 1`. `RULE_SCOPES` = union of rules' `scopes` = `type`, `layout` (in insertion order: `type` first from `overused-font`, then `layout` from `nested-cards`). |
 | `--viewport <WxH>` / `--viewport=WxH` | regex `/^(\d{2,5})x(\d{2,5})$/i`; failure → `stderr> Error: --viewport requires a WxH value, e.g. --viewport 390x844\n`, `exit 1`. Sets `baseScanOptions.viewport = {width,height}` (browser scans only). Spliced out. |
+| `--element <sel>` / `--element=<sel>` | Rust engine only. Measure one rendered element on a single URL (or local HTML file) target or an attached `--cdp` page without running the full rule scan. Returns target size (root box in CSS pixels plus visible active interactive children with `24px`/`44px` pass flags), contrast (each visible text run's WCAG 2.1 ratio, foreground/background hex, font size/weight, and AA pass flag), and focus indicators (real `:focus-visible` and `:focus` computed style diffs via CDP `CSS.forcePseudoState`, restored cleanly afterward). Missing or blank selector → `stderr> Error: --element requires a CSS selector, e.g. --element ".hero button"\n`, `exit 1`. Combined with `--before`, `--kept`, `--list-rules`, `--github`, `--sarif`, `--changed`, `--fix`, `--write`, `--rule`, or `--report-unused-ignores` → `stderr> Error: --element cannot be combined with ...\n`, `exit 1`. Requires either `--cdp` (with no positional targets) or exactly one URL / local file target (`stderr> Error: --element requires exactly one URL (or local HTML file) target, or --cdp\n`, `exit 1`). Outputs formatted text or `--json` to **stdout**; exit `0` when measured, `1` on invalid arguments, missing selector match, or operational error. |
 | `--cdp <v>` / `--cdp=<v>` | Rust engine only. Scan a page of a running Chromium-based app through its DevTools endpoint instead of any target (see **Attached pages** below). Spliced out with its value (the last one given wins). Value missing (end of args, or the next arg starts with `--`) → `stderr> Error: --cdp requires a DevTools port or URL, e.g. --cdp 9222 or --cdp ws://127.0.0.1:9222/devtools/browser/<id>\n`, `exit 1`. Accepted values: a port (`9222`, host `127.0.0.1`), `host:port`, `[v6]:port`, `http://host:port[/]`, `ws://host:port[/]`, `ws://host:port/devtools/browser/<id>`, `ws://host:port/devtools/page/<id>` (that page is the target). A host that is not `localhost` or a loopback address → `stderr> Error: --cdp only attaches to a DevTools port on this machine (127.0.0.1, localhost or [::1]), not <host>\n`; a port outside 1 to 65535 → `stderr> Error: --cdp port must be between 1 and 65535; got <v>\n`; another scheme → `stderr> Error: --cdp takes a port, host:port, http:// or ws:// URL; got <v>\n`; another path → `stderr> Error: --cdp expects a DevTools port or a ws://.../devtools/browser/<id> or .../devtools/page/<id> URL; got <v>\n`; each `exit 1`. With `--viewport` → `stderr> Error: --viewport does not apply with --cdp: the attached window keeps its own size\n`, `exit 1`. With positional targets (checked after `--help`) → `stderr> Error: --cdp scans the page of a running app and takes no file or URL targets\n`, `exit 1`. Stdin is never read under `--cdp`. |
 | `--target <s>` / `--target=<s>` | With `--cdp`: picks the page (below). Spliced out with its value. Missing or blank value → `stderr> Error: --target requires a substring of the page's URL or title, e.g. --target localhost:5173\n`, `exit 1`. Without `--cdp` → `stderr> Error: --target picks a page of the app --cdp attaches to; pass --cdp <port> with it\n`, `exit 1`. |
 | `--before` | Rust engine only. Record each positional target's wiring inventory instead of scanning (see **Wiring check** below). Evaluated after `--help`. Exit 0, or 1 when any target could not be recorded |
@@ -295,7 +296,7 @@ Examples:
 
 **Input resolution**:
 1. If `!process.stdin.isTTY && targets.length === 0` → **stdin mode** (`handleStdin`): read all stdin; try `JSON.parse`; if `parsed.tool_input.file_path` exists on disk → `detectLocalFile(fp, scanOptionsFor(fp))` (hook payload dispatch); else `detectText(input, '<stdin>', scanOptionsFor(null))`.
-2. Else `paths = targets.length ? targets : [process.cwd()]`. `urlRe = /^(?:https?|file):\/\//i`. If more than one URL target, a shared browser is created once via `createBrowserDetector()` (defaults `waitUntil:'load'`, `settleMs:100`), closed in `finally`; a single URL uses `detectUrl` directly (`waitUntil:'networkidle0'`, `settleMs:0`).
+2. Else `paths = targets.length ? targets : [process.cwd()]`. `urlRe = /^(?:https?|file):\/\//i`. If more than one URL target, a shared browser is created once via `createBrowserDetector()` (defaults `waitUntil:'domcontentloaded'`, `settleMs:100`), closed in `finally`; a single URL uses `detectUrl` directly (`waitUntil:'domcontentloaded'`, `settleMs:0`). Detection starts as soon as the document has parsed (DOMContentLoaded; issue #1745), so findings can reflect the page before late assets finish loading; the settle delays stay apart (`0` and `100` ms) and a document that never becomes ready still ends at `goto`'s 30-second timeout.
 3. For each target, in order:
    - URL: `file:` URLs get `scanOptionsFor(fileURLToPath(url) or null)`; http(s) get `baseScanOptions` (never cwd's design system). Errors: `stderr> Error: ${e.message}\n`, continue.
    - Else `resolved = path.resolve(target)`; `fs.statSync` failure → `stderr> Warning: cannot access ${target}\n`, continue.
@@ -482,7 +483,7 @@ A before/after comparison of a page's wiring, the markup a redesign can drop wit
 
 #### `cli/engine/engines/browser/detect-url.mjs` — URL scans
 
-- `detectUrl(url, options)`; options: `profile`, `waitUntil` (default `'networkidle0'`), `settleMs` (default 0), `viewport` (default `{width:1280,height:800}`), `browser` (external), `headless` (default true), `designSystem`, `scriptErrors` (default on), `contentHidden` (default on), `visualContrast`/`visualContrastBrowser`/`visualContrastPixel` (default on), `visualContrastMaxCandidates` (12), `visualContrastScrollOffscreen` (true).
+- `detectUrl(url, options)`; options: `profile`, `waitUntil` (default `'domcontentloaded'`; detection starts at DOMContentLoaded, before late assets finish loading), `settleMs` (default 0), `viewport` (default `{width:1280,height:800}`), `browser` (external), `headless` (default true), `designSystem`, `scriptErrors` (default on), `contentHidden` (default on), `visualContrast`/`visualContrastBrowser`/`visualContrastPixel` (default on), `visualContrastMaxCandidates` (12), `visualContrastScrollOffscreen` (true).
 - Puppeteer imported dynamically; missing → throw `puppeteer is required for URL scanning. Install: npm install puppeteer`. Browser script read from `<engine>/detect-antipatterns-browser.js`; missing → `Browser script not found at ${path}`.
 - Launch: `launchArgs = process.env.CI ? ['--no-sandbox','--disable-setuid-sandbox'] : []`. On `win32` first `puppeteer.launch({channel:'chrome', headless, args})`, on failure fall back to bundled `puppeteer.launch({headless, args})` with `err.cause = channelError`. Non-Windows: bundled only.
 - Flow: `newPage` → attach `pageerror` listener (message first line, trimmed, sliced to 160 chars, deduped) → `setViewport(viewport)` → `page.goto(url, {waitUntil, timeout: 30000})` → optional settle → `page.evaluate` sets `window.__IMPECCABLE_CONFIG__ = {...existing, autoScan:false, ...(designSystem ? {designSystem} : {})}` where designSystem serialized as `{present:true, hasFonts, allowedFonts:[...], hasColors, allowedColors:[{r,g,b}], hasRadii, allowedRadii:[px], hasPillRadius}` → `page.evaluate(browserScript)` (injects the bundle; defines `window.impeccableDetect/impeccableDetectAsync/impeccableScan/impeccableScanAsync/impeccableMeasureHiddenText/impeccableCollectVisualContrastCandidates/impeccableAnalyzeVisualContrast/impeccableGetLastVisualContrastAnalyses`) → `window.impeccableDetect({decorate:false, serialize:true})` returns groups `[{selector, tagName, rect, isPageLevel, isHidden, findings:[{type, category, severity, advisory, detail, ignoreValue, name, description}]}]`; flattened to `{id:type, snippet:detail, ignoreValue, severity}` → content-hidden sweep (`measureContentHiddenAfterReveal`: scroll in steps `max(200, floor(innerHeight*0.7))` with `behavior:'instant'`, 40ms rAF pauses, back to top, wait 700ms, then `impeccableMeasureHiddenText()`; `checkContentHiddenAtRest` fires when `totalChars>=200 && hiddenChars>=150 && share>0.3`, snippet `${pct}% of page text (${hidden} of ${total} chars) stays at opacity 0 / visibility hidden after reveal handlers ran (e.g. "sample")`) → up to 3 `script-error` findings `{id:'script-error', snippet:message}` → visual contrast fallback → `finally` close page (and browser if owned).
@@ -490,6 +491,7 @@ A before/after comparison of a page's wiring, the markup a redesign can drop wit
 - **Screenshot flow** (`screenshot-contrast.mjs`, as the JS ran it; the Rust engine's verdict and refusals replace the p10 rule below, see **What the visual pass refuses to read** under the Rust engine additions): clip sanitized (`x,y` floored ≥0; `width` ≤ viewport width (default 1600), `height` ≤ 320, both ≥1); `page.screenshot({encoding:'base64', clip, captureBeyondViewport:true})` before; inject `<style id="impeccable-visual-contrast-hide-style">[data-impeccable-visual-contrast-target]{color:transparent!important;-webkit-text-fill-color:transparent!important;text-shadow:none!important}[data-impeccable-visual-contrast-target][data-impeccable-bgclip-text="true"]{background-image:none!important}` and set attribute `data-impeccable-visual-contrast-target=impeccable-contrast-${Date.now()}-${rand}` (+ `data-impeccable-bgclip-text="true"` if `candidate.backgroundClipText`); screenshot after; remove attributes; in-page canvas diff: pixels with channel delta sum ≥10 are glyph pixels; ratio uses WCAG luminance of CSS text color (unless `preferRenderedForeground`) vs after-pixel; needs ≥8 ratios; p10 = `ratios[floor(0.10*n)]`; finding when `p10 < candidate.threshold`: `{id:'low-contrast', snippet:`pixel contrast ${p10.toFixed(1)}:1 median ${median.toFixed(1)}:1 (need ${threshold}:1) on ${reasons.slice(0,3).join(', ') || 'visual background'} "${text}"`}`. No screenshot files are written.
 - Results mapped via `finding(id, url, snippet)` (file = the URL, line 0); `ignoreValue` set if present; `severity` overridden if the browser supplied one.
 - **Rust engine additions (not in the JS):**
+  - **Detection starts at DOMContentLoaded (issue #1745).** Both URL scan entry points pass `waitUntil: 'domcontentloaded'` to `goto` — a single URL (which the JS pointed at `'networkidle0'`, the network going idle for 500 ms) and a shared-browser scan (which the JS pointed at `'load'`, every asset the page waits for having arrived) — so detection starts as soon as the document has parsed, and findings can reflect the page before late assets finish loading. A slow or hanging asset no longer holds the scan back: the capture reads the page as it stands, and an image that has not arrived yet reads as not loaded. The settle delays keep their places (a single URL still waits none, a shared-browser scan still waits 100 ms), and a document that never becomes ready still fails the scan at `goto`'s 30-second timeout (`Navigation timeout of 30000 ms exceeded`).
   - **Browser discovery and launch concurrency (REN-2190).** Browser discovery (`crates/browser/src/discovery.rs`) checks explicit env overrides first (`IMPECCABLE_BROWSER`, `PUPPETEER_EXECUTABLE_PATH`, `CHROME_PATH`), then Puppeteer's cached Chrome for Testing (`$PUPPETEER_CACHE_DIR/chrome` and `~/.cache/puppeteer/chrome`, sorted newest 4-part numeric version first: macOS `mac_arm-`/`mac-`, Linux `linux_arm-`/`linux-`, Windows `win64-`/`win32-`), then system browsers (`/Applications/Google Chrome.app` etc.), then Playwright's cached `chrome-headless-shell` (`$PLAYWRIGHT_BROWSERS_PATH` and OS `ms-playwright` cache, newest numeric `chromium_headless_shell-<rev>` first). When macOS `sandbox_check` reports the process is already inside a Seatbelt sandbox (`sandbox-exec`), Playwright's `chrome-headless-shell` is preferred ahead of Chrome for Testing and `.app` bundles (which abort on Crashpad/`ProcessSingleton`), and `--no-sandbox` is enabled automatically only for strictly local requested URLs (`file://` without a remote host, `http(s)://localhost`, `127.0.0.0/8`, or `[::1]`) so Chromium does not fail attempting a nested Seatbelt sandbox; remote targets and unsandboxed hosts fail closed, shared browser handles never reuse a `--no-sandbox` browser for a non-local URL, and any remote redirect or subresource loaded by a local page remains confined only by the host's outer Seatbelt profile. `Browser::launch` (`crates/browser/src/launch_gate.rs`) caps concurrently running launched browsers across threads and processes on the same host to `max(2, min(4, cores / 2))` by default (2 to 4 depending on host CPU cores; the repo's own test harness pins `IMPECCABLE_MAX_CONCURRENT_BROWSERS=2`), via an in-process semaphore plus kernel file locks (`flock`/`LockFileEx` under `~/.impeccable/browser-slots`, or `IMPECCABLE_BROWSER_SLOT_DIR`, automatically released by the kernel on exit or `SIGKILL`). Parallel `detect` jobs on the same host share that cap by default; waiting callers time out after 120 seconds (or the caller's deadline) with an error naming `IMPECCABLE_MAX_CONCURRENT_BROWSERS`. Set `IMPECCABLE_MAX_CONCURRENT_BROWSERS=0` to disable the cap or to a higher positive integer to raise it. `detect --cdp` (`Browser::connect`) attaches without taking a launch slot.
   - **Scan order.** The reveal sweep runs *before* anything is measured, and one post-reveal capture serves every pass: the rule pass, `content-hidden-at-rest`, and the visual-contrast pass all read that capture, so a hit test any of them answers is answered for all three. The JS ran the rule pass over a capture taken right after load, when a scroll-reveal section is still at opacity 0 and the element checks skip it; the rules now measure the page as a visitor who scrolls it sees it, which reports the faults inside revealed sections and no longer reports a fade-in as `buried-raster`. `content-hidden-at-rest` still measures what stays hidden after the reveal handlers ran. Phase names, profile events, and the order findings are emitted in are unchanged.
   - **Covered text and unread surfaces.** The element pass asks `elementsFromPoint` over a failing `low-contrast` run, at the points the `text-occlusion` grid asks for the same box, in the same hit-test rounds. Where every deciding point has an image, video, canvas, or opaque fill at full opacity above the text (not the element, a descendant or an ancestor), the text is covered at capture: no verdict, and the visual-contrast collector skips it too. Where every deciding point has paint beneath the text that is nobody's ancestor, lies above the surface the background walk used, and could change what the text sits on, no element-pass verdict is printed; a visual-contrast candidate is still measured. That paint is a picture (an image, video, canvas or SVG `image`, or a `url()` background drawn `no-repeat`, `cover`, `contain`, at a percentage or larger than 256px), a gradient or fill that moves the named colour by more than 24 summed over the channels once composited over it, or, where the walk named no single colour or only reached the page ground (`html`, `body`, the canvas), a gradient, fill or SVG shape it cannot compare. Texture is read past and the verdict stands: a gradient drawn in cells of at most 64px on both axes, a `repeating-*` gradient, a gradient whose stops are mostly transparent or that pairs a transparent stop with a stop within 3px, a `url()` repeated at a drawn size of at most 256px, anything with a `mask-image`, and a picture, gradient or shape at an effective opacity of 0.3 or less. Paint at alpha times opacity of 0.1 or less is a wash and is read past too. A layer that cannot be placed (a remote image tiled at its own size, an `image-set`) keeps the verdict. The snapshot records `maskImage` and `webkitMaskImage` for this. The run must lie wholly inside the viewport, every point must be answered, and at least half must find the text; otherwise, and for a run only partly under a layer, the verdict stands. The SAFE_TAGS path asks before the page claims a colour pair. `text-occlusion` counts a decorated box only where its captured rect holds the probe point, so an answer from a page that moved after the capture names no occluder.
@@ -546,7 +548,7 @@ A before/after comparison of a page's wiring, the markup a redesign can drop wit
   - **Round 14: mock frames by mechanical cues** (corpus run 1010, decision r14-t1; framed demos read by `crates/core/src/checks/text_context.rs`). Text in a recognised framed demo reports `undersized-ui-text`, `tiny-text`, `low-contrast` and `nested-cards` as advisory, as before (sentence-length copy, controls and the caption itself excepted). *Title bars* (both engines). Leading children that hold no text and are `aria-hidden="true"` or `position: absolute` or `fixed` are passed over before the title bar is read, and the bar may start as far below the box's top as the box's top border plus top padding plus 2px when that is more than 24px, up to 40px. *Code windows* (both engines; decision r14-t7). Title-bar dots stop being a mock cue when the window's text is mostly code: more than half of its shown non-space characters (`script`, `style`, `noscript` and `template` left out, a `display: none` subtree left out, and the own text of a box at `visibility: hidden` or `collapse` left out; at most 2,000 nodes walked) sit in a `pre`, `code`, `kbd` or `samp`, or in a box whose own computed `font-family` is monospace. Such a window is reading content, so `low-contrast`, `tiny-text`, `undersized-ui-text` and `nested-cards` report in it at full severity (the existing exemptions for `pre` and `code` still apply). A window recognised by a preview caption, a scale, a tilt or a sample caption keeps those cues. *Phones* (URL engine; every fact is measured, so the static engine never reads one). A box 120px to 500px wide, 1.6 to 2.4 times as tall as it is wide, with a first corner radius of 16px or more, and a shadow, a border on all four sides, a fill at 0.5 alpha or more or a background image is a demo frame when it holds a status bar: a text box with no element children that holds only an `h:mm` time (hours 0 to 23, one or two digits), whose top lies within 50px below the frame's top and whose box lies inside the frame across, and whose parent row is at most 36px tall, spans at least 70% of the frame's width, has the time as its first or last child, and holds another child whose text has no letters (a signal glyph, a battery, a notch). It is not one when it is 90% or more of the page's width or holds the page's `h1` or at least half its rendered text (the landmark test of Round 10). A duration badge or a start time alone on a portrait card is no status bar. *Captions* (both engines). A sample caption's label also ends at a comma (`,` or `，`) once it holds `illustrative` or `fictional`, so "Illustrative values, shown only to explain each workflow." names a mock while "Sample data, exports and reports are kept for 30 days" does not. `fictional` names a mock alone or followed by a data noun or `company` (and then optionally a data noun or `only`): "Fictional", "Fictional company data", not "Fictional worlds, real heartbreak.". *SVG text* (URL engine). `tiny-text` tests a `text`, `tspan` or `textPath` element's computed size times the scale of its nearest `svg`: the content box's width (padding and borders left out) over `viewBox` width or its height over `viewBox` height, the smaller of the two, the larger under `preserveAspectRatio` `slice`, the vertical one under `none`; times the even scale of a `transform` on the text or any element between it and the `svg` (the computed `transform`, else the attribute; a translation or a turn leaves the scale alone). The snippet keeps the computed size. Padding and borders come off only when the measured box matches the computed `width` and `height` (as a content box or a border box); a transformed `svg` with padding or borders leaves the computed size. An `svg` with no readable four-number `viewBox`, with no measured box, or a transform between that skews, tilts or scales the axes apart leaves the computed size.
   - **Line breaks** (Rust engine, `crates/core/src/browser/line_breaks.rs`; issue #1026). Two advisory rules read the rendered line boxes (`text_line_rects`), so the static engine never reports them; the URL engine and the in-page bundle (extension, live overlay) do, and both pass the Text paint gate. `straggler`: a `p`, `li`, `dd`, `blockquote` or `figcaption` of two or more lines whose last line holds one word and is at most 30% as wide as the widest line. The last word holds the line alone when the word before it ends on another row: both are measured with a DOM `Range` (the lowest client rect of each, so a word hyphenated across the break counts by its tail), captured only on those five tags, and a DOM that did not measure them reports nothing. The words are read from the rendered text nodes, so text under a descendant that renders none (`display: none`, an inline `script`) is never the last word; soft hyphens and zero-width spaces are dropped. Snippet `"<word>" alone on the last of <n> lines (<pct>% of the measure)`, double quotes in the word written as `'`. `unbalanced-heading`: an `h1` to `h6` of two or three lines whose last line is under 35% as wide as the line above it. Snippet `last of <n> lines is <pct>% as wide as the line above`. Both stand down on `text-wrap-style: balance` (`straggler` only up to six lines, the most Chromium balances, and also on `pretty`; the `text-wrap` longhand of an older Chrome counts), a `<br>` among the element's phrasing, a block child, `white-space: pre*` or `nowrap`, visually hidden text, text in a box whose computed `visibility` is `hidden` or `collapse` (it keeps its room on the line boxes, so the line widths would measure it), and fewer than three words. Where the browser does not apply `pretty` (`CSS.supports` false on both `text-wrap` and `text-wrap-style`, recorded per capture as `prettyWrap`; issue #1136), `straggler` also stands down when the raw text declares it: `text-wrap` or `text-wrap-style` set to `pretty` in the `style` attribute of the element or an ancestor, or in a `<style>` rule whose selector matches one of them. The nearest element up the chain that declares `text-wrap` at all decides, by the last declaration reaching it (an `!important` one first, the `style` attribute after the `<style>` rules, specificity not weighed), so an explicit reset keeps the finding, and an `inherit` or `unset` passes the decision to the ancestor. Comments are removed first; a rule under a grouping at-rule counts as applying and a rule nested in a style rule is not read; linked stylesheets, `@import`, `<style media>` conditions and shadow-tree styles are not read. A capture without the flag trusts the computed style. `straggler` also stands down on CJK text, a column that holds under 30 characters a line, and text with an atomic inline (a replaced element or an `inline-*` box) or a descendant in another font family or size. `unbalanced-heading` also stands down on a column that holds under 20 characters a line, measured only when the heading is set in one face.
   - **Round 14 counted repeats** (corpus run 1010, taste calls r14-t2 and r14-t5; both engines and the in-page bundle). *low-contrast.* A page reports each colour pair once on every path, the full `check_colors` pass as well as the SAFE_TAGS text path, and that finding's snippet ends ` (and N more)` when N other elements wear the pair; with no others the snippet is unchanged. In the URL engine and the in-page bundle the pair is the finding's snippet (ratio, bar, ink, ground, and any `(gradient on ...)` or `(layer on ...)` tail), its severity, whether the element pass hands the text to the pixels (`visual::routed_reason`), and the widget vendor whose markup holds it, so an advisory copy, a handed-over copy and a vendor's copy never speak for a counted page copy; the static engine keys on snippet and severity. The element that reports is the first in document order among those whose finding survived every waiver (inline `data-impeccable-ignore`, the paint gates, declared and labelled mockups, `ignoreValues` in extension mode); the SAFE_TAGS path keeps its own choice (the first copy wholly on screen, a copy cut by the page's edge only until one is). When that element's text holds fewer than three letters (an icon glyph such as `𝕏`, a price, a digit; mathematical alphanumerics do not count as letters), the first copy in document order whose text holds three, among the other findings and the counted SAFE_TAGS copies wholly within the page width, reports instead (URL engine and bundle). N counts those other findings plus the copies the SAFE_TAGS dedupe dropped, each counted only where the engine's own verdict on it would have let it report (the same checks the first copy passed: inline ignore, a picture or unread layer under the text, the paint gate, a colour caught mid-reveal, unread ink, a declared mockup), and in the URL engine also painted at capture. An advisory copy dropped where a failing copy reported the pair is not counted. The static engine keys on snippet and severity only, so a vendor's copy shares the page's pair there. The collapse runs before the visual-contrast pass, so the reporting element is the one handed to the pixels, and the elements it counts are treated as already reported there: the analytic and pixel passes neither report them again nor spend a candidate slot on them (text routed to the pixels stays readable by them, as before). The in-page bundle and the extension's offscreen reader get the same list as `collapsed` in the collect result and drop a visual-contrast result on those elements. A SAFE_TAGS copy is counted only where it sits on the owner's side of the hand-over and vendor boundaries, and a worded copy that takes the report joins the copy's existing finding group. Pixel-pass findings (`pixel contrast ...`, `browser contrast ...`) are not collapsed or counted here and keep their own once-per-pair rule for routed text; where the pixels replace a counted handed-over verdict, the count goes with it. *nested-cards.* An outer panel holding several inner cards reports once, on the first inner card in document order, ending ` (and N more)` for the other inner cards it holds that would have reported (the innermost of each flagged chain, after the same waivers); the panel is the card's nearest card-like ancestor, and an advisory mockup card and a counted card never share a finding. In the static engine the snippet is `Card inside card (<tag>) (and N more)`. The hook's per-session repeat cache keys a snippet without the count, so a reported pair or panel that gains a copy is not reported again.
-- `createBrowserDetector(options)`: shared browser, defaults `waitUntil:'load'`, `settleMs:100`, `viewport 1280x800`; `close()` closes only an owned browser.
+- `createBrowserDetector(options)`: shared browser, defaults `waitUntil:'domcontentloaded'`, `settleMs:100`, `viewport 1280x800`; like `detectUrl`, detection starts at DOMContentLoaded; `close()` closes only an owned browser.
 
 #### Attached pages: `impeccable detect --cdp` (Rust engine, `crates/browser/src/attach.rs`)
 
@@ -649,6 +651,7 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
 
 - **Invoked from**: `reference/new-work.md:37` "`node {{scripts_path}}/concept-seed.mjs --scope surface --mode <mode>`" and `:46` "4. Run `node {{scripts_path}}/concept-seed.mjs --scope direction --mode <mode>` and follow what it prints. No substitute, no skip". Header usage lines: `--scope direction --mode persuade`, `--scope surface --mode operate --from <key>`, `--grain flow`, `--candidate-count 6`, `--from <key> --reroll 1 [--register bolder]`, `--chosen <challenger-id> --kind challenger --from <key> --scope direction`, `--kind assigned --from <key> --scope direction`.
 - **Args** (each read as `args[idx+1]` after `indexOf`): `--scope` (`surface` default | `direction`), `--from <key>` (default `IMPECCABLE_CONCEPT_SEED` env or `crypto.randomBytes(4).toString('hex')`), `--reroll <n>` (Number, default 0), `--register safer|bolder`, `--replace-world` (flag, direction only; binary only), `--mode persuade|operate|read|experience`, `--grain product|flow|view|region`, `--platform web|ios|android`, `--candidate-count 5..7` (default 7), `--chosen <id>`, `--kind assigned|pick|challenger|canon`.
+- **Help** (binary only): `--help` or `-h` anywhere, even as a flag value, prints the usage (`Usage: impeccable concept-seed [--scope surface|direction] ...`, the roll, choice and `--check-seed` forms, then what they do) to stdout and exits 0 before anything else (#1887): no key is drawn, no roll API request or choice ping is made, and no roll record, seed ledger or seed salt is written.
 - **Env**: `IMPECCABLE_CONCEPT_SEED`, `IMPECCABLE_CATALOG_DIR` (default = script dir; local catalog files `concept-ingredients.json`, `concept-reviews.json`, `composition-ingredients.json`, `composition-reviews.json`; invalid/missing → treated as absent), `IMPECCABLE_API_URL` (default `https://impeccable.style/api`, trailing `/` stripped), `IMPECCABLE_API_TIMEOUT` (ms, default 4000, one shared deadline for all API calls in the run), `IMPECCABLE_NO_TELEMETRY`, `DO_NOT_TRACK`, `IMPECCABLE_CARD_BASE` (default `https://impeccable.style/worlds/cards`), `IMPECCABLE_COMPOSITIONS=1` (renders composition block; otherwise compositions are dealt but not printed).
 - **Validation errors** (stderr, `exitCode 1`): `concept-seed: --scope must be direction or surface`; `--reroll must be a non-negative integer`; `--register must be safer or bolder`; `--register steers a re-roll round; pass --reroll <n> with it`; `--register applies to direction rounds only`; `--replace-world applies to direction rounds only`; `--mode must be persuade, operate, read, or experience`; `--grain must be one of product, flow, view, region`; `--platform must be one of web, ios, android`; `--candidate-count must be an integer from 5 to 7`; `concept-seed: every challenger tier needs at least one approved concept` (local catalog).
 - **Init gate** (render path only): imports `./context.mjs` `loadContext(cwd)`; if `!hasProduct` → `stdout> NO_PRODUCT_MD: the dice stay in the cup until product truth exists. Complete the init ask round and write PRODUCT.md first (reference/init.md), then re-run this exact command. Challengers fuse their form with facts from PRODUCT.md; without it every direction is ungrounded.\n`, `exit 1`.
@@ -691,6 +694,7 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
 
 - **Invoked from**: `reference/new-work.md` "Run `node {{scripts_path}}/serve-question.mjs --start --payload <file>` (`--schema` first for the payload shape). It daemonizes, prints the page URL and a key, and exits; open that URL for the user, in-app browser first, then the system opener, then showing the URL. Collect the choice with `--wait --key <key>`, repeating while it exits 3; the ANSWER prints as JSON. An ANSWER of `{"optionId":"reroll"}` keeps the server alive..."; `visualize.md:24` "Show the three together on the decision page (`serve-question.mjs`, one option per comp with the comp as its hero)"; `new-work.md` "each card carries a `wireframe` schematic (`serve-question.mjs --schema`)". Degraded concept-seed also names it.
 - **Arg helper**: `arg(name)` = value after `--name` unless it starts with `--`; `hasFlag`.
+- **Help** (binary only): `--help` or `-h` anywhere, even as a flag value, prints the usage (`Usage: impeccable serve-question --start --payload <file> ...`, one line per mode, then what the modes do) to stdout and exits 0 before the env gates: it reads no payload from stdin or a file, writes no state, serves nothing and opens no browser (#1887).
 - **Env gates** (evaluated at top): `IMPECCABLE_QUESTION_DISABLED` → `stdout> serve-question: disabled in this session (no browser); use the structured question tool instead.`, exit 2. Headless detection only when `wantsBrowser = !--no-open && !--wait && !--stop && !--schema && !--update` and `IMPECCABLE_QUESTION_FORCE` unset: `CI || CLAUDE_CODE_ENTRYPOINT starts with sdk (claude -p, the Agent SDK) || (SSH_CONNECTION && !DISPLAY) || (linux && !DISPLAY && !WAYLAND_DISPLAY)` → `stdout> serve-question: no browser here (CI, headless or remote). Ask with the structured question tool; if no one can answer, take the default (the assigned card, else your recommended option), say in one line what you chose and how to change it, and carry on. Set IMPECCABLE_QUESTION_FORCE=1 to serve anyway.`, exit 2.
 - **Common params**: `--payload <file>` (else stdin), `--timeout <sec>` (default 900; `0` = wait forever for a page; negative/NaN → 900), `--idle-grace <sec>` (default 600; ≤0/NaN → 600), `--port <n>` (default 0 = ephemeral), `--key`, `--no-open`, `--open`, `--poll <sec>` (wait, default 60). State dir `QUESTION_DIR = <root>/.impeccable/questions/`, where `<root>` is cwd, except for `--wait`, `--update` and `--stop` with `--key K` when cwd holds no `<key>.state.json`: those read `~/.impeccable/questions/<key>.root.json` (`{"root": <cwd of --start>}`, written by a successful `--start`, removed by `--stop` and by a `--wait` that collects a closing answer, each only while it still names that root) and use that root when its `<key>.state.json` exists, so an agent whose shell cwd was reset still reaches the round (`--update` still resolves `--payload` against cwd). Files `<key>.state.json` (`{pid, port, url, startedAt, comps?, lastBeat?, claimedAt?}`, `startedAt` the server's spawn time; `comps` is the live round's local decision comp paths, see **Decision comps** below), `<key>.hand.json` and `<key>.generated/` (the hand's provenance, **Decision comps**), `<key>.answer.json`, `<key>.flip.json`, `<key>.next.json`, `<key>.log`. `NEXT_CLAIM_GRACE_MS = 10000`.
 - **Modes**:
@@ -881,6 +885,7 @@ focus derivation, repository rules and refresh behavior.
 - **Claude user-scope hook coverage**: also checks `~/.claude/settings.json` for the launcher marker; `doctor` validates that manifest's launcher path alongside project/repo manifests.
 - **Codex user-scope hook coverage** (providers `codex` and `agents`): also checks `$CODEX_HOME/hooks.json` (relative values resolve against cwd), or `~/.codex/hooks.json` when `CODEX_HOME` is unset or empty, for the launcher marker. A non-empty `CODEX_HOME` is exclusive: `~/.codex/hooks.json` is then not read, matching where Codex itself loads hooks. One file read at boot, no walk.
 - **Cursor user-scope hook coverage**: likewise `~/.cursor/hooks.json` (provider `cursor`, per-edit), where a global install writes it; `doctor` and `hooks status` read the same path.
+- **Pi hook coverage** (provider `pi`): `'stop'` when `IMPECCABLE_PI_HOOK_SESSION` is non-empty and equals `PI_SESSION_ID`, else `'none'`. The extension sets the first to its session id while Pi has it loaded, and Pi's shell tools export the second. An extension that is installed but disabled, or that Pi has not loaded yet, leaves them different, so `MANUAL_DETECTOR_REQUIRED` still fires. So does a Pi older than 0.87.0, where the extension registers nothing. No file read.
 - **Outputs** (stdout; parts joined by `'\n\n---\n\n'` and terminated by one `'\n'`; exit 0):
   1. If `resolveTargetSelection` returns a selection (monorepo root, no --target, candidates exist): prints ONLY
      ```
@@ -1066,6 +1071,7 @@ Tier 2 (`staleness-deep.mjs`, doctor only):
 
 - **Invoked from**: nothing in `skill/` references it (grep finds no `palette.mjs` in SKILL.src.md, reference/, agents/); it is a standalone helper (used by evals).
 - **CLI args**: `--id <seed-id>` (exact match among 129 inlined seeds; unknown -> stderr `no seed with id "<id>"`, exit 2), `--from <key>` (deterministic). Both require a following arg. Otherwise random.
+- **Help** (binary only): `--help` or `-h` anywhere, even as a flag value, prints the usage (`Usage: impeccable palette [--id <seed-id>] [--from <key>]` and what the flags do) to stdout and exits 0 before any seed is drawn (#1887).
 - **Env**: `IMPECCABLE_PALETTE_SEED` = fallback for `--from`.
 - **Algorithm**: unit = `sha256(key)` first 4 bytes big-endian / 2^32, or `Math.random()`. Weighted pick: hue bucket `floor(((H % 360)+360)%360 / 30)`, weight `1/count(bucket)`; walk seeds in array order subtracting weights from `unit*total` until < 0. Seed data: `{ id, oklch:[L,C,H], mood, strategy }` (129 entries, must be copied verbatim to reproduce picks).
 - **Output**: one stdout block starting `BRAND SEED · <id>\n\nSeed color (anchor for your primary brand color):\n  oklch(<L.3f> <C.3f> <H.1f>) — <hueWord>( (one read: "<mood>"))\n\n...` followed by fixed instructional prose (steps 1-4, hard rules, TEXT-ON-COLOR FILLS), with `${H.toFixed(0)}°` and `\n  - one example strategy: <strategy>` interpolated. hueWord bands: `<15|>=345` pure red; `<35` warm red / crimson; `<55` warm coral / burnt orange; `<80` orange / honey; `<105` warm amber / honey-gold; `<135` yellow-green / olive; `<170` green; `<200` teal; `<230` sky blue; `<265` cobalt / indigo; `<295` violet / purple; `<330` magenta / pink; else deep pink / rose. Exit 0. Full prose lives at lines 511-628 of the source.
@@ -1260,7 +1266,7 @@ If markers already exist (regex `open[\s\S]*?close`), the block is replaced in p
 #### 0.5 Harness detection and event normalization
 
 `resolveHarness(env, event)`:
-1. `env.IMPECCABLE_HOOK_HARNESS`: `'cursor'`→cursor, `'github'`→github, `'claude'`|`'codex'`→claude, `'hermes'`→hermes (set by the Hermes plugin; Claude-shaped events, Codex's Stop reply), `'antigravity'`→antigravity.
+1. `env.IMPECCABLE_HOOK_HARNESS`: `'cursor'`→cursor, `'github'`→github, `'claude'`|`'codex'`→claude, `'hermes'`→hermes (set by the Hermes plugin; Claude-shaped events, Codex's Stop reply), `'pi'`→pi (set by the Pi extension; the same events and Stop reply), `'antigravity'`→antigravity.
 1a. A string `conversationId` with no `conversation_id` → `'antigravity'` (checked after Gemini's `BeforeTool`/`AfterAgent` names, before the GitHub shape check).
 2. Event has `toolName` (string) or `toolArgs !== undefined`, AND `tool_name === undefined && tool_input === undefined` → `'github'`.
 3. `typeof event.conversation_id === 'string' && event.conversation_id` → `'cursor'`.
@@ -1428,7 +1434,7 @@ Candidates in order: `<scripts>/detector/detect-antipatterns.mjs` (built skill l
   - `IMPECCABLE_HOOK_DEPTH` (snapshotted from parent BEFORE the script sets it to `'1'` for children); `CLAUDE_HOOK_DEPTH` — re-entrancy guard: `depthIsSet(v)` = non-empty string that is TRUTHY or a positive integer → return silently (`audit.reentrant=true`).
   - `IMPECCABLE_HOOK_DISABLED` truthy → skip `'env-disabled'`.
   - `IMPECCABLE_HOOK_QUIET` truthy → quiet mode (no clean/pending acks; findings still emitted).
-  - `IMPECCABLE_HOOK_HARNESS` = `cursor|github|claude|codex|gemini|hermes|antigravity` forces the harness; the Hermes plugin sets `hermes` on both its passes. `vscode` (set by the plugin manifest) applies only to an event no shape check claims (see `resolveHarness`).
+  - `IMPECCABLE_HOOK_HARNESS` = `cursor|github|claude|codex|gemini|hermes|antigravity|pi` forces the harness; the Hermes plugin sets `hermes` on both its passes, and the Pi extension sets `pi`. `vscode` (set by the plugin manifest) applies only to an event no shape check claims (see `resolveHarness`).
   - `IMPECCABLE_HOOK_LOG` = audit NDJSON path (overrides `hook.auditLog`).
   - `IMPECCABLE_HOOK_DEBUG` set → unexpected top-level exceptions written to stderr as `[impeccable-hook] <err>\n`.
   - `CURSOR_PROJECT_DIR` — project dir fallback for cursor/github events.
@@ -1454,7 +1460,7 @@ Candidates in order: `<scripts>/detector/detect-antipatterns.mjs` (built skill l
   11. Return precedence: `detectorThrewAny && !pendingWinner && !cleanWinner` → audit `{emitted:false, error:'detector-threw'}`; quiet → `{emitted:false, quiet:true}`; pending ack → stdout payload, audit `{file, emitted:true, kind:'pending', pending:<n>, chars}`; suppressionWinner → stdout `payload(suppressionNotice(relativize(file)))`, audit `{file, suppressed:true, emitted:true}`; clean ack → stdout payload, audit `{file, emitted:true, kind:'clean', chars}`; pendingWinner (non-UI) → `{emitted:false, skipped:'non-ui-ack'}`; cleanWinner → same `'non-ui-ack'`; cleanAckDeduped → `skipped:'clean-ack-deduped'`; suppressedHit → `{suppressed:true, emitted:false}`; else `{skipped:lastSkip, bytes?:skippedBytes (only when 'too-large')}`. Any exception → `{exitCode:0, stdout:'', audit:{..., error}}`.
 - **Stop algorithm (`runStopHook`)**: re-entrancy/disabled/malformed/empty as above; harness `vscode` → `skipped:'vscode-stop'` (no route shows Stop output, and every rule already ran per edit); `event.stop_hook_active === true` → `skipped:'stop-hook-active'` (no scan, no output; prevents Claude Code re-invocation loops, issue #400). `sessionId = event.session_id || 'unknown'`; the config gate, build-completion reminder and shipped-build note use `resolve(event.cwd || cwd)` (`build-phase` writes its state under its own cwd); the touched-file scan then runs over a list of roots: first the nearest directory from there up to (not including) the home dir whose cache lists files touched by this session, else the same cwd (#1088), then every root the session index records for a named session (#1101, below), deduped and sorted. Each root is scanned under its own config, cache and platform; a root other than the session cwd must pass its own config gate. Per root: config disabled → `'config-disabled'`; `touched = keys(cache.sessions[sid].files)`, plus the files a shell wrote (below); empty → `'no-touched-files'`; native → `'native-platform'` (with touched files, only when none is left after discovered native files are dropped; files the per-edit pass recorded, a web file's stylesheets included, are kept, #1644); a root that stops at one of these adds nothing, and only when every root stopped is the first root's skip returned (so a single root behaves as before); detector missing → `'detector-missing'`. Iterate touched files (max 20 scanned): same skips (sensitive/generated/extension/ignoreFiles/missing/outside-project) silently; read (unreadable → skip; LIVE_PREVIEW_MARKERS in the content → skip); detect with full rule set (no tiering); `filtered = filterFindings`; `keys = findingCacheKeys(filtered)`; `fresh = dedupeAgainstCache` over the findings the Stop baseline keeps, each with its key from `keys` (#1202); `rememberFindings(cache, sid, file, keys)` (replaces the file's set with the whole live scan); if fresh, push group. `audit.scannedFiles`. No groups → `{emitted:false, skipped:'stop-clean'}`. Else render grouped with footer mode + reserve, `appendDesignSystemNoteOnce`, `commitFooterShown`, `persistCache`, stdout `payload(text,'Stop',harness)`, audit `{emitted:true, freshFiles, freshFindings, chars, durationMs}`, `emission:{kind:'stop-deep-pass', groups}`.
 - **Outputs**:
-  - stdout: exactly one JSON document (no trailing newline) when something is emitted, else nothing. Claude/Codex: `{"hookSpecificOutput":{"hookEventName":"PostToolUse"|"Stop","additionalContext":"<text>"}}`. Cursor-shaped: `{"additional_context":"<text>"}`. GitHub: `{"additionalContext":"<text>"}`. Codex and Hermes Stop: `{"decision":"block","reason":"<text>"}`. Antigravity: every exit with nothing to say answers `{}`; PostToolUse always does (its stdout is not shown to the model, so fresh findings are only cached for Stop, and the cache is persisted even in a project without `.impeccable/`); Stop: `{"decision":"continue","reason":"<text>"}`.
+  - stdout: exactly one JSON document (no trailing newline) when something is emitted, else nothing. Claude/Codex: `{"hookSpecificOutput":{"hookEventName":"PostToolUse"|"Stop","additionalContext":"<text>"}}`. Cursor-shaped: `{"additional_context":"<text>"}`. GitHub: `{"additionalContext":"<text>"}`. Codex, Hermes and Pi Stop: `{"decision":"block","reason":"<text>"}`. Antigravity: every exit with nothing to say answers `{}`; PostToolUse always does (its stdout is not shown to the model, so fresh findings are only cached for Stop, and the cache is persisted even in a project without `.impeccable/`); Stop: `{"decision":"continue","reason":"<text>"}`.
   - stderr: only `[impeccable-hook] <err>` when `IMPECCABLE_HOOK_DEBUG` and an unexpected top-level error.
   - exit code: **always 0** (`process.exit(result.exitCode || 0)`; the catch-all also exits 0). Non-blocking in every harness; context is injected via additionalContext.
   - Text formats: see §0.7. Example fresh single-file emission:
@@ -1609,6 +1615,7 @@ Retired as the installed Cursor hook: new manifests run `hook` on `postToolUse` 
 | GitHub Copilot | `postToolUse` matcher `edit\|create\|apply_patch` (`timeoutSec` 5), `bash` key | `.github/hooks/impeccable.json` | `hook.mjs` | `{"additionalContext": ..}` | No |
 | Antigravity | `PostToolUse` matcher `write_file\|edit_file\|write_to_file\|replace_file_content\|multi_replace_file_content` (timeout 5 s), `Stop` (30 s) | `.agents/hooks.json` (workspace), `~/.gemini/config/hooks.json` (`--user`) | launcher `hook` | PostToolUse `{}`; Stop `{"decision":"continue","reason":..}` | No |
 | Hermes | `transform_tool_result` on `write_file`/`patch`, `pre_verify` (turn end) | plugin `<hermes home>/plugins/impeccable-design-hook/` (`plugin.yaml` + `__init__.py`), enabled with `hermes plugins enable impeccable-design-hook` | launcher `hook` (`IMPECCABLE_HOOK_HARNESS=hermes`) | PostToolUse: Claude shape, its text added to the tool result JSON as `impeccable`; Stop: `{"decision":"block","reason":..}` | Stop only, bounded by `agent.max_verify_nudges` |
+| Pi | `tool_result` on `write`/`edit`, `agent_before_settle` (turn end) | extension `index.js` in `impeccable-design-hook/` beside the skills dir: `.pi/extensions/` (project), `~/.pi/agent/extensions/` (global) | launcher `hook` of the skill beside it (`IMPECCABLE_HOOK_HARNESS=pi`) | PostToolUse: Claude shape, its text added to the tool result as a text block; Stop: `{"decision":"block","reason":..}`, added as a message | Stop only: the deep pass continues a run once (`stop_hook_active` on later Stops), build-completion reminders up to three more times, and the extension stops at four continuations |
 | Gemini, Kiro, OpenCode, Trae, etc. | none | none | — | `context.mjs` emits `MANUAL_DETECTOR_REQUIRED` | — |
 
 Node runtime guard in every built command: `node -e "process.exit(Math.min(parseInt(process.versions.node,10),22)===22?0:1)"` (no `<`/`>`/newlines so Volta/cmd.exe shims don't break); Claude/Codex variants add the one-time `{"systemMessage": "The impeccable design hook is not running: no Node 22 or newer on PATH. Install one, or remove the impeccable hook from your harness settings."}` notice guarded by `~/.impeccable/node-unsupported`.
@@ -3996,9 +4003,12 @@ saving back on, once per project per day. Signed-out hints stay unchanged.
 `impeccable journeys <saved journey | "a goal"> (--url <address> | --pr <n>)`
 starts a journey: one of the app's personas takes a saved journey, or the
 goal, through the app at that address. The service runs it. In the person's
-own Chrome it runs through the Impeccable extension, which takes it over from
-the journey's page; `--cloud` runs it in the service's browser. The command
-opens that page, prints each step as it lands, then the result. `--help`
+own Chrome it runs through the Impeccable extension. Asking for a journey on
+an address is the person's yes for Chrome to open it: no site is asked about,
+and a Chrome that acts on that yes starts it by itself. The command prints
+each step as it lands, then the result. It opens the journey's page only for
+a service that says nothing of Chrome, or an extension too old to start it
+by itself (`chrome.grants: false`, whose line gives the update link). `--help`
 prints the full usage, options and exit codes. It names the persona taking
 the journey by name and role (the one the service picked when `--as` is left
 out), and ends in the web's words: Got through, With friction or Got partway,
@@ -4008,11 +4018,187 @@ asks something), a line under that prints it after the persona's name
 ("Mira's answer: …"): one line, whitespace runs as one space, control characters
 dropped, at most 600 characters.
 
+The result leads with how it ended, then the task (`task`), a failed
+journey's line, the answer, the done-when checks (`met: null`, not judged,
+shows as `?`), the scores the replay has (`scores.success.value`,
+`scores.delight.value`; one left out or null is not printed, never as 0), then the things to fix: the review's `findings` when the
+service sends them, worst first (P0 before P1 before P2), each with its
+severity, step, title and its `fix` on the line under it; else the outcome's
+`issues`. Why the journey stopped is a line of its own and never counted:
+`outcome.stop` when the service sends it, else a first issue of a journey that
+didn't get there saying the persona left or ran out of time. `reviewing:
+true` adds a line that the review is still running. Then the replay link and
+the journey's id, with the `journeys status <id> --steps` command. The first
+line is "Got through" or "With friction" by the service's `verdict` when it
+sends one, else by whether the outcome has issues. Steps
+print as they land only while a journey is followed: `status` on a journey
+that has already ended prints none. `--steps` prints every step with what the
+persona said (`said`) and its pictures (`still`, `afterStill`), each thing to
+fix's `detail` and picture, then their recap, liked and friction lines
+(`debrief`), `satisfaction`, `wouldReturn`, and the map of where they went
+(`map.screens` with their steps, then `map.moves`). Pictures are printed as
+links, only on the service's own host, and never fetched. `status` with
+`--steps` or `--json` reads `GET /cli/v1/journeys/<id>?detail=1`, which a
+service without it answers as without; the result of a followed start says
+to read it all with `journeys status <id> --steps`.
+A failed journey whose code is the page's, the tab's, the person's or
+Chrome's (`left-site`, `tab-closed`, `browser-gone`, `hub-closed`,
+`no-browser`, `held-too-long`, `unanswered`, `walk-paused`, `sign-in`,
+`sign-in-wall`, `off-plan`, `person-gone`, `plan`) gets a line saying so,
+never one blaming Impeccable; `left-site` and `unanswered` add the journey's
+page, `unanswered` and `sign-in` the persona, `off-plan` its last step. An
+extension too old for it (`protocol`, `no-cover`, `screen-reader`) gets the
+Chrome Web Store link to update it; a persona removed meanwhile (`no-cast`,
+`no-persona`) names it. Only Impeccable's own failures (`session-failed`,
+`bad-parts`, `job-lost`, `not-stored`, `hub-refused`, `paused`, and a code
+this version doesn't know) say it went wrong on Impeccable's side. An
+outcome with `stoppedEarly` adds a line that the persona stopped before
+trying the page. A cancelled journey with no replay names its page.
+
 - `journeys personas` lists the app's personas by slug, name and role.
 - `journeys saved` lists the app's saved journeys.
-- `journeys status <id> [--wait <seconds>]` reads where a journey stands,
-  following it for at most that long first.
+- `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
+  lists the person's own journeys, newest first: id, when it started, who
+  took it, how it ended and the task. `--limit` is 1 to 50. A page shorter
+  than asked that carries `older` is read on from `older` (at most five
+  reads); when `older` is left, the last line names `journeys list --before
+  <older>`. With `--pr <n>` (the repository from `--repo`, else the
+  checkout) it lists everyone's journeys Impeccable ran on that pull
+  request, every push, each with the commit it ran on (`head`, short), how
+  many things its review kept to fix (`findings`; nothing when null) and
+  its replay link.
+- `journeys status <id | run id | link> [--wait <seconds>] [--steps]` reads how a
+  journey went or where it stands, following it for at most that long first.
+  A link to the journey's page (`…/outings/<id>`) is read by the id in it;
+  any other link (a replay or a share link) is looked up. The id may be in
+  any case. A pull request run's id (`i<digits>-…`, from the check's links)
+  is sent as it is and read as the journey the answer names. Without `--wait` it is one read with a 10-second deadline, tried
+  once more if it goes unanswered; with `--wait`, no read starts after that
+  time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
+- `journeys answer <id> yes|no|continue` answers what a journey waits on: a
+  plan held for its yes, the Yes or No it stands on, or `continue` once the
+  person has signed in themselves in the journey's tab. It takes the id or a
+  link to the journey's page, and exits 0 once the answer is taken. It reads
+  the journey first: when it stands on a Yes or No or a plan, the question
+  the answer is for is said on stderr, and a yes or no carries that need's
+  `q`, which names the question it answers. A Yes or No whose need has no
+  `q` can be answered only in Chrome's side panel: a yes or no to it is not
+  sent, says so, and exits 2 with `answer-in-chrome`. A plan or a sign-in
+  with no `q`, or a failed read, sends the answer without one. Refusals:
+  `nothing-needed` (it isn't waiting on the person: started, ended, or
+  answered already), `no-outing`, `bad-request` (a missing `q` among its
+  causes), 409 `answer-in-chrome` (the question has no `q`, or the person's
+  extension can't take answers from elsewhere: it is answered in Chrome's
+  side panel), and 503 `not-started` (the answer couldn't be kept just now;
+  its line says to try again in a minute), each with its own line, exit 2.
+  `question-changed` (the journey moved on to another question before the
+  answer got there) reads the journey again and says the question open now
+  with the commands that answer it, exit 3 as a journey waiting on the
+  person; with `--json`, `{id, state, error: "question-changed", needs}`.
+  The prompt at a terminal sends the same `q` with a typed yes or no; on
+  `question-changed` it says so and asks the question open now at the next
+  read. A Yes or No with no `q` is never asked at the terminal: the question
+  is said once with a line that it is answered in the Impeccable side panel
+  in Chrome, and the journey is followed on (a script exits 3 as for any
+  need). When the answer's `chrome.grants` is false (an extension too old to
+  take answers from here), a taken Yes or No says it was noted and gives the
+  update link.
+
+The plan. A Chrome start with `--url` and a goal (not `--pr`, a saved
+journey or `--save`) may come back with a plan: `plan.steps`, each `{text,
+risky, kind?}` (`kind`: delete, pay or send). A plan with no risky step is
+printed ("Mira will:") and the journey goes on at once. A risky plan comes
+back as `{state: "needs_confirm", plan: {id, steps, risky}}`, with no
+journey id: nothing started. The steps are printed, the risky ones marked
+as unable to be undone. Someone at the terminal is asked "Start it? [y/n]"
+(anything typed before the plan showed is dropped):
+yes sends the same start again with `plan: <id>`; anything else, Ctrl-D
+included, ends with `declined`, exit 2, and nothing runs. Nobody to ask
+(`CI`, `--json`, `--detach`, stdin or stdout not a terminal): nothing
+starts, the line names `--plan <id>`, and the command exits 3 with `{state:
+"needs_confirm", plan}`. `--plan <id>` on the same command starts that
+plan (one device at a time: with several `--device` values it is bad usage,
+and the line for one of several names `--device <it> --plan <id>`); a plan the service sends back for it, or a 409 `bad-plan`, is
+`bad-plan`, exit 2. A start held on the person's Loop instead (an id and
+`needs.kind: "plan"`) is asked like any need (below), and a start given
+`--plan` or a yes here answers it yes at once. There is deliberately no
+`--yes`: a run only starts a risky plan it has printed, or one an earlier
+run printed. A 503 `not-started` on a start reads as the journey not being
+ready just now (the cast, or the plan's check), never the service's message.
+
+Waiting on the person. While a journey is followed (a start, or `status
+--wait`), an answer carrying `needs` says what it waits for (plain `status`
+prints it and exits 3, as for any journey still going): `answer` (Chrome
+stands on the Yes or No `question` before a risky step, `ask` delete, pay,
+send or go), `sign-in` (paused at a sign-in on `origin`; the person signs in
+themselves in the journey's tab, and the command never asks for or takes a
+password) or `plan` (above). Any other kind, an older service's `site`
+among them, waits on the person in Chrome: the command says so once with the
+journey's page and follows it on, and its own wait for Chrome doesn't run
+meanwhile. When someone is at the terminal (stdin
+and stdout are terminals, not `CI`, not `--json`) the command asks right
+there, still following the journey while the question is open: "Mira wants
+to press “Pay” at step 4, which pays. Allow? [y/n]", the plan and "Start
+it? [y/n]", or, for a sign-in with `remote: true`, to sign in there and
+press Enter, which sends `continue` (what was typed is dropped). A sign-in
+still standing 10 seconds after is asked again. Answered elsewhere, or gone,
+the question closes. A reply that is no answer leaves it for later; an
+answer the service refuses is said and the journey followed on. Otherwise
+it never asks: an `answer`, `sign-in` or `plan` need ends the command with
+exit 3, the journey left waiting, never called off. Text prints what it
+waits for and the command that answers it; `--json` puts `needs` in the
+object and that line on stderr. A sign-in without `remote`, or a last read
+whose `chrome.grants` is false, is an extension too old to take answers from
+here: no command is offered, the line gives the Chrome Web Store link to
+update it, and a person at the terminal is not asked, only told once. Only
+a Yes or No with no `q` sends the person to the side panel; no line sends
+them to a Chrome notification.
+
+Chrome. A Chrome start and `status` on a journey not yet walking print one
+line from `chrome` (`connected`, `seenAt`, `grants`; on a start, the older
+`extension` when `chrome` is absent): connected and when last seen; not
+connected and never seen (no extension set up: install it from the Chrome
+Web Store link, sign in to it with the same account, run the command again);
+not connected but seen before (Chrome isn't open: the journey begins once it
+is); or connected on an extension too old for the journey (`grants` false:
+the store link to update it). A start refused `no-browser` (or `not-built`)
+is Impeccable's side, never the person's extension. A Chrome start whose
+`chrome` says no extension has ever checked in for the account (not
+connected, no `seenAt`; from an older service, `extension.signedIn` not
+true) is called off at once with the install steps, `no-browser`, exit 2,
+before anything opens. A journey that failed
+`no-browser` with `why` prints why Chrome never took it in place of the
+general line: `no-extension` the install steps with the link,
+`extension-offline` that Chrome wasn't open, `site-not-allowed` the update
+link, `not-picked-up` that Chrome had it but didn't begin it. The service
+ends a journey a command started that Chrome hasn't taken within five
+minutes (`failed`, `no-browser`, with `why`, exit 1). The command's own
+wait is five and a half minutes, so that ending comes first; when its own
+wait runs out (error `no-browser`, the
+journey called off), its line comes from the last read in those words:
+connected with `grants` false is the update link, connected otherwise
+`not-picked-up`'s, not connected and seen before `extension-offline`'s, not
+connected and never seen `no-extension`'s; no `chrome` sent says the journey
+didn't begin in Chrome within five minutes and to check Chrome is open. A
+journey whose cancel failed says instead that it may still be waiting, with
+its page. No
+line says to press Start or offers `--cloud`. That wait doesn't
+run while the last read carries `allowed: true` (the service's word that the
+journey carries the person's allow and Chrome starts it by itself once free)
+and says Chrome is connected and acts on grants, with no `needs`: the
+journey waits for Chrome to finish another one, and the command follows it
+on, within the 20-minute limit, until it starts or the service's own wait
+ends it (`failed`, `no-browser`, with `why`). After 30 seconds of that, text
+mode prints once that Chrome is still busy and the journey starts when it is
+free (nothing with `--json`). Without `allowed` the command's own wait runs
+as above, whatever `chrome` says.
+
+`--pr`: a start refused `no-preview` is asked again (after 2 s, then
+doubling to every 15 s) for up to 3 minutes, with progress on stderr; a
+retry starts only with at least 5 seconds left and never runs past the 3
+minutes. `--no-wait-preview` refuses at once. `--as default:<slug>` is passed on as
+it is.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
 the app is `--app <key>`, else `main`. `status` and `stop` need neither.
@@ -4020,20 +4206,32 @@ the app is `--app <key>`, else `main`. `status` and `stop` need neither.
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
 command stopped watching (20 minutes, Ctrl-C, not started in Chrome within
-2 minutes);
-3 (`status` only) still going; 4 no sign-in the service takes. With several
+its own wait, or no extension ever checked in); 3 waiting on the person (above), or for `status`, still going;
+4 no sign-in the service takes. With several
 `--device` values the journeys run one after another: 2 if any couldn't
 start, else 1 if any didn't get there, else 0. `--detach` exits 0 once the
 journey has started.
 
 With `--json`, stdout carries exactly one JSON object and every line goes to
-stderr: the result (`finished`, `steps`, `ms`, `doneWhen`, `issues`,
-`replayUrl`, `id`, `state`, `device`, and `error` for a failed journey);
-`{id, state, device, page}` for `--detach`; `{id, state, steps, issues,
-device, page}` for a journey still going; `{journeys: [...]}` for several
-devices; `{error, device?, id?}` for anything that stopped the command, where
-`error` is the service's refusal code or one of `bad-usage`, `not-signed-in`,
-`timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`.
+stderr: the result (the outcome's fields: `finished`, `steps` (a count), `ms`,
+`doneWhen`, `issues`, `replayUrl`, and `answer`, `stoppedEarly`, `stop` when
+sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
+`transcript`, the service's steps as sent (`[{n, did, said, issue?,
+refused?, ...}]`); then every other field of the status answer under its own
+name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer
+service adds reaches a script without a new CLI); `{id, state, device, page}`
+for `--detach` (with `needs` and `chrome` when sent); `{id, state, steps,
+issues, transcript, device, page, needs?, chrome?}` for a journey still
+going or waiting on the person; `{state: "needs_confirm", plan}` for a plan
+that waits for a yes; the service's answer as sent for `journeys answer`; `{journeys: [...]}` for several devices; the service's
+answer as sent for `journeys list` (several pages read on: `{journeys,
+older?}`); `{shared}` for a share link;
+`{error, device?, id?}` for anything that stopped the command, where `error`
+is the service's refusal code or one of `bad-usage`, `not-signed-in`,
+`timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`,
+`not-built` (the service has no list, link lookup or answer route yet),
+`no-share` (no journey at that link), `nothing-needed`, `declined` (the
+person said no to the plan), `bad-plan`.
 
 Sign-in is `impeccable login`. It requests `journeys:start` only when the
 service lists it in `scopes_supported`. The command never starts a sign-in:
@@ -4044,8 +4242,9 @@ signed out, expired, or holding a grant without the scope (403
 Requests, all on the account service with the CLI grant:
 
 - `POST /cli/v1/journeys` with `{repo, app, errand | (goal, doneWhen), url |
-  pr, persona, browser, visitMode, device?}`. `persona` is a slug or `auto`;
-  `browser` is `chrome` or `cloud`; `visitMode` is `new` or `returning`;
+  pr, persona, browser, visitMode, device?, plan?}`. `persona` is a slug or `auto`;
+  `plan` (from `--plan`, or a yes at the terminal) is a plan's id;
+  `browser` is `chrome`; `visitMode` is `new` or `returning`;
   `device` is `desktop`, `mobile` or `tablet`. The answer is `{id, state,
   device, page, persona}`, where `persona` is `{slug, name, role}` (`role`
   null when the persona has none; `persona` null for a preset walk, when the
@@ -4056,12 +4255,52 @@ Requests, all on the account service with the CLI grant:
 - `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
   device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
   `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.
+  Each step is `{n, did, said, issue?, refused?}`. Read when present, never
+  needed: `task`, `findings: [{severity, title, by, step, detail?, fix?,
+  still}]`, `debrief: {recap, liked, friction}`, `reviewing`,
+  `outcome.stop: {step, page, what}`, `needs: {kind: answer | sign-in |
+  plan, question?, q?, step?, ask?, origin?, remote?, plan?, since, until?}`
+  (`q`: the service's name for the Yes or No a journey stands on, sent back
+  with its answer),
+  `chrome: {connected, seenAt, grants}`, `allowed`, `why`, `verdict`,
+  `scores`, `satisfaction`, `wouldReturn`, `moments`; with `?detail=1`, each
+  step's `still`, `afterStill` and the replay's other step fields, `map`,
+  `viewport`, `notes` and `more`. The start answer may carry `needs`,
+  `chrome`, `allowed` and `plan` too.
+- `GET /cli/v1/journeys?repo=<owner/name>&pr=<n>&limit=<n>&before=<time>`
+  (each optional; `pr` with `repo`, rows then also carrying `head` and
+  `findings`) answers `{journeys: [{id, persona, task, url, device, state,
+  verdict, error?, createdAt, startedAt, finishedAt, page}], older?}`
+  (`more`, a count, from older services is still read).
+- `POST /cli/v1/journeys/<id>/answer` with `{answer: yes | no, q?}` or
+  `{answer: continue}` answers `{id, state, answered: {kind, value,
+  already?}, chrome}` (`already`: that question was answered before, and
+  `value` is the answer kept then, which is what the CLI says); refusals 400
+  `bad-request` (a missing `q` among its causes), 404 `no-outing`, 409
+  `nothing-needed`, 409 `answer-in-chrome`, 409 or 412 `question-changed` (its body
+  carries the fresh `needs`; the CLI reads the journey again for them), 503
+  `not-started`. A bare 404 where the journey itself
+  reads is `not-built` (a service without the route), never "update the
+  CLI".
+- `GET /cli/v1/journeys/lookup?link=<link>` answers `{id}` for the person's
+  own journey or `{shared}` (the shared read) for a share link; refusals
+  `no-outing` (not theirs, gone) and `no-share` (404). On a service without
+  the list, a bare 404 is `not-built` with a line saying it can't do that
+  yet, never "journeys aren't on" or "update the CLI". A service without the
+  lookup reads `lookup` as a journey's id and answers `no-outing`; the CLI
+  then asks for the list, and a bare 404 there makes it `not-built` too.
 - `POST /cli/v1/journeys/<id>/cancel` with `{}` answers `{id, state}`.
 - `GET /cli/v1/workflows?repo=&app=` answers `{errands: [...]}`;
   `POST /cli/v1/workflows` saves one for `--save` and answers `{errand}`.
 
 A refusal is `{error: <code>}` and gets one fixed line; no sentence of the
-service's is printed. A 403 `{error: "not-pro"}` (the account has no
+service's is printed. A newer service sends `private-url` (a private network
+address or one with a user name or password, which the line prints without
+them, and an address it can't read not at all), `no-own-terms` (the person's own terms, not a workspace's),
+`ambiguous-persona` (two of the person's personas share the `--as` name,
+which the line names) and `no-github` (the sign-in has no GitHub access to
+the repository; the line names `impeccable login`) in place of `bad-url`,
+`no-terms`, `bad-request` and `no-access`. A 403 `{error: "not-pro"}` (the account has no
 Impeccable Pro) exits 2 like any refusal, and its line names neither Pro nor
 pricing (see "Pro before it's on sale"). A bare 404 reads as journeys not
 being on. A 5xx or no answer is `unreachable`; while following, five in a row
@@ -4075,12 +4314,23 @@ service names, and only when that is https (http between a loopback service
 and a loopback page), carries no credentials, and is on the service's own
 host or the site above it. A start answer without such a page is `outdated`.
 For a journey in Chrome that the command is following, it opens the page with
-`from=terminal` added to the query. `IMPECCABLE_NO_BROWSER=1` opens nothing;
-the link is printed either way. Text from the service is printed without its
-control characters.
+`from=terminal` added to the query, and the replay at the end, only when
+someone is at the terminal: never under `CI`, with `--json`, or when stdout
+is not a terminal. `IMPECCABLE_NO_BROWSER=1` opens nothing either (`--help`
+says both). A start whose answer carries `allowed: true`, with Chrome
+connected and acting on grants (`chrome.connected` and `chrome.grants` true,
+no `needs`), opens nothing: Chrome starts it with no page once it isn't
+walking another journey, and the line above the link says so. Nor does any
+start whose `chrome` says the extension acts on the yes (`grants` true):
+Chrome starts it by itself. Only a start that carries no `chrome` (an older
+service), or `grants` false (an older extension), opens the page. The link
+is printed either way, with a line saying the journey waits in Chrome for
+that page to be opened when it was not. Followed with `--json`, stderr
+carries the start line, the link, the line on Chrome and one line at the
+end saying how it ended. Text from the service is
+printed without its control characters.
 
-Ctrl-C, the 20-minute limit and a journey not started in Chrome within 2
-minutes (`error` `no-browser`: nobody pressed Start, or no Chrome with the
-extension picked it up; the status can't tell which) each post the cancel
-(three-second deadline, best effort) before the command exits. On Windows
-Ctrl-C ends the command without the cancel.
+Ctrl-C, the 20-minute limit, a journey not started in Chrome within the
+command's own wait and a start no extension can take (`error` `no-browser`, its line from the last read as above) each
+post the cancel (three-second deadline, best effort) before the command
+exits. On Windows Ctrl-C ends the command without the cancel.

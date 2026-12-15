@@ -16,6 +16,7 @@ pub mod cli;
 pub mod config;
 pub mod design_system;
 pub mod detect_text;
+pub mod element_measure;
 pub mod engines;
 pub mod file_system;
 pub mod github_annotations;

@@ -446,6 +446,13 @@ const overtaken = (at) => { if (fences !== at) throw fail('Paused', 'the journey
 // `sign-in-page`: the one still of a sign-in page, taken as the walk paused there (`signInStill`).
 const TOLD_WHILE_HUSHED = new Set(['paused', 'resumed', 'takeover', 'handback', 'stopped', 'detached', 'answered', 'note', 'sign-in-page']);
 
+/**
+ * A question's id (`q`): an answer given where the journey was started is taken only for the question that carries it
+ * (control.js `consent`). The server names the questions it asks; the walk names those it raises itself, and says it.
+ */
+export const isAskId = (q) => typeof q === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(q);
+export const askId = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
 /** Tells the other end, and whoever in here listens. */
 export function say(message) {
   let clean = message;
@@ -541,8 +548,9 @@ async function mayGo(url) {
   if (!(Date.now() - tab.lastInputAt <= ASK_AFTER_INPUT_MS) || tab.sites >= MAX_OTHER_SITES || tab.questions >= MAX_SITE_QUESTIONS) return false;
   tab.questions += 1;
   tab.asking = true;
-  say({ event: 'asking', kind: 'go', origin });
-  const said = await asker({ kind: 'go', what: new URL(url).host });
+  const q = askId();
+  say({ event: 'asking', kind: 'go', origin, q });
+  const said = await asker({ kind: 'go', what: new URL(url).host, q });
   tab.asking = false;
   say({ event: 'answered', kind: 'go', origin, said });
   if (walk !== tab || said === 'void') return false;
@@ -2575,8 +2583,8 @@ export function letPast(on = true) { if (walk) walk.past = on && walk.url ? walk
 
 /** Whether what {@link lookInPage} saw on the walked tab is a sign-in the walk pauses at. */
 // A filled password field holds it past Continue; a field that may hold one (a server's own code could read it) until
-// Continue, as a false alarm there must not hold a walk for the page's life.
-const signInShows = (tab, seen) => isSignInPage(tab.url) || seen?.status === 401 || seen?.filled === true || ((signingIn(seen) || mayRead(tab, seen)) && (!tab.past || tab.past !== tab.url));
+// Continue, as a false alarm there must not hold a walk for the page's life. `strict`: as if Continue was never pressed.
+const signInShows = (tab, seen, strict = false) => isSignInPage(tab.url) || seen?.status === 401 || seen?.filled === true || ((signingIn(seen) || mayRead(tab, seen)) && (strict || !tab.past || tab.past !== tab.url));
 
 /** Whom to tell of a sign-in (control.js pauses the walk). Told synchronously, so the pause holds before anything else is done. */
 let spotted = () => undefined;
@@ -2588,16 +2596,17 @@ const READ_GAP_MS = 100;
 
 /**
  * Whether the walked tab is at a sign-in right now: by its address, or by what the page shows. Null when the page
- * could not be read, even after a few tries: nothing is taken of a page the walk cannot check.
+ * could not be read, even after a few tries: nothing is taken of a page the walk cannot check. `strict`: a password
+ * field still on a page Continue was pressed at counts too.
  */
-export async function signInNow() {
+export async function signInNow({ strict = false } = {}) {
   for (let tries = 0; tries < READS; tries++) {
     if (!walk) return false;
     // Pushed off the tab (`lost`): nothing to read until the walk is back on it.
     if (walk.lost) return null;
     if (isSignInPage(walk.url)) return true;
     const seen = await look();
-    if (seen) return signInShows(walk, seen);
+    if (seen) return signInShows(walk, seen, strict);
     await sleep(READ_GAP_MS);
   }
   return null;

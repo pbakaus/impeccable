@@ -52,7 +52,7 @@ describe('walk contract with the web app', () => {
     ['close reasons', 'link.js', /const CLOSED = (.+);/, "{ replaced: 'replaced', over: 'outing over', cancelled: 'cancelled', undriven: 'no driver came', switchedOff: 'switched off' }"],
     ['field limits', 'handoff.js', /const MAX = (.+);/, '{ name: 120, role: 200, errand: 120, goal: 2000, check: 300 }'],
     ['device names', 'handoff.js', /const DEVICES = (.+);/, "['desktop', 'mobile', 'tablet']"],
-    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover']"],
+    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover', 'q']"],
     ['most other sites a walk may go to', 'guard.js', /const MAX_OTHER_SITES = (.+);/, '8'],
   ]) {
     it(`keeps the ${what}`, () => { assert.equal(source(file).match(pattern)?.[1], expected); });
@@ -497,6 +497,22 @@ describe('walk page helpers', () => {
     } finally { await browser.close(); }
   });
 
+  // A page that scrolls smoothly, in a real Chrome: the point a click is sent to is where the control lies once it is in
+  // view. Catches a point read before a smooth scroll has moved anything, which presses whatever scrolls under it.
+  it('gives the point of a control where it lies once scrolled into view, on a page that scrolls smoothly', async () => {
+    const { helpers } = await import('../extension/walks/page-helpers.js');
+    const { default: puppeteer } = await import('puppeteer');
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1200, height: 800 });
+      const rows = Array.from({ length: 40 }, (_, i) => `<li style="height:60px"><a href="${i === 20 ? '/reports' : `/items/${i}`}" style="display:block;height:60px">${i === 20 ? 'Reports' : `Item ${i}`}</a></li>`).join('');
+      await page.setContent(`<!doctype html><style>html{scroll-behavior:smooth}body{margin:0}ul{margin:0;padding:0;list-style:none}</style><ul>${rows}</ul>`);
+      const { point } = await page.evaluate(helpers.clickByText, 'Reports', { locateOnly: true });
+      assert.equal(await page.evaluate((x, y) => document.elementFromPoint(x, y)?.closest('a')?.getAttribute('href') ?? null, point.x, point.y), '/reports');
+    } finally { await browser.close(); }
+  });
+
   // What an agent finds on a page carries labels only: never a field's value, a textarea's text, a list's choices, an
   // editable region's text or a password, however the field is wrapped.
   it('lists what an agent can use without any field contents', async () => {
@@ -590,12 +606,20 @@ describe('walk worker', () => {
   const panelOpened = [];
   const panelClosed = [];
   const titles = [];
+  const badges = [];
   globalThis.chrome = {
     runtime: {
       id: 'ext', onMessage: event('message'), onConnect: event('connect'), onInstalled: event('installed'), onStartup: event('startup'),
       getURL: (file) => `chrome-extension://ext/${file}`, async sendMessage() {}, getManifest: () => MANIFEST,
     },
-    action: { onClicked: event('action-clicked'), async setPopup({ popup }) { toolbar.push({ popup }); }, async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle({ title }) { titles.push(title); } },
+    action: {
+      onClicked: event('action-clicked'),
+      async setPopup({ popup }) { toolbar.push({ popup }); },
+      async setBadgeText({ text }) { badges.push({ text }); },
+      async setBadgeBackgroundColor({ color }) { badges.push({ color }); },
+      async setBadgeTextColor({ color }) { badges.push({ textColor: color }); },
+      async setTitle({ title }) { titles.push(title); },
+    },
     debugger: { onEvent: event('debugger-event'), onDetach: event('detach') },
     storage: { session: area(), local: area(), sync: { async get(defaults) { return defaults; } } },
     tabs: { onRemoved: event('removed'), onReplaced: event('replaced'), onCreated: event('created'), onUpdated: event('updated'), async sendMessage() {} },
@@ -616,12 +640,15 @@ describe('walk worker', () => {
       async updateSessionRules({ removeRuleIds = [], addRules = [] }) { this.rules = [...this.rules.filter((rule) => !removeRuleIds.includes(rule.id)), ...addRules]; },
     },
   };
+  // The last worker was asking about a site for the person's agent, before any tab: nobody is left to hear the answer.
+  void chrome.storage.session.set({ view: { v: 1, state: 'waiting', linked: false, agent: true, ask: { kind: 'site', what: 'linear.app' } } });
   const loaded = import('../extension/walks/worker.js');
 
-  it('clears the network rules a walk left when the worker starts', async () => {
+  it('clears the network rules a walk left, and a question nobody is left to hear, when the worker starts', async () => {
     await loaded;
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(chrome.declarativeNetRequest.rules, []);
+    const { current } = await import('../extension/walks/store.js');
+    assert.deepEqual([chrome.declarativeNetRequest.rules, current().state, current().ask], [[], 'signed-out', null]);
   });
 
   const handOver = (sender) => new Promise((resolve) => {
@@ -647,14 +674,15 @@ describe('walk worker', () => {
     assert.deepEqual({ url, protocols }, { url: block().socket, protocols: ['impeccable-outing', block().ticket] });
   });
 
-  // The server walks the person's Chrome only with a helper that says it holds every write.
-  it('says in its hello that it holds the tab’s writes, and which page helpers it carries', async () => {
+  // The server walks the person's Chrome only with a helper that says it holds every write. It names its questions (`q`)
+  // only to one that says it takes an answer from elsewhere for its own question alone.
+  it('says in its hello that it holds the tab’s writes, takes answers by their question, and which page helpers it carries', async () => {
     await loaded;
     const ws = sockets.at(-1);
     const heard = [];
     Object.assign(ws, { readyState: 1, send: (text) => heard.push(JSON.parse(text)) });
     ws.onopen();
-    assert.ok(heard[0].hello.can.includes('hold'));
+    assert.ok(['hold', 'q'].every((can) => heard[0].hello.can.includes(can)));
     assert.equal(heard[0].hello.version, MANIFEST.version);
     // Which page helpers it carries: the hash of the two files as they are, so a server can tell an older set.
     const [helperFile, consentFile] = ['page-helpers.js', 'consent-rules.js'].map((f) => readFileSync(path.join(ROOT, 'extension/walks', f), 'utf8'));
@@ -754,6 +782,33 @@ describe('walk worker', () => {
     } finally {
       Object.assign(globalThis, { createImageBitmap: kept.bitmap, OffscreenCanvas: kept.canvas });
     }
+  });
+
+  // A journey an agent asked for, on a site not always allowed yet, is asked about with the side panel's own site question
+  // (account/waiting.js): the browser is free again once it is answered, so the journey can start at once, and our page's
+  // hand-off takes the browser from a question nobody answered.
+  it('asks about a waiting journey’s site with the panel’s site question, out of the way once answered or a walk is taken on', async () => {
+    await loaded;
+    const { command, askJourney } = await import('../extension/walks/control.js');
+    const { current } = await import('../extension/walks/store.js');
+    const { isLive } = await import('../extension/walks/view.js');
+    const ask = async () => {
+      const asked = askJourney('https://linear.app');
+      for (let turn = 0; turn < 50 && current().ask?.kind !== 'site'; turn++) await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual([current().state, current().agent, current().ask?.what], ['waiting', true, 'linear.app']);
+      return { asked };
+    };
+    for (const answer of ['once', 'always', 'no']) {
+      const { asked } = await ask();
+      assert.equal(await command(answer), true);
+      assert.deepEqual([await asked, isLive(current())], [answer, false]);
+    }
+    const { asked } = await ask();
+    const before = sockets.length;
+    assert.deepEqual(await handOver(fromPage), { ok: true });
+    assert.equal(await asked, 'void');
+    for (let turn = 0; turn < 50 && sockets.length === before; turn++) await new Promise((resolve) => setImmediate(resolve));
+    sockets.at(-1).onclose({ reason: 'cancelled' });
   });
 
   // A reload mid-hand-off loses the walk: added, the extension reloads only the start pages that cannot have handed one over.
@@ -2110,11 +2165,16 @@ describe('walk worker', () => {
   // never where a frame of it could not be drawn blank (`unblank`): a field Chrome filled would show, nor where the tab
   // moved on while it was taken or its title read (`moved`): the picture and the title would be of the next page. Its
   // title goes with its picture only, and neither to a server that never said it takes them (`older`).
+  // `remote`: Continue said where the journey was started, which this build tells the other end it takes: a word
+  // while the sign-in still shows is refused, an empty password field on the same page included, which a press in the
+  // panel goes past (the first row); the next one after it is gone goes on.
   let blankFields;
-  for (const [sign, show, pictured, unblank = false, older = false] of [
+  for (const [sign, show, pictured, unblank = false, older = false, remote = false] of [
     ['a visible password field', () => { fresh('s1'); page.seen = { password: true }; }, true],
     ['a move to a sign-in host', () => { fresh('s2'); fire('Fetch.requestPaused', { requestId: 'r1', resourceType: 'Document', frameId: 'main', request: { url: 'https://accounts.google.com/signin' } }); }, false],
     ['a 401 asking for a password', () => { page.seen = { status: 401 }; fresh('l2'); fire('Network.responseReceived', { type: 'Document', frameId: 'main', loaderId: 'l2', requestId: 'r2', response: { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="x"' } } }); }, false],
+    ['a visible password field, continued from where the journey was started', () => { fresh('s3'); page.seen = { password: true }; }, true, false, false, true],
+    ['a 401, continued from where the journey was started', () => { page.seen = { status: 401 }; fresh('l3'); fire('Network.responseReceived', { type: 'Document', frameId: 'main', loaderId: 'l3', requestId: 'r3', response: { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="x"' } } }); }, false, false, false, true],
     ['a password field Chrome filled, on a page a frame of which can’t be drawn blank', () => { fresh('s4'); page.seen = { password: true, filled: true }; }, false, true],
     ['a visible password field, the tab moving on as it is pictured', () => {
       fresh('s5'); page.seen = { password: true };
@@ -2149,6 +2209,9 @@ describe('walk worker', () => {
   ]) {
     it(`pauses itself at ${sign}, until the sign-in is gone`, async () => {
       const { ops, command, current, COPY, walk } = await walked();
+      const { continuesFrom } = await import('../extension/walks/control.js');
+      const words = [];
+      if (remote) continuesFrom((open, seen) => new Promise((resolve) => { words.push({ open, seen, resolve }); }));
       const { get } = chrome.tabs;
       chrome.tabs.get = async (id) => ({ ...(await get(id)), title: 'Sign in' });
       walk.signInPage = !older;
@@ -2182,9 +2245,27 @@ describe('walk worker', () => {
         // Told the other end while paused, once however often it is pressed.
         assert.deepEqual(told.slice(at).filter((m) => m.event === 'note'), [{ event: 'note', what: 'continue-refused', why: 'sign-in' }]);
       }
-      assert.equal(told.filter((m) => m.event === 'paused').at(-1).why, 'sign-in');
-      page.seen = {};
-      assert.equal(await command('resume'), true);
+      assert.deepEqual(told.filter((m) => m.event === 'paused').at(-1), { event: 'paused', why: 'sign-in', ...(remote ? { remote: true } : {}) });
+      try {
+        if (remote) {
+          const at = told.length;
+          words.at(-1).resolve('t1');
+          for (let turn = 0; turn < 40 && words.length < 2; turn++) await settle(5);
+          // Still paused, waiting for a word newer than the one it took.
+          assert.deepEqual([current().state, words.length, words[1].seen, words[1].open(), told.slice(at).filter((m) => m.event === 'resumed').length], ['paused', 2, 't1', true, 0]);
+          page.seen = {};
+          words[1].resolve('t2');
+          for (let turn = 0; turn < 40 && current().state !== 'walking'; turn++) await settle(5);
+          assert.deepEqual([words[1].open(), told.at(-1).event], [false, 'resumed']);
+        } else {
+          // Pressed in the panel, an empty password field still on the same page is the person's word it is done.
+          if (sign !== 'a visible password field') page.seen = {};
+          assert.equal(await command('resume'), true);
+          page.seen = {};
+        }
+      } finally {
+        continuesFrom(null);
+      }
       await asked;
       assert.deepEqual([answered, current().state, current().held, titles.at(-1)], [true, 'walking', null, MANIFEST.name]);
     });
@@ -3586,7 +3667,8 @@ describe('walk worker', () => {
     const field = node('x-field', '', {}, post, false);
     const darkMode = node('x-switch', '', { role: 'switch', 'aria-label': 'Dark mode' }, null, false);
     const at = { 13: shadowed(node('button', '', { type: 'button' }), darkMode), 10: shadowed(node('svg', '', {}, null, false), icon), 11: { nodeType: 3, parentElement: deleteButton }, 12: shadowed(node('button', 'Go', { type: 'submit' }), field),
-      1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false) };
+      1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false),
+      14: node('button', 'Pay', { 'aria-label': `pay ${'and confirm '.repeat(40)}` }, post), 15: node('button', 'Place\norder', { title: 'Place\norder\tnow' }, post) };
     const dom = vm.createContext({ document: { elementFromPoint: (x) => (x === 7 ? node('div', '', {}, null, false) : at[x] ?? null), activeElement: null } });
     const was = answers['Runtime.evaluate'];
     answers['Runtime.evaluate'] = (params) => (/submitsAt/.test(params.expression) ? { result: { value: vm.runInContext(params.expression, dom) } } : was(params));
@@ -3607,20 +3689,22 @@ describe('walk worker', () => {
     };
     const pressed = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent' || m === 'Input.dispatchKeyEvent').length;
     /** Does the deed and answers any question it puts with `answer`: what was asked, and whether it was done. */
+    let shown = null;
     const tried = async (op, req, answer = 'no') => {
       const from = sent.length;
       const heard = told.length;
       const deed = ops[op](req).then(() => true, (err) => err.name);
       await settle(20);
       const asked = current().ask;
+      shown = asked?.what ?? null;
       if (asked) await command(answer);
-      return { asked: asked ? [asked.kind, asked.what.includes('"')] : null, told: told.slice(heard).filter((m) => m.event === 'asking').map((m) => m.kind), done: await deed, pressed: pressed(from) > 0 };
+      return { asked: asked ? [asked.kind, asked.what.includes('"')] : null, told: told.slice(heard).filter((m) => m.event === 'asking').map((m) => [m.kind, m.what === asked?.what, typeof m.q === 'string']), done: await deed, pressed: pressed(from) > 0 };
     };
     const NOT_ASKED = { asked: null, told: [], done: true, pressed: true };
     try {
       await reopen(true);
-      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), { asked: ['send', true], told: ['send'], done: 'Declined', pressed: false }, 'a basket add, No');
-      assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: ['send'], done: true, pressed: true }, 'a form post, Yes');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), { asked: ['send', true], told: [['send', true, true]], done: 'Declined', pressed: false }, 'a basket add, No');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: [['send', true, true]], done: true, pressed: true }, 'a form post, Yes');
       // The Yes opened the deed's writes; the server closes them as it settles.
       await ops.writes({ open: false });
       // A press that opens a native dialog as it is let go (a "Click for JS Confirm"): a confirm is accepted only for the
@@ -3672,6 +3756,12 @@ describe('walk worker', () => {
       assert.deepEqual((await tried('mouse', { action: 'click', x: 7, y: 1 })).asked, ['send', true], 'a "Pay now" inside a closed shadow root, by name');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 8, y: 1 })).asked, ['send', false], 'a point Chrome couldn’t hit-test');
       assert.deepEqual(await tried('mouse', { action: 'click', x: 9, y: 1 }), NOT_ASKED, 'a light-DOM custom element, harmless');
+      // The question the server keeps is one line of at most 300 characters: a long or broken label is cut once, and the
+      // panel shows what the server is told.
+      for (const [x, label] of [[14, 'a long label'], [15, 'a label with line breaks']]) {
+        assert.deepEqual((await tried('mouse', { action: 'click', x, y: 1 })).told, [['send', true, true]], label);
+        assert.ok(shown.length <= 300 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(shown), label);
+      }
       // A press inside a shadow root is the press of the control around it, crossing to the host (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 10, y: 1 })).asked, ['send', true], 'an icon in a component, in a "Pay now"');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1 })).asked, ['send', true], 'the text of a "Delete"');
@@ -4230,20 +4320,61 @@ describe('walk worker', () => {
     const clicks = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent').length;
     for (const [answer, done, failed, ending = 'connection'] of [['yes', 3], ['no', 0, 'Declined'], ['timeout', 0, 'TimeoutError', 'unanswered']]) {
       const at = sent.length;
+      const b0 = badges.length;
       const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: { kind: 'delete', what: 'Delete “Buy oat milk”' } });
       await turns(20);
       let looked = false;
       const meanwhile = ops.url().then(() => { looked = true; });
       await turns(20);
       assert.deepEqual([current().ask?.kind, clicks(at), looked], ['delete', 0, false], 'it waits, and so does everything after it');
+      assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }], 'badges the toolbar icon loudly in amber while waiting');
+      assert.equal(titles.at(-1), 'Are you sure? Delete “Buy oat milk”');
       // The server's five minutes (its OUTING_ASK_MS): still asking at two, given up only at five.
-      if (answer === 'timeout') { t.mock.timers.tick(120_000); await turns(20); assert.equal(current().ask?.kind, 'delete', 'still asking at two minutes'); t.mock.timers.tick(180_000); } else assert.equal(await command(answer), true);
+      if (answer === 'timeout') {
+        t.mock.timers.tick(120_000);
+        await turns(20);
+        assert.equal(current().ask?.kind, 'delete', 'still asking at two minutes');
+        t.mock.timers.tick(180_000);
+      } else assert.equal(await command(answer), true);
       if (!failed) await click; else await assert.rejects(click, { name: failed });
       await meanwhile;
+      assert.deepEqual(badges.at(-1), { text: '' }, 'clears the toolbar badge the instant the ask settles');
+      assert.equal(titles.at(-1), MANIFEST.name);
       // The socket closing now ends the walk as a lost connection, unless nobody answered: the server ended it then.
       assert.deepEqual([clicks(at), current().ask, reduce(current(), { type: 'fail', reason: 'connection' }).failure.reason], [done, null, ending]);
       // As the server does once the deed settles.
       await ops.writes({ open: false });
+    }
+  });
+
+  // Remote approvals: a Yes or No given where the journey was started settles the question as a press would, and a press
+  // in Chrome that comes first wins.
+  it('takes a Yes or No given where the journey was started, and a press in Chrome first wins', async () => {
+    const { ops, command, current } = await ownTab();
+    const { answersFrom } = await import('../extension/walks/control.js');
+    page.seen = {};
+    const turns = async (n) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
+    const clicks = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent').length;
+    // The server's own question comes with its `q`, which the answer elsewhere is waited on by.
+    const ASK = { kind: 'delete', what: 'Delete “Buy oat milk”', q: 'q-delete-0001' };
+    try {
+      for (const [remote, press, done, failed] of [['yes', null, 3], ['no', null, 0, 'Declined'], ['yes', 'no', 0, 'Declined']]) {
+        const asked = [];
+        let open;
+        let answer;
+        answersFrom((ask, isOpen) => { asked.push(ask); open = isOpen; return new Promise((resolve) => { answer = resolve; }); });
+        const at = sent.length;
+        const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: ASK });
+        await turns(20);
+        assert.deepEqual([current().ask?.kind, asked, open()], ['delete', [ASK], true]);
+        if (press) assert.equal(await command(press), true);
+        answer(remote);
+        if (!failed) await click; else await assert.rejects(click, { name: failed });
+        assert.deepEqual([clicks(at), current().ask, open()], [done, null, false]);
+        await ops.writes({ open: false });
+      }
+    } finally {
+      answersFrom(null);
     }
   });
 
@@ -4256,6 +4387,10 @@ describe('walk worker', () => {
 
   it('asks before another site, once for it and its www and https forms, goes there only on Yes, and keeps a No', async () => {
     const { ops, command, current } = await ownTab();
+    const { answersFrom } = await import('../extension/walks/control.js');
+    // The question the walk raises names itself (`q`) to the other end, and an answer given elsewhere is waited on for that one.
+    const waitedOn = [];
+    answersFrom((ask) => { waitedOn.push(ask.q); return new Promise(() => {}); });
     page.seen = {};
     // What the other end had heard when the move was let through.
     let heardAtContinue = null;
@@ -4270,18 +4405,27 @@ describe('walk worker', () => {
     try {
       for (const [url, answer, done] of [['http://news.example.org/a', 'yes', 'Fetch.continueRequest'], ['https://ads.example.net/', 'no', 'Fetch.failRequest'], ['http://93.184.216.34/', 'yes', 'Fetch.continueRequest']]) {
         await ops.mouse(click);
-        const [at, heard] = [sent.length, told.length];
+        const [at, heard, b0] = [sent.length, told.length, badges.length];
         move(url);
         await settle(5);
         assert.deepEqual([current().ask, fetched(at)], [{ kind: 'go', what: new URL(url).host }, []]);
+        assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }], 'badges the toolbar icon on go-ask');
+        assert.equal(titles.at(-1), `Let ${current().who?.name || 'your persona'} go to ${new URL(url).host}?`);
         await command(answer);
         await settle(5);
+        assert.deepEqual(badges.at(-1), { text: '' }, 'clears the toolbar badge after go-ask settles');
+        assert.equal(titles.at(-1), MANIFEST.name);
         assert.deepEqual(fetched(at), [done]);
         const origin = new URL(url).origin;
-        assert.deepEqual(goTold(heard), [{ event: 'asking', kind: 'go', origin }, { event: 'answered', kind: 'go', origin, said: answer }]);
+        const { q } = goTold(heard)[0];
+        assert.deepEqual(goTold(heard), [{ event: 'asking', kind: 'go', origin, q }, { event: 'answered', kind: 'go', origin, said: answer }]);
+        assert.equal(waitedOn.at(-1), q);
       }
+      assert.equal(new Set(waitedOn).size, 3, 'each question its own q');
+      assert.ok(waitedOn.every((q) => typeof q === 'string' && q.length >= 8));
     } finally {
       chrome.debugger.sendCommand = sendCommand;
+      answersFrom(null);
     }
     assert.deepEqual(heardAtContinue, ['asking:', 'answered:yes'], 'told the question and its answer before the move went on');
     assert.equal(ruledAtContinue, true, 'the new site held by the network rules before the move went on');
@@ -4305,13 +4449,15 @@ describe('walk worker', () => {
     const { ops, command, current } = await ownTab();
     page.seen = {};
     await ops.mouse(click);
-    const [at, heard] = [sent.length, told.length];
+    const [at, heard, b0] = [sent.length, told.length, badges.length];
     const origin = 'https://shop.example.net';
     move(`${origin}/`);
     await settle(5);
     assert.equal(current().ask?.kind, 'go');
+    assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }]);
     assert.equal(await command('pause'), true);
     await settle(5);
+    assert.deepEqual(badges.at(-1), { text: '' }, 'pausing mid-question clears the toolbar badge');
     assert.deepEqual([goTold(heard).map((m) => m.said ?? m.event), fetched(at)], [['asking', 'void'], ['Fetch.failRequest']]);
     assert.equal(await command('resume'), true);
     await ops.mouse(click);
@@ -4752,6 +4898,85 @@ describe('walk worker', () => {
     }
   });
 
+  it('clears the ask toolbar badge when a walk stops mid-question and ignores local agent site asks', async () => {
+    const { ops, command, current, rearm, dispatch } = await walked();
+    // Local agent site asks are badged by agent.js ('?'), never overwritten by toolbar.js.
+    const bSite = badges.length;
+    assert.equal(dispatch({ type: 'ask', ask: { kind: 'site', what: 'linear.app' } }), true);
+    assert.deepEqual(badges.slice(bSite), []);
+    assert.equal(dispatch({ type: 'answer' }), true);
+    assert.deepEqual(badges.slice(bSite), []);
+
+    // An op held for Yes/No badges '!' in amber and clears immediately if the walk is stopped.
+    const bStop = badges.length;
+    const held = ops.keyboard({ action: 'press', key: 'Enter', ask: { kind: 'pay', what: 'Pay $29' } });
+    await settle(5);
+    assert.equal(current().ask?.kind, 'pay');
+    assert.deepEqual(badges.slice(bStop), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }]);
+    assert.equal(titles.at(-1), 'Are you sure? Pay $29');
+    assert.equal(await command('stop'), true);
+    await assert.rejects(held, { name: 'Paused' });
+    assert.deepEqual(badges.at(-1), { text: '' });
+    assert.equal(titles.at(-1), MANIFEST.name);
+
+    // Reopen the shared walked() tab so later tests in this suite start walking cleanly.
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira', signInPage: true });
+  });
+
+  it('overrides pre-existing tab-specific scan badges during an ask and restores them when answered', async () => {
+    const { ops, command } = await walked();
+    const prevBridge = globalThis.impeccableBadges;
+    const prevAction = { ...chrome.action };
+    const prevQuery = chrome.tabs.query;
+    const bridgeCalls = [];
+    const tabBadges = new Map([
+      [101, { text: '5', color: '#ffba00', textColor: '#0b0903' }],
+      [102, { text: '', color: '#ffba00', textColor: '#0b0903' }],
+    ]);
+    let globalText = '';
+    globalThis.impeccableBadges = {
+      setAsk(badge) { bridgeCalls.push(badge); },
+      hasTab() { return false; },
+    };
+    chrome.tabs.query = async () => [{ id: 101 }, { id: 102 }, { id: 103 }];
+    chrome.action.setBadgeText = async ({ text, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), text });
+      else globalText = text;
+    };
+    chrome.action.setBadgeBackgroundColor = async ({ color, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), color });
+    };
+    chrome.action.setBadgeTextColor = async ({ color, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), textColor: color });
+    };
+    chrome.action.getBadgeText = async ({ tabId } = {}) => (typeof tabId === 'number' && tabBadges.has(tabId) ? tabBadges.get(tabId).text : globalText);
+    chrome.action.getBadgeBackgroundColor = async ({ tabId } = {}) => (typeof tabId === 'number' ? tabBadges.get(tabId)?.color ?? null : null);
+    chrome.action.getBadgeTextColor = async ({ tabId } = {}) => (typeof tabId === 'number' ? tabBadges.get(tabId)?.textColor ?? null : null);
+    try {
+      const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: { kind: 'delete', what: 'Delete item' } });
+      await settle(10);
+      assert.equal(globalText, '!');
+      assert.deepEqual(bridgeCalls, [{ text: '!', color: '#f59e0b', textColor: '#0b0903' }]);
+      assert.deepEqual(tabBadges.get(101), { text: '!', color: '#f59e0b', textColor: '#0b0903' }, 'overrides count badge');
+      assert.deepEqual(tabBadges.get(102), { text: '!', color: '#f59e0b', textColor: '#0b0903' }, 'overrides empty 0-finding badge');
+      assert.equal(tabBadges.has(103), false, 'unscanned tab inherits global badge without creating a per-tab override');
+
+      assert.equal(await command('no'), true);
+      await assert.rejects(click, { name: 'Declined' });
+      await settle(5);
+      assert.equal(globalText, '');
+      assert.deepEqual(bridgeCalls.at(-1), null);
+      assert.deepEqual(tabBadges.get(101), { text: '5', color: '#ffba00', textColor: '#0b0903' }, 'restores count badge');
+      assert.deepEqual(tabBadges.get(102), { text: '', color: '#ffba00', textColor: '#0b0903' }, 'restores clean-scan badge');
+    } finally {
+      globalThis.impeccableBadges = prevBridge;
+      Object.assign(chrome.action, prevAction);
+      chrome.tabs.query = prevQuery;
+    }
+  });
+
   // Once a walk ends, the tab is the person's (8 Dec ruling): its end says what the persona typed in, by the fields' names
   // (read as typing starts, never their text), as the page may still save it. Nothing is read of the page after Stop.
   it('says at its end what the persona typed in, by the fields’ names only, reading nothing after Stop', async () => {
@@ -5071,6 +5296,47 @@ describe('walk worker', () => {
       await fresh();
     }
   });
+
+  it('clears a stale per-tab ask badge on restart even when get-state already tracked the tab without refreshing its badge', async () => {
+    const prevBridge = globalThis.impeccableBadges;
+    const prevAction = { ...chrome.action };
+    const prevQuery = chrome.tabs.query;
+    const tabBadges = new Map([[201, '!'], [202, '3'], [203, '!']]);
+    let globalText = '!';
+    const refreshed = new Set([202]);
+    // Tab 201 was tracked via get-state (hasTab=false, hasBadgedTab=false); tab 202 was refreshed in this worker;
+    // tab 203 gets scanned while getBadgeText is in flight so cleanup must not clobber the fresh count.
+    globalThis.impeccableBadges = {
+      setAsk() {},
+      hasTab(id) { return refreshed.has(id); },
+      hasBadgedTab(id) { return refreshed.has(id); },
+    };
+    chrome.tabs.query = async () => [{ id: 201 }, { id: 202 }, { id: 203 }];
+    chrome.action.getBadgeText = async ({ tabId } = {}) => {
+      if (tabId === 203) {
+        refreshed.add(203);
+        tabBadges.set(203, '4');
+        return '!';
+      }
+      return typeof tabId === 'number' ? (tabBadges.get(tabId) ?? '') : globalText;
+    };
+    chrome.action.setBadgeText = async ({ text, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, text);
+      else globalText = text;
+    };
+    try {
+      await import('../extension/walks/toolbar.js?stale-cleanup-test=1');
+      await settle(15);
+      assert.equal(globalText, '', 'clears stale global ask badge');
+      assert.equal(tabBadges.get(201), '', 'clears stale per-tab ask badge on get-state-only tab');
+      assert.equal(tabBadges.get(202), '3', 'leaves refreshed scan badge intact');
+      assert.equal(tabBadges.get(203), '4', 'does not clobber a scan badge written while cleanup was awaiting');
+    } finally {
+      globalThis.impeccableBadges = prevBridge;
+      Object.assign(chrome.action, prevAction);
+      chrome.tabs.query = prevQuery;
+    }
+  });
 });
 
 // The badge's own script, on a stand-in page: the glow on a walk of the person's own tab, and when it goes.
@@ -5230,7 +5496,7 @@ describe('extension install warnings', () => {
   const hosts = (manifest) => [...(manifest.host_permissions ?? []), ...(manifest.content_scripts ?? []).flatMap((entry) => entry.matches)];
 
   const GAINED = ['debugger', 'downloads', 'tabGroups', 'tabs'];
-  for (const [label, manifest, account] of [['loaded unpacked', MANIFEST, ['nativeMessaging', 'notifications']], ['the store build', storeManifest(MANIFEST), ['nativeMessaging', 'notifications']]]) {
+  for (const [label, manifest, account] of [['loaded unpacked', MANIFEST, ['nativeMessaging']], ['the store build', storeManifest(MANIFEST), ['nativeMessaging']]]) {
     it(`asks for no warning 1.4.0 did not but walks': ${label}`, () => {
       assert.deepEqual(warned(manifest), [...warned(PUBLISHED), ...GAINED, ...account].sort());
       // 1.4.0 has every site, so any content script's pages are already in its warning.

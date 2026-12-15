@@ -125,7 +125,9 @@ pub trait HtmlEngine {
 /// `detectUrl(url, options)` and `createBrowserDetector()`). Implemented by
 /// crates/browser.
 pub trait UrlEngine {
-    /// A single-URL scan (`detectUrl`: `waitUntil: 'networkidle0'`, `settleMs: 0`).
+    /// A single-URL scan (`detectUrl`: `waitUntil: 'domcontentloaded'`,
+    /// `settleMs: 0`): detection starts as soon as the document is parsed,
+    /// before late assets finish loading.
     fn detect_url(&self, url: &str, options: &ScanOptions) -> Result<Vec<Finding>, EngineError>;
     /// [`UrlEngine::detect_url`] plus notes for the text output. Engines with
     /// nothing to say keep the default.
@@ -133,7 +135,9 @@ pub trait UrlEngine {
         Ok(UrlScan { findings: self.detect_url(url, options)?, notes: Vec::new() })
     }
     /// A shared-browser session for multi-URL scans (`createBrowserDetector()`:
-    /// `waitUntil: 'load'`, `settleMs: 100`). Return `None` when the engine has
+    /// `waitUntil: 'domcontentloaded'`, `settleMs: 100` — like a single-URL
+    /// scan, detection starts at DOMContentLoaded, before late assets finish
+    /// loading). Return `None` when the engine has
     /// no shared mode; `detect_url` is used per target instead.
     fn open_shared(&self) -> Option<Box<dyn SharedBrowser + '_>> {
         None
@@ -150,6 +154,32 @@ pub trait UrlEngine {
         _options: &ScanOptions,
     ) -> Result<UrlScan, EngineError> {
         Err(EngineError::new("this build cannot attach to a running app (--cdp)"))
+    }
+    /// `--element <selector>`: measure one rendered element on a URL (contrast
+    /// runs, target size of element & interactive children, and `:focus-visible`
+    /// / `:focus` indicator changes).
+    fn measure_element_url(
+        &self,
+        _url: &str,
+        _selector: &str,
+        _options: &ScanOptions,
+    ) -> Result<crate::element_measure::ElementMeasure, EngineError> {
+        Err(EngineError::new(
+            "this build cannot measure a rendered element (--element)",
+        ))
+    }
+    /// `--element <selector> --cdp <port>`: measure one element on an attached
+    /// running Chromium page without navigating, resizing, or closing it.
+    fn measure_element_cdp(
+        &self,
+        _endpoint: &crate::cdp_endpoint::CdpEndpoint,
+        _target: Option<&str>,
+        _selector: &str,
+        _options: &ScanOptions,
+    ) -> Result<crate::element_measure::ElementMeasure, EngineError> {
+        Err(EngineError::new(
+            "this build cannot measure a rendered element on an attached page (--element --cdp)",
+        ))
     }
 }
 
