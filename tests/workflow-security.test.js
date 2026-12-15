@@ -95,6 +95,15 @@ describe('workflow execution boundaries', () => {
     expect(publish.needs).toContain('loop-fallback-matrix');
     expect(publish.if).toContain("needs.loop-fallback-matrix.result == 'success'");
     expect(release.jobs['publish-plan'].needs).toContain('loop-fallback-matrix');
+    // release-engine.yml also gates both Windows signing and GitHub Release publication on loop-fallback-matrix.
+    const engineMatrix = workflows['release-engine.yml'].jobs['loop-fallback-matrix'];
+    expect(engineMatrix).toBeDefined();
+    expect(engineMatrix.needs).toBe('build');
+    expect(engineMatrix.permissions).toBeUndefined();
+    expect(engineMatrix.environment).toBeUndefined();
+    expect(JSON.stringify(engineMatrix)).not.toMatch(/secrets\./);
+    expect(workflows['release-engine.yml'].jobs['sign-windows'].needs).toContain('loop-fallback-matrix');
+    expect(workflows['release-engine.yml'].jobs.publish.needs).toContain('loop-fallback-matrix');
     // The tools that hold signing, app and npm credentials come from main at
     // the dispatched commit; the release branch is a separate, pinned,
     // read-only checkout (matching promote.yml).

@@ -721,7 +721,7 @@ describe('release.mjs guards', () => {
     assert.match(stderr, /Missing artifact: dist\/universal\.zip/);
   });
 
-  it('loop-fallback-matrix gate: refuses skill, cli, and extension on failure and passes on green', () => {
+  it('loop-fallback-matrix gate: refuses skill, cli, extension, and engine on failure and passes on green', () => {
     const pristine = path.join(root, 'pristine-matrix');
     const pristineOrigin = path.join(root, 'pristine-matrix-origin.git');
     execFileSync('git', ['init', '--bare', pristineOrigin]);
@@ -744,7 +744,7 @@ describe('release.mjs guards', () => {
     git(workDir, 'push', 'origin', 'main');
 
     const gateEnv = { IMPECCABLE_SKIP_LOOP_MATRIX: '', PRISTINE_DIR: pristine };
-    for (const comp of ['skill', 'cli', 'extension']) {
+    for (const comp of ['skill', 'cli', 'extension', 'engine']) {
       const { code, stdout, stderr } = runReleaseWith(gateEnv, workDir, comp);
       assert.equal(code, 1, `${comp} should refuse when matrix fails`);
       assert.match(stderr, /127\/128 passed \(1 failed\)/);
@@ -757,7 +757,7 @@ describe('release.mjs guards', () => {
     git(workDir, 'commit', '-m', 'passing matrix stub');
     git(workDir, 'push', 'origin', 'main');
 
-    for (const comp of ['skill', 'cli', 'extension']) {
+    for (const comp of ['skill', 'cli', 'extension', 'engine']) {
       const { code, stdout, stderr } = runReleaseWith(gateEnv, workDir, comp);
       assert.equal(code, 0, `${comp} should pass when matrix passes:\n${stdout}\n${stderr}`);
       assert.match(stdout, /CLI\/MCP Loop & Fallback Matrix: 128\/128 passed \(0 failed\)/);

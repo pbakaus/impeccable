@@ -845,7 +845,30 @@ function createIsolatedCellWorkspace(setup, agent, issuer, serverMode) {
   writeFileSync(join(base, 'critique-meta.json'), JSON.stringify(CRITIQUE_META));
   writeFileSync(join(base, 'audit-body.md'), SAMPLE_AUDIT_BODY);
   writeFileSync(join(base, 'audit-meta.json'), JSON.stringify(AUDIT_META));
-  spawnSync('git', ['init', '-q'], { cwd: work });
+  const env = {
+    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    HOME: home,
+    IMPECCABLE_HOME: impHome,
+    IMPECCABLE_ACCOUNT_URL: issuer,
+    IMPECCABLE_CREDENTIAL_STORE: 'file',
+    IMPECCABLE_NO_BROWSER: '1',
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    CODEX_HOME: join(home, '.codex'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  };
+  const gitInit = spawnSync('git', ['init', '-q', '--template='], {
+    cwd: work,
+    env: {
+      PATH: env.PATH,
+      HOME: env.HOME,
+      GIT_CONFIG_NOSYSTEM: env.GIT_CONFIG_NOSYSTEM,
+      GIT_CONFIG_GLOBAL: env.GIT_CONFIG_GLOBAL,
+    },
+  });
+  if (gitInit.status !== 0) {
+    throw new Error(`git init failed in isolated cell workspace: ${(gitInit.stderr || '').toString('utf8').trim()}`);
+  }
 
   if (setup !== 'no-account') {
     seedSignedInHome(impHome, issuer, {
@@ -861,16 +884,6 @@ function createIsolatedCellWorkspace(setup, agent, issuer, serverMode) {
     writeFakeLoopBundle(join(home, 'Applications'), '0.2.9');
   }
 
-  const env = {
-    PATH: process.env.PATH ?? '/usr/bin:/bin',
-    HOME: home,
-    IMPECCABLE_HOME: impHome,
-    IMPECCABLE_ACCOUNT_URL: issuer,
-    IMPECCABLE_CREDENTIAL_STORE: 'file',
-    IMPECCABLE_NO_BROWSER: '1',
-    CLAUDE_CONFIG_DIR: join(home, '.claude'),
-    CODEX_HOME: join(home, '.codex'),
-  };
   return { base, home, impHome, work, env, cleanup: () => rmSync(base, { recursive: true, force: true }) };
 }
 
