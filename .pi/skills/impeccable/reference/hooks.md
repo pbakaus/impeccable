@@ -1,4 +1,4 @@
-# /impeccable hooks
+# /skill:impeccable hooks
 
 Manage the **design detector hook** for the current project.
 
@@ -40,7 +40,7 @@ First argument is the action (default: `status`).
    .pi/skills/impeccable/scripts/impeccable hooks <action> [args...]
    ```
 
-2. On `off`, add one line: "Done. New edits will not trigger the design hook in this project until you run `/impeccable hooks on`."
+2. On `off`, add one line: "Done. New edits will not trigger the design hook in this project until you run `/skill:impeccable hooks on`."
 3. On `on`, report what was installed or repaired. If no skill folders were found or settings were skipped, surface that without claiming the hook will run; otherwise note that the harness must reload settings and satisfy trust requirements. On Hermes Agent, `on` cannot install or enable the plugin: if `impeccable context` printed `MANUAL_DETECTOR_REQUIRED`, tell the user to run `npx impeccable install` and `hermes plugins enable impeccable-design-hook`.
 4. On `ignore-value`, `ignore-file`, or `ignore-rule`, print the output (default is shared `.impeccable/config.json`; pass `--local` only when asked for a private exception).
 5. On `status`, print the output without commentary unless asked a follow-up.
@@ -74,4 +74,4 @@ Self-serve stops at `ignore-value`; ask the user before adding `ignore-file` or 
 - **Trust disclosure**: when asked, state plainly that the hook runs the engine unsandboxed with the agent's environment and network access (including in the Copilot cloud agent once `.github/hooks/impeccable.json` is committed), and that the launcher verifies downloaded binaries against `.pi/skills/impeccable/scripts/engine-checksums.txt` before first run; **never** call it sandboxed.
 - Post-edit hooks emit reminders and never block writes (only legacy Grok Build `preToolUse` gates block until migrated).
 - Malformed `.impeccable/config.json` or `config.local.json` files are ignored gracefully and flagged by `impeccable hooks status`.
-- For project-wide disable requests, lead with `/impeccable hooks off` (`IMPECCABLE_HOOK_DISABLED=1` overrides a single shell).
+- For project-wide disable requests, lead with `/skill:impeccable hooks off` (`IMPECCABLE_HOOK_DISABLED=1` overrides a single shell).
