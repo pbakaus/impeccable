@@ -200,9 +200,10 @@ export function serveLive({ session, chosen, signIn }) {
     const tabId = sender.tab.id;
     const post = (message) => { try { port.postMessage(message); } catch { /* the tab went */ } };
     let draws = new Set();
+    const sightDraws = new Set();
     // Bumped by every stop, a new draw, a disconnect and a navigation: work that waited across one is dropped.
     let generation = 0;
-    const stop = () => { generation++; for (const one of draws) one.abort(); draws = new Set(); };
+    const stop = () => { generation++; sightDraws.clear(); for (const one of draws) one.abort(); draws = new Set(); };
     const cancels = pills.get(tabId) ?? new Set();
     pills.set(tabId, cancels);
     cancels.add(stop);
@@ -212,6 +213,10 @@ export function serveLive({ session, chosen, signIn }) {
       try {
         for await (const event of stream(controller.signal)) {
           if (controller.signal.aborted) return;
+          if (typeof event.pick === 'string' && tag.draw !== undefined) {
+            if (event.sight === true) sightDraws.add(tag.draw);
+            else sightDraws.delete(tag.draw);
+          }
           // The receipt stays here: the pill needs only the variant.
           const { receipt: _receipt, ...variant } = event.variant ?? {};
           post({ ...tag, ...event, ...(event.variant ? { variant } : {}) });
@@ -248,21 +253,44 @@ export function serveLive({ session, chosen, signIn }) {
         return;
       }
       // The tab as it looks before any variant shows, for Compare. Chrome pictures a window's active tab, so only while
-      // Live's tab is that one and still shows the document Live was put into; else no picture, and no Compare.
+      // Live's tab is that one and still shows the document Live was put into both before and after capture; else no picture.
       if (message?.snap) {
-        const [tab, frame] = await Promise.all([chrome.tabs.get(tabId).catch(() => null), chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null)]);
-        const shown = tab?.active === true && frame?.documentId === sender.documentId && still();
-        const shot = shown ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => null) : null;
-        post({ snap: still() ? shot : null });
+        const activeSameDoc = async () => {
+          const [tab, frame] = await Promise.all([
+            chrome.tabs.get(tabId).catch(() => null),
+            chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null),
+          ]);
+          return tab?.active === true && frame?.documentId === sender.documentId && still() ? tab : null;
+        };
+        const before = await activeSameDoc();
+        if (!before) { post({ snap: null }); return; }
+        let switched = false;
+        const onActivated = (info) => { if (info?.windowId === before.windowId && info?.tabId !== tabId) switched = true; };
+        chrome.tabs.onActivated?.addListener?.(onActivated);
+        let shot = null;
+        try {
+          shot = await chrome.tabs.captureVisibleTab(before.windowId, { format: 'png' }).catch(() => null);
+        } finally {
+          chrome.tabs.onActivated?.removeListener?.(onActivated);
+        }
+        const after = shot && !switched ? await activeSameDoc() : null;
+        const valid = Boolean(after && after.windowId === before.windowId && !switched);
+        post({ snap: valid ? shot : null });
         return;
       }
       if (message?.checkVariant) {
         const { draw: drawId, index: variantIndex, ...body } = message.checkVariant;
+        if (!sightDraws.has(drawId)) {
+          post({ variantCheck: { draw: drawId, index: variantIndex, drop: false, reason: 'ok' } });
+          return;
+        }
         const controller = new AbortController();
         draws.add(controller);
         try {
           const checked = await checkVariant(body, { request, signal: controller.signal });
-          if (!controller.signal.aborted && still()) post({ variantCheck: { draw: drawId, index: variantIndex, ...checked } });
+          if (!controller.signal.aborted && still() && sightDraws.has(drawId)) {
+            post({ variantCheck: { draw: drawId, index: variantIndex, ...checked } });
+          }
         } finally {
           draws.delete(controller);
         }

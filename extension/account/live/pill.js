@@ -444,24 +444,68 @@
   }
 
   const SECRET_AC = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S*)(?=\s|$)/i;
-  const SECRET_NAME = /passw|pwd/i;
+  const SECRET_NAME = /passw|pwd|card[-_ ]?(?:num|no|number|holder|exp)|cc[-_ ]?(?:num|no|number|exp|csc|cvc|cvv)|credit[-_ ]?card|debit[-_ ]?card|cvv|cvc|csc|security[-_ ]?code|\botp\b|one[-_ ]?time|passcode|verif(?:y|ication)[-_ ]?code|auth[-_ ]?code|2fa|mfa|totp|\bpin\b|secret|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key|ssn|social[-_ ]?sec/i;
   const PLAIN_TYPE = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
-  const SECRET_QUERY = 'input, textarea, iframe, object, embed, [data-impeccable-secret-field], [data-impeccable-secret-maybe], [autocomplete]';
+  const isOpaqueFrame = (el) => el.localName === 'iframe' || el.localName === 'object' || el.localName === 'embed';
+  const shadowOf = (el) => {
+    if (!el || el === host) return null;
+    try {
+      return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? el.shadowRoot ?? null;
+    } catch {
+      return el.shadowRoot ?? null;
+    }
+  };
+  const hasUnreadableShadow = (el) => Boolean(el && el !== host && el.localName.includes('-') && !shadowOf(el) && !globalThis.chrome?.dom?.openOrClosedShadowRoot);
+  function* walkTree(root) {
+    if (!root || root === host) return;
+    const stack = [root];
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node || node === host) continue;
+      if (node.nodeType === 1) yield node;
+      const sr = node.nodeType === 1 ? shadowOf(node) : null;
+      if (sr) {
+        for (let i = sr.children.length - 1; i >= 0; i--) stack.push(sr.children[i]);
+      }
+      const kids = node.children;
+      if (kids) {
+        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      }
+    }
+  }
+  const parentComposed = (el) => el?.parentElement ?? (el?.getRootNode?.()?.host ?? null);
+  const isShortNumericCode = (el, type) => {
+    if (el.localName !== 'input' || PLAIN_TYPE.test(type)) return false;
+    const mode = (el.getAttribute('inputmode') ?? '').toLowerCase();
+    const max = Number(el.getAttribute('maxlength'));
+    return Number.isInteger(max) && max >= 1 && max <= 8 && (mode === 'numeric' || mode === 'decimal' || type === 'tel' || type === 'number');
+  };
+  const labelMatchesSecret = (el) => Boolean(el.labels?.length && [...el.labels].some((l) => SECRET_NAME.test(l.textContent ?? '')));
   const isSecretEl = (el) => {
-    if (!el || el.nodeType !== 1) return false;
+    if (!el || el.nodeType !== 1 || el === host) return false;
     if (O()?.isSecret?.(el)) return true;
     const type = (el.getAttribute('type') ?? '').toLowerCase();
     return (el.localName === 'input' && type === 'password')
       || el.hasAttribute('data-impeccable-secret-field') || el.hasAttribute('data-impeccable-secret-maybe')
       || SECRET_AC.test(el.getAttribute('autocomplete') ?? '')
-      || (el.localName === 'input' && !PLAIN_TYPE.test(type) && ['name', 'id', 'placeholder', 'aria-label'].some((a) => SECRET_NAME.test(el.getAttribute(a) ?? '')));
+      || isShortNumericCode(el, type)
+      || ((el.localName === 'input' || el.localName === 'textarea') && !PLAIN_TYPE.test(type)
+        && (['name', 'id', 'placeholder', 'aria-label', 'title'].some((a) => SECRET_NAME.test(el.getAttribute(a) ?? '')) || labelMatchesSecret(el)));
   };
-  const isOpaqueFrame = (el) => el.localName === 'iframe' || el.localName === 'object' || el.localName === 'embed';
-  const hasSecretDescendant = (el) => Boolean(el && [...el.querySelectorAll('*')].some((n) => isSecretEl(n) || isOpaqueFrame(n)));
+  const isSensitiveNode = (el) => isSecretEl(el) || isOpaqueFrame(el) || hasUnreadableShadow(el);
+  function hasSecretDescendant(el) {
+    if (!el) return false;
+    let first = true;
+    for (const node of walkTree(el)) {
+      if (first) { first = false; if (hasUnreadableShadow(node)) return true; continue; }
+      if (isSensitiveNode(node)) return true;
+    }
+    return false;
+  }
   function overlapsSecret(rect) {
     if (!rect || !(rect.width > 0) || !(rect.height > 0)) return false;
-    for (const el of document.querySelectorAll(SECRET_QUERY)) {
-      if (!isSecretEl(el) && !isOpaqueFrame(el)) continue;
+    for (const el of walkTree(document.documentElement)) {
+      if (!isSensitiveNode(el)) continue;
       if (overlaps(rect, el.getBoundingClientRect())) return true;
     }
     return false;
@@ -469,7 +513,7 @@
 
   function maybeVisualCheck(v) {
     if (!S.sight || !v || v.sightChecked || v.sightInFlight || snapInFlight || S.mode !== 'ready') return;
-    if (inSecret() || hasSecretDescendant(S.el) || S.snap?.secretOverlap) return;
+    if (inSecret() || hasSecretDescendant(S.el) || S.snap?.secretOverlap || S.snap?.mutated) return;
     const atDraw = S.draw;
     const idx = v.index;
     const action = S.action || 'freeform';
@@ -478,17 +522,18 @@
     v.sightInFlight = true;
     void Promise.resolve().then(async () => {
       try {
-        if (S.draw !== atDraw || S.versions[S.cur - 1]?.index !== idx || snapInFlight) return;
+        if (!S.sight || S.draw !== atDraw || S.versions[S.cur - 1]?.index !== idx || snapInFlight) return;
         const target = shownRoot();
         if (!target || overlapsSecret(target.getBoundingClientRect())) return;
         const snapViewGen = viewGen;
         const variantSnap = await takeSnap({ target, allowVariant: true });
-        if (S.draw !== atDraw || viewGen !== snapViewGen || S.versions[S.cur - 1]?.index !== idx || !variantSnap || variantSnap.secretOverlap || variantSnap.moved) return;
+        if (!S.sight || S.draw !== atDraw || viewGen !== snapViewGen || S.versions[S.cur - 1]?.index !== idx
+          || !variantSnap || variantSnap.secretOverlap || variantSnap.moved || variantSnap.mutated) return;
         const [variantImage, originalImage] = await Promise.all([
           cropSnap(variantSnap),
-          origSnap && !origSnap.secretOverlap ? cropSnap(origSnap) : Promise.resolve(null),
+          origSnap && !origSnap.secretOverlap && !origSnap.moved && !origSnap.mutated ? cropSnap(origSnap) : Promise.resolve(null),
         ]);
-        if (S.draw !== atDraw || viewGen !== snapViewGen || S.versions[S.cur - 1]?.index !== idx || !variantImage) return;
+        if (!S.sight || S.draw !== atDraw || viewGen !== snapViewGen || S.versions[S.cur - 1]?.index !== idx || !variantImage) return;
         v.sightChecked = true;
         send({
           checkVariant: {
@@ -543,7 +588,7 @@
 
   function fail(why) {
     if (port) send({ stop: true });
-    S.draw++; S.streaming = false;
+    S.draw++; S.streaming = false; S.sight = false;
     restoreView();
     S.versions = []; S.cur = 0; S.cmp = false;
     S.line = lineFor(why);
@@ -593,9 +638,25 @@
       || (!$.list.hidden && overlaps($.list.getBoundingClientRect(), r));
     snapInFlight = true;
     let url = null;
+    let mutated = false;
+    const observers = [];
+    const obsOpts = { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'inert', 'type', 'autocomplete', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'] };
+    const watch = (root) => {
+      if (!root || typeof MutationObserver !== 'function') return;
+      const obs = new MutationObserver((records) => {
+        if (records.some((m) => m.target !== host && !host?.contains?.(m.target))) mutated = true;
+      });
+      obs.observe(root, obsOpts);
+      observers.push(obs);
+    };
     try {
       if (covers) host.style.setProperty('visibility', 'hidden', 'important');
       $.tag.style.visibility = $.run.style.visibility = $.ring.style.visibility = $.insRail.style.visibility = $.chk.style.visibility = $.marks.style.visibility = 'hidden';
+      watch(document.documentElement);
+      for (const node of walkTree(document.documentElement)) {
+        const sr = shadowOf(node);
+        if (sr) watch(sr);
+      }
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
       url = await new Promise((done) => {
         snapped = done;
@@ -603,6 +664,7 @@
         setTimeout(() => done(null), 1500);
       });
     } finally {
+      for (const obs of observers) obs.disconnect();
       snapped = null;
       snapInFlight = false;
       if (host && $) {
@@ -617,13 +679,13 @@
     if (!host || !url || S.el !== el || (!allowVariant && document.querySelector('[data-live-variant]'))) return null;
     const rNow = target.isConnected ? target.getBoundingClientRect() : null;
     const moved = !rNow || scrollX !== sx0 || scrollY !== sy0 || innerWidth !== vw0 || innerHeight !== vh0
-      || Math.abs(rNow.left - r.left) > 1 || Math.abs(rNow.top - r.top) > 1
-      || Math.abs(rNow.width - r.width) > 1 || Math.abs(rNow.height - r.height) > 1;
+      || document.visibilityState === 'hidden'
+      || rNow.left !== r.left || rNow.top !== r.top || rNow.width !== r.width || rNow.height !== r.height;
     const vis = { left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(innerWidth, r.right), bottom: Math.min(innerHeight, r.bottom) };
     if (vis.right <= vis.left || vis.bottom <= vis.top) return null;
     const visBox = { left: vis.left, top: vis.top, right: vis.right, bottom: vis.bottom, width: vis.right - vis.left, height: vis.bottom - vis.top };
     const secretOverlap = secretBefore || overlapsSecret(visBox);
-    return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top, secretOverlap, moved };
+    return { url, vw: innerWidth, vh: innerHeight, dx: vis.left - r.left, dy: vis.top - r.top, x: vis.left, y: vis.top, w: vis.right - vis.left, h: vis.bottom - vis.top, secretOverlap, moved, mutated };
   }
 
   async function go(action, said) {
@@ -645,7 +707,7 @@
   function stop() {
     if (LP) dropDraw();
     if (port || !LP) send({ stop: true });
-    S.draw++; S.streaming = false;
+    S.draw++; S.streaming = false; S.sight = false;
     restoreView();
     S.versions = []; S.cur = 0; S.cmp = false;
   }
@@ -1387,7 +1449,7 @@
   let selGen = 0;
   let leaseTimer = 0;
   const O = () => L.outbound;
-  const inSecret = () => { for (let el = S.el; el; el = el.parentElement) if (isSecretEl(el)) return true; return false; };
+  const inSecret = () => { for (let el = S.el; el; el = parentComposed(el)) if (isSensitiveNode(el)) return true; return false; };
   const secretNames = () => {
     const names = new Set();
     const add = (root) => {
@@ -1880,37 +1942,71 @@
 
   const VOICE_SELECTOR = 'button, a[href], input, select, textarea, h1, h2, h3, [role="button"], [role="link"], [role="tab"], section, article, nav, header, footer, aside';
   const FORM_CONTROLS = new Set(['input', 'textarea', 'select', 'option', 'output']);
-  const STRIP_VOICE_DESC = 'input, textarea, select, option, output, script, style, noscript, template';
-  function safeVoiceLabel(el) {
-    const aria = el.getAttribute('aria-label');
-    if (aria) return aria.replace(/\s+/g, ' ').trim();
-    if (FORM_CONTROLS.has(el.localName)) {
-      const fromLabels = el.labels ? [...el.labels].map((l) => safeVoiceLabel(l)).filter(Boolean).join(' ') : '';
-      return (fromLabels || el.getAttribute('placeholder') || labelOf(el) || '').replace(/\s+/g, ' ').trim();
+  const STRIP_TAGS = new Set(['script', 'style', 'noscript', 'template']);
+  const isHiddenNode = (el) => {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.hidden || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return true;
+    const cs = getComputedStyle(el);
+    return cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0;
+  };
+  const isUnsafeVoice = (el) => {
+    for (let n = el; n; n = parentComposed(n)) if (isSensitiveNode(n)) return true;
+    return hasSecretDescendant(el);
+  };
+  const safeTagOrClass = (el) => {
+    const cls = [...(el.classList ?? [])][0];
+    if (cls && !SECRET_NAME.test(cls)) {
+      const s = cls.replace(/[-_]+/g, ' ').trim();
+      if (s) return s[0].toUpperCase() + s.slice(1);
     }
-    const clone = el.cloneNode(true);
-    for (const node of clone.querySelectorAll(STRIP_VOICE_DESC)) node.remove();
-    return (clone.textContent || labelOf(el) || '').replace(/\s+/g, ' ').trim();
+    return el.localName;
+  };
+  function visibleSafeText(root) {
+    const parts = [];
+    const walk = (node) => {
+      if (!node || node === host) return;
+      if (node.nodeType === 3) { parts.push(node.nodeValue ?? ''); return; }
+      if (node.nodeType !== 1) return;
+      if (FORM_CONTROLS.has(node.localName) || STRIP_TAGS.has(node.localName)) return;
+      if (isSensitiveNode(node) || isHiddenNode(node)) return;
+      for (const child of node.childNodes) walk(child);
+    };
+    for (const child of root.childNodes) walk(child);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+  const TOKEN_LIKE = /\d{4,}|[A-Za-z0-9+/_-]{24,}/;
+  function safeAriaLabel(el) {
+    const raw = (el.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
+    return raw && !SECRET_NAME.test(raw) && !TOKEN_LIKE.test(raw) ? raw : '';
+  }
+  function safeVoiceLabel(el) {
+    if (isUnsafeVoice(el)) return '';
+    if (FORM_CONTROLS.has(el.localName)) {
+      const fromLabels = el.labels
+        ? [...el.labels]
+            .filter((l) => !isHiddenNode(l) && !isUnsafeVoice(l))
+            .map((l) => visibleSafeText(l))
+            .filter((t) => t && !SECRET_NAME.test(t))
+            .join(' ')
+        : '';
+      return (fromLabels || safeAriaLabel(el) || safeTagOrClass(el) || '').replace(/\s+/g, ' ').trim();
+    }
+    const text = visibleSafeText(el);
+    return (text || safeAriaLabel(el) || safeTagOrClass(el) || '').replace(/\s+/g, ' ').trim();
   }
   function collectVoiceElements() {
     const out = [];
     const byRef = new Map();
     const regionOf = (el) => {
       const box = el.closest('section, article, nav, header, footer, aside, [role="region"], [role="dialog"]');
-      if (!box || box === el || isSecretEl(box)) return undefined;
-      return labelOf(box).slice(0, 60);
-    };
-    const isUnsafe = (el) => {
-      for (let n = el; n; n = n.parentElement) if (isSecretEl(n)) return true;
-      return hasSecretDescendant(el);
+      if (!box || box === el || isUnsafeVoice(box)) return undefined;
+      return safeTagOrClass(box).slice(0, 60);
     };
     for (const el of document.querySelectorAll(VOICE_SELECTOR)) {
       if (out.length >= 60) break;
-      if (!pickable(el) || isUnsafe(el)) continue;
+      if (!pickable(el) || isUnsafeVoice(el) || isHiddenNode(el)) continue;
       const r = el.getBoundingClientRect();
       if (!(r.width > 0) || !(r.height > 0)) continue;
-      const cs = getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
       const ref = `e${out.length + 1}`;
       const role = (el.getAttribute('role') || el.localName).slice(0, 32);
       const label = safeVoiceLabel(el).slice(0, 100);
@@ -1926,6 +2022,7 @@
     if (!clean || clean.length > 300) return { ref: null, confidence: 0, element: null };
     const { elements, byRef } = collectVoiceElements();
     if (!elements.length) return { ref: null, confidence: 0, element: null };
+    const atSelGen = selGen, atDraw = S.draw, atEl = S.el, atMode = S.mode;
     const id = ++voiceSeq;
     const answer = await new Promise((resolve) => {
       let done = false;
@@ -1944,6 +2041,9 @@
         finish({ ref: null, confidence: 0 });
       }
     });
+    if (selGen !== atSelGen || S.draw !== atDraw || S.el !== atEl || S.mode !== atMode) {
+      return { ref: null, confidence: 0, element: null };
+    }
     const element = answer?.ref ? byRef.get(answer.ref) ?? null : null;
     if (select && element?.isConnected) pick(element);
     return { ref: element ? answer.ref : null, confidence: answer?.confidence ?? 0, element };
