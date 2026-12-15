@@ -969,8 +969,8 @@ async function pointer(work) {
 /** Set while the person has taken the tab over (control.js): the film takes nothing of what they do. */
 let theirs = false;
 export function personHas(on) { theirs = on; }
-/** Whether the film takes nothing now: paused, the person's, or after a sign-in until the server's scripts are back on (`seal`). */
-const blind = (tab) => hush || theirs || Boolean(tab.withdrawn && tab.secret);
+/** Whether the film takes nothing now: paused, the person's, after a sign-in until sealed, or after secret-store overflow. */
+const blind = (tab) => hush || theirs || Boolean(tab.withdrawn && tab.secret) || Boolean(tab.secretStoreFull);
 
 async function roll({ format = 'jpeg', quality = 50, maxWidth, maxHeight }) {
   await cut();
@@ -1411,15 +1411,25 @@ export function coverEchoes(on, forMs, needles) {
   const SECRET_EXACT_SET = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
   const normSecret = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const isSecretName = (s) => { const n = normSecret(s); return Boolean(n) && (SECRET_EXACT_SET.has(n) || SECRET_RE.test(n)); };
+  const refText = (node) => {
+    const out = ['aria-label', 'title', 'aria-description'].map((a) => node.getAttribute?.(a) ?? '');
+    const root = node.getRootNode?.();
+    for (const refAttr of ['aria-labelledby', 'aria-describedby']) {
+      for (const id of String(node.getAttribute?.(refAttr) ?? '').trim().split(/\s+/)) {
+        if (id) out.push(root?.getElementById?.(id)?.textContent ?? node.ownerDocument?.getElementById?.(id)?.textContent ?? '');
+      }
+    }
+    return out;
+  };
   const labelText = (el) => {
-    const parts = [];
-    for (const a of ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description']) parts.push(el.getAttribute?.(a) ?? '');
+    const parts = ['name', 'id', 'placeholder'].map((a) => el.getAttribute?.(a) ?? '').concat(refText(el));
     for (const l of Array.from(el.labels ?? [])) parts.push(l.textContent ?? '');
-    const ids = (el.getAttribute?.('aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
-    const root = el.getRootNode?.();
-    for (const id of ids) parts.push(root?.getElementById?.(id)?.textContent ?? el.ownerDocument?.getElementById?.(id)?.textContent ?? '');
     const grp = el.closest?.('fieldset, [role="group"]');
-    if (grp) parts.push(grp.getAttribute?.('aria-label') ?? grp.querySelector?.('legend')?.textContent ?? '');
+    if (grp) {
+      parts.push(...refText(grp));
+      const legend = grp.querySelector?.('legend')?.textContent;
+      if (legend) parts.push(legend);
+    }
     return parts.join(' ');
   };
   const isConfirmedSecretInput = (el) => {
@@ -1486,7 +1496,12 @@ export function coverEchoes(on, forMs, needles) {
     flushShort();
   });
 
-  if (!vals.size) {
+  if (overflow) {
+    off();
+    g.clearTimeout(g[timer]);
+    return { covered: 0, bare: 0, learned, overflow: true };
+  }
+  if (!vals.size && !secretInputs.size) {
     off();
     g.clearTimeout(g[timer]);
     return { covered: 0, bare: 0, learned: [] };
@@ -1725,6 +1740,21 @@ export function coverEchoes(on, forMs, needles) {
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK', 'OPTION', 'OPTGROUP']);
   const BLOCK_TAGS = new Set(['P', 'LI', 'TR', 'TABLE', 'UL', 'OL', 'DL', 'DT', 'DD', 'BLOCKQUOTE', 'ARTICLE', 'SECTION', 'MAIN', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIALOG', 'FORM', 'FIELDSET', 'HR', 'CAPTION', 'FIGCAPTION']);
   const hits = new Set();
+  for (const el of secretInputs) {
+    // Cover secret inputs that coverSecrets did not already cover (e.g., group-labelled OTP digit boxes or aria-labelledby CVV fields),
+    // without touching inputs already wearing coverSecrets' own inline cover so their original styles stay owned by coverSecrets.
+    const alreadyCovered = el.style?.getPropertyValue('filter') === 'brightness(0)' && el.style.getPropertyPriority('filter') === 'important' && !keptOf(el).has(el);
+    if (!alreadyCovered) hits.add(el);
+  }
+  const ensureSheet = (root, Made) => {
+    if (!root?.adoptedStyleSheets || !Made) return;
+    const others = root.adoptedStyleSheets.filter((sheet) => !ours(sheet));
+    if (others.length === root.adoptedStyleSheets.length) {
+      const sheet = new Made();
+      sheet.replaceSync(rule);
+      root.adoptedStyleSheets = [...others, sheet];
+    }
+  };
   const scanRoot = (root, Made) => {
     const run = [];
     const flush = () => {
@@ -1790,16 +1820,14 @@ export function coverEchoes(on, forMs, needles) {
     };
     walkNode(root === g.document ? (g.document.body ?? g.document.documentElement) : root);
     flush();
-    if (hits.size && root.adoptedStyleSheets) {
-      const others = root.adoptedStyleSheets.filter((sheet) => !ours(sheet));
-      if (others.length === root.adoptedStyleSheets.length) {
-        const sheet = new Made();
-        sheet.replaceSync(rule);
-        root.adoptedStyleSheets = [...others, sheet];
-      }
-    }
+    if (hits.size) ensureSheet(root, Made);
   };
-  scanRoot(g.document, g.CSSStyleSheet);
+  if (vals.size) scanRoot(g.document, g.CSSStyleSheet);
+  for (const el of hits) {
+    const r = el.getRootNode?.();
+    const Made = (r?.defaultView ?? el.ownerDocument?.defaultView ?? g).CSSStyleSheet;
+    if (r) ensureSheet(r, Made);
+  }
 
   walkRoots(g.document, (root) => {
     const view = root.defaultView ?? root.ownerDocument?.defaultView;
@@ -4016,6 +4044,7 @@ export const ops = {
     const size = stillSize(walk);
     const seen = async (taken) => {
       const drawn = await seenAs(taken, format, quality);
+      if (walk?.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to picture the page safely');
       return { value: { data: drawn, ...(plain === true && drawn !== taken ? { plain: taken } : {}) } };
     };
     if (!clip && !size) return seen(data);

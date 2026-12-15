@@ -1628,6 +1628,19 @@ describe('walk worker', () => {
       await assert.rejects(ops.evaluate({ helper: 'documentTitle', args: [] }), { name: 'NotAllowed' }, 'evaluate fails closed on overflow');
       await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed on overflow');
 
+      // Overflow arriving during the Page.captureScreenshot await is caught before delivery.
+      clearSecrets();
+      const prevShot = answers['Page.captureScreenshot'];
+      answers['Page.captureScreenshot'] = () => {
+        now.secretStoreFull = true;
+        return prevShot ? prevShot() : { data: 'iVBORw0KGgo=' };
+      };
+      try {
+        await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed when overflow occurs during capture');
+      } finally {
+        if (prevShot) answers['Page.captureScreenshot'] = prevShot; else delete answers['Page.captureScreenshot'];
+      }
+
       // Adopted tab injects lookout input listeners into already-loaded same-process child frames immediately.
       clearSecrets();
       const { hooks: walkHooks } = await import('../extension/walks/driver.js');
@@ -1770,6 +1783,11 @@ describe('walk worker', () => {
           <input id="d1" aria-label="Digit 1" /><input id="d2" aria-label="Digit 2" /><input id="d3" aria-label="Digit 3" />
           <input id="d4" aria-label="Digit 4" /><input id="d5" aria-label="Digit 5" /><input id="d6" aria-label="Digit 6" />
         </div>
+        <div role="group" aria-describedby="otp-hint"><input id="dh1" aria-label="Digit 1" value="7" /></div>
+        <p id="otp-hint">Enter your security code</p>
+        <input id="safe-city" aria-label="City" value="Berlin" />
+        <input id="pw-pre" type="password" value="pw1234" />
+        <div id="otp-echo">Code 482910</div>
         <button id="done">Done</button>
       </body>`);
       const driverSrc = readFileSync(new URL('../extension/walks/driver.js', import.meta.url), 'utf8');
@@ -1789,6 +1807,36 @@ describe('walk worker', () => {
       }
       await p2.click('#done');
       assert.ok(learnedByFeel.some((m) => m.value === '482910' && m.settled === true), 'aria-labelledby OTP group must learn settled composite 482910 on trusted input');
+
+      // Group-labelled OTP inputs (aria-labelledby and aria-describedby) and their echoes are covered in screenshots
+      // even with empty needles, while ordinary inputs stay uncovered and coverSecrets-owned password fields keep their own styles.
+      const { helpers: pageHelpers } = await import('../extension/walks/page-helpers.js');
+      await p2.evaluate(pageHelpers.coverSecrets, true, 5000);
+      const otpCoverOn = await p2.evaluate(coverEchoes, true, 5000, []);
+      assert.equal(otpCoverOn.bare, 0);
+      assert.ok(otpCoverOn.learned.includes('482910'), 'coverEchoes learns composite from aria-labelledby OTP group');
+      const otpStateOn = await p2.evaluate(() => {
+        const isCovered = (el) => {
+          const cs = getComputedStyle(el);
+          return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
+        };
+        return Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'dh1', 'otp-echo', 'safe-city', 'pw-pre'].map((id) => [id, isCovered(document.getElementById(id))]));
+      });
+      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'dh1', 'otp-echo', 'pw-pre']) {
+        assert.equal(otpStateOn[id], true, `${id} must be covered`);
+      }
+      assert.equal(otpStateOn['safe-city'], false, 'ordinary City input must NOT be covered');
+      await p2.evaluate(coverEchoes, false, 5000, []);
+      const otpStateOff = await p2.evaluate(() => ({
+        d1Filter: getComputedStyle(document.getElementById('d1')).filter,
+        dh1Filter: getComputedStyle(document.getElementById('dh1')).filter,
+        pwPreFilter: getComputedStyle(document.getElementById('pw-pre')).filter,
+        echoMarks: document.querySelectorAll('[data-impeccable-echo-cover]').length,
+      }));
+      assert.equal(otpStateOff.d1Filter, 'none', 'OTP input restores original filter when echo cover comes off');
+      assert.equal(otpStateOff.dh1Filter, 'none', 'aria-describedby OTP input restores original filter');
+      assert.match(otpStateOff.pwPreFilter, /brightness\(0\)/, 'coverSecrets-owned password field stays owned by coverSecrets');
+      assert.equal(otpStateOff.echoMarks, 0);
       await p2.close();
     } finally {
       await browser.close();
