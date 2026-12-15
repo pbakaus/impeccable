@@ -569,7 +569,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
     }
   }
 
-  function stripModuleAndTs(src) {
+  function stripModuleAndTs(src, allowModule = true) {
     const len = src.length;
     let i = 0;
     let out = '';
@@ -577,6 +577,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
 
     const isIdentStart = (c) => /[A-Za-z_$]/.test(c || '');
     const isIdentPart = (c) => /[A-Za-z0-9_$]/.test(c || '');
+    const jsxAllowedAfter = new Set(['', '(', '[', '{', ',', ':', '?', '=', '=>', '&&', '||', '!', 'return']);
 
     function readString(pos) {
       const q = src[pos];
@@ -627,6 +628,73 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
         j++;
       }
       return j;
+    }
+
+    function copyJsxElement(pos) {
+      let j = pos;
+      let buf = '<';
+      j++; // consume '<'
+      const isFrag = src[j] === '>';
+      let selfClosing = false;
+      if (isFrag) {
+        buf += '>';
+        j++;
+      } else {
+        while (j < len && /[A-Za-z0-9_$.-]/.test(src[j])) buf += src[j++];
+        while (j < len) {
+          const ch = src[j];
+          if (ch === '/' && src[j + 1] === '>') {
+            selfClosing = true;
+            buf += '/>';
+            j += 2;
+            break;
+          }
+          if (ch === '>') {
+            buf += '>';
+            j++;
+            break;
+          }
+          if (ch === '\'' || ch === '"') {
+            const end = readString(j);
+            buf += src.slice(j, end);
+            j = end;
+            continue;
+          }
+          if (ch === '{') {
+            const end = skipBalanced(j, '{', '}');
+            buf += '{' + stripModuleAndTs(src.slice(j + 1, end - 1), false) + '}';
+            j = end;
+            continue;
+          }
+          buf += src[j++];
+        }
+      }
+      if (!selfClosing) {
+        while (j < len) {
+          if (src[j] === '<' && src[j + 1] === '/') {
+            const closeStart = j;
+            j += 2;
+            while (j < len && src[j] !== '>') j++;
+            if (j < len) j++;
+            buf += src.slice(closeStart, j);
+            break;
+          }
+          if (src[j] === '<' && (src[j + 1] === '>' || /[A-Za-z_]/.test(src[j + 1] || ''))) {
+            const child = copyJsxElement(j);
+            buf += child.text;
+            j = child.end;
+            continue;
+          }
+          if (src[j] === '{') {
+            const end = skipBalanced(j, '{', '}');
+            buf += '{' + stripModuleAndTs(src.slice(j + 1, end - 1), false) + '}';
+            j = end;
+            continue;
+          }
+          buf += src[j++];
+        }
+      }
+      return { text: buf, end: j };
     }
 
     function skipTypeExpr(pos, stopChars) {
@@ -813,6 +881,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
     let atStmtStart = true;
     let topBrace = 0;
     let topParen = 0;
+    let prevToken = '';
     while (i < len) {
       const cEnd = readComment(i);
       if (cEnd > i) { out += src.slice(i, cEnd); i = cEnd; continue; }
@@ -821,27 +890,39 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
         const end = readString(i);
         out += src.slice(i, end);
         i = end;
+        prevToken = 'lit';
         atStmtStart = false;
         continue;
       }
       if (ch === '\n') { out += ch; i++; atStmtStart = true; continue; }
-      if (ch === ';') { out += ch; i++; atStmtStart = (topBrace === 0 && topParen === 0); continue; }
+      if (ch === ';') { out += ch; i++; prevToken = ';'; atStmtStart = true; continue; }
       if (ch === ' ' || ch === '\t' || ch === '\r') { out += ch; i++; continue; }
 
-      const atTopStmt = atStmtStart && topBrace === 0 && topParen === 0;
+      // Copy JSX elements verbatim (recursing only into `{ ... }` JS slots) so JSX text
+      // never perturbs bracket depth or triggers module/type rewrites.
+      if (ch === '<' && jsxAllowedAfter.has(prevToken) && (src[i + 1] === '>' || /[A-Za-z_]/.test(src[i + 1] || ''))) {
+        const jsx = copyJsxElement(i);
+        out += jsx.text;
+        i = jsx.end;
+        prevToken = 'jsx';
+        atStmtStart = false;
+        continue;
+      }
+
+      const atTopStmt = allowModule && atStmtStart && topBrace === 0 && topParen === 0;
       if (atTopStmt && matchKeywordAt(i, 'import')) {
         const next = trySkipImport(i);
-        if (next > i) { i = next; continue; }
+        if (next > i) { i = next; prevToken = ''; continue; }
       }
       if (atTopStmt && matchKeywordAt(i, 'export')) {
         let j = skipWsAndComments(i + 6);
         if (matchKeywordAt(j, 'interface')) {
           const end = trySkipInterface(j);
-          if (end > j) { i = end; continue; }
+          if (end > j) { i = end; prevToken = ''; continue; }
         }
         if (matchKeywordAt(j, 'type')) {
           const end = trySkipTypeAlias(j);
-          if (end > j) { i = end; continue; }
+          if (end > j) { i = end; prevToken = ''; continue; }
         }
         if (matchKeywordAt(j, 'default')) {
           let k = skipWsAndComments(j + 7);
@@ -853,6 +934,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
               // Anonymous default function: `export default function (...)`
               out += 'const __defaultExport = ' + (isAsync ? 'async ' : '');
               i = fnPos;
+              prevToken = '=';
               atStmtStart = false;
               continue;
             }
@@ -862,12 +944,14 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
               defaultExportName = src.slice(afterFn, nameEnd);
               out += isAsync ? 'async ' : '';
               i = fnPos;
+              prevToken = '';
               atStmtStart = false;
               continue;
             }
           }
           out += 'const __defaultExport = ';
           i = k;
+          prevToken = '=';
           atStmtStart = false;
           continue;
         }
@@ -876,21 +960,24 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
           while (end < len && (src[end] === ' ' || src[end] === '\t')) end++;
           if (src[end] === ';') end++;
           i = end;
+          prevToken = '';
           continue;
         }
         if (matchKeywordAt(j, 'function') || matchKeywordAt(j, 'const') || matchKeywordAt(j, 'let') || matchKeywordAt(j, 'var') || matchKeywordAt(j, 'async')) {
           i = j;
+          prevToken = '';
           atStmtStart = false;
           continue;
         }
       }
-      if (atTopStmt && matchKeywordAt(i, 'interface')) {
+      // Type-only declarations are valid both at module scope and inside function bodies.
+      if (atStmtStart && matchKeywordAt(i, 'interface')) {
         const end = trySkipInterface(i);
-        if (end > i) { i = end; continue; }
+        if (end > i) { i = end; prevToken = ''; continue; }
       }
-      if (atTopStmt && matchKeywordAt(i, 'type')) {
+      if (atStmtStart && matchKeywordAt(i, 'type')) {
         const end = trySkipTypeAlias(i);
-        if (end > i) { i = end; continue; }
+        if (end > i) { i = end; prevToken = ''; continue; }
       }
 
       // Variable type annotations: `const label: string = ...`
@@ -908,6 +995,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
           if (src[typeEnd] === '=') {
             out += kw + ' ' + src.slice(bindStart, bindEnd) + ' ';
             i = typeEnd;
+            prevToken = 'ident';
             atStmtStart = false;
             continue;
           }
@@ -937,6 +1025,7 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
           }
           out += 'function' + (fnName ? ' ' + fnName : '') + '(' + cleanedParams + ') ';
           i = after;
+          prevToken = ')';
           atStmtStart = false;
           continue;
         }
@@ -960,20 +1049,34 @@ const COMPONENT_MOUNT_RUNTIME_JS: &str = r#"(() => {
           const cleanedParams = stripParamList(src.slice(i + 1, closeParen - 1));
           out += '(' + cleanedParams + ') ';
           i = arrowPos;
+          prevToken = ')';
           atStmtStart = false;
           continue;
         }
       }
 
-      if (ch === '{') topBrace++;
-      else if (ch === '}') topBrace = Math.max(0, topBrace - 1);
-      else if (ch === '(') topParen++;
-      else if (ch === ')') topParen = Math.max(0, topParen - 1);
+      if (isIdentStart(ch)) {
+        let word = '';
+        while (i < len && isIdentPart(src[i])) word += src[i++];
+        out += word;
+        prevToken = word;
+        atStmtStart = false;
+        continue;
+      }
+      if (ch === '=' && src[i + 1] === '>') { out += '=>'; i += 2; prevToken = '=>'; atStmtStart = false; continue; }
+      if (ch === '&' && src[i + 1] === '&') { out += '&&'; i += 2; prevToken = '&&'; atStmtStart = false; continue; }
+      if (ch === '|' && src[i + 1] === '|') { out += '||'; i += 2; prevToken = '||'; atStmtStart = false; continue; }
+
+      if (ch === '{') { topBrace++; atStmtStart = true; }
+      else if (ch === '}') { topBrace = Math.max(0, topBrace - 1); atStmtStart = true; }
+      else if (ch === '(') { topParen++; atStmtStart = false; }
+      else if (ch === ')') { topParen = Math.max(0, topParen - 1); atStmtStart = false; }
+      else { atStmtStart = false; }
+      prevToken = ch;
       out += src[i++];
-      atStmtStart = false;
     }
 
-    if (defaultExportName) {
+    if (allowModule && defaultExportName) {
       out += `\nconst __defaultExport = ${defaultExportName};\n`;
     }
     return out;

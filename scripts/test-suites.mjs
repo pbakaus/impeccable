@@ -166,6 +166,8 @@ export const SUITES = {
     triggers: [
       ...COMMON_INFRA_PATTERNS,
       /^skill\/(reference\/live\.md|scripts\/live-browser)/,
+      /^crates\/live\/src\/live_sandbox\.rs$/,
+      /^tests\/live-sandbox-runtime\.test\.mjs$/,
       /^tests\/live-e2e\//,
       /^tests\/lib\/engine-bin\.mjs$/,
       /^tests\/live-agent-target\.test\.mjs$/,
@@ -182,6 +184,7 @@ export const SUITES = {
           'tests/live-browser-ignores.test.mjs',
           'tests/live-browser-session.test.mjs',
           'tests/live-browser-source.test.mjs',
+          'tests/live-sandbox-runtime.test.mjs',
           'tests/live-exit.test.mjs',
           'tests/live-e2e-agent-output.test.mjs',
           'tests/live-e2e-cli-options.test.mjs',
