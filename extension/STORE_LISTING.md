@@ -1,6 +1,6 @@
 # Chrome Web Store listing
 
-Text for the Developer Dashboard, version 1.5.2, one section per field. Paste what is inside each block.
+Text for the Developer Dashboard, version 1.5.4, one section per field. Paste what is inside each block.
 Keep it in step with `extension/manifest.json` and the code named beside each permission.
 
 > Draft: the repository owner reviews this text before any of it is pasted.
@@ -60,6 +60,18 @@ Open source: https://github.com/pbakaus/impeccable
 
 No rule count: the registry has 62 rules, but some can't fire in the extension, such as the four that need a
 project's DESIGN.md.
+
+### What's new (version notes for 1.5.4)
+
+```text
+A Journey you allow in your chat with your coding agent now starts in Chrome by itself, with no second question about the site, and Chrome no longer shows notifications for Journeys. You can answer a Journey's Yes/No questions, or tell it to go on after a sign-in, in that chat or in the side panel. A Journey that arrives while Chrome is walking another one waits its turn instead of being called off. Live mode can Check the pick on its own. Clicks scroll the control into view at once, Copy all works on single-page app sub-pages, and password, card and code fields stay hidden in what Journeys read.
+```
+
+### What's new (version notes for 1.5.3)
+
+```text
+Stops showing the Impeccable Loop install prompt when Loop is already installed or dismissed. Adds a focused site-approval popup when your coding agent asks to use a tab, with clearer timeout and refusal feedback. Improves Journey handling of new tabs, same-origin frames, confirmation dialogs, and History updates, plus sharper purple-gradient, Arabic tracking, and footer-heading checks.
+```
 
 ### What's new (version notes for 1.5.2)
 
