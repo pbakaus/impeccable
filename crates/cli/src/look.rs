@@ -441,12 +441,28 @@ const GEOMETRY_PROBE_JS: &str = r#"(() => {
 
     const clipX = (st.overflowX === 'hidden' || st.overflowX === 'clip') && el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 2;
     const clipY = (st.overflowY === 'hidden' || st.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 2 && el.clientHeight > 2;
-    if ((clipX || clipY) && rect.width > 4 && rect.height > 4 && (el.innerText || '').trim().length > 0) {
-      clippedText.push({
-        selector: sel(el),
-        overflowX: clipX ? Math.round(el.scrollWidth - el.clientWidth) : 0,
-        overflowY: clipY ? Math.round(el.scrollHeight - el.clientHeight) : 0,
-      });
+    if ((clipX || clipY) && rect.width > 4 && rect.height > 4) {
+      let textClippedX = false;
+      let textClippedY = false;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let tn;
+      while ((tn = walker.nextNode())) {
+        if (!tn.nodeValue || !tn.nodeValue.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(tn);
+        const tr = range.getBoundingClientRect();
+        if (tr.width < 1 && tr.height < 1) continue;
+        if (clipX && (tr.right > rect.right + 1.5 || tr.left < rect.left - 1.5)) textClippedX = true;
+        if (clipY && (tr.bottom > rect.bottom + 1.5 || tr.top < rect.top - 1.5)) textClippedY = true;
+        if (textClippedX && textClippedY) break;
+      }
+      if (textClippedX || textClippedY) {
+        clippedText.push({
+          selector: sel(el),
+          overflowX: textClippedX ? Math.round(el.scrollWidth - el.clientWidth) : 0,
+          overflowY: textClippedY ? Math.round(el.scrollHeight - el.clientHeight) : 0,
+        });
+      }
     }
 
     const role = el.getAttribute('role') || '';
@@ -1192,10 +1208,13 @@ mod tests {
           #hidden-slide { opacity: 0; }
           #hidden-slide p { color: #e5e5e5; background: #ffffff; }
           #hidden-slide button { width: 14px; height: 14px; }
+          #decor-card { position: relative; overflow: hidden; width: 280px; padding: 16px; }
+          #decor-card .blob { position: absolute; right: -80px; top: -40px; width: 180px; height: 180px; background: #eee; }
         </style></head><body>
           <section id="gradient-hero"><h1>White text on dark gradient hero</h1></section>
           <p id="good-copy">High contrast readable paragraph text.</p>
           <button id="good-btn">Continue</button>
+          <div id="decor-card"><div class="blob"></div><p>Fully visible heading inside decorative-crop card.</p></div>
           <div id="hidden-slide"><p>Hidden low contrast text</p><button>x</button></div>
         </body></html>"#;
 
