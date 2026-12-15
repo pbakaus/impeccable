@@ -534,15 +534,10 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
      * starts, when the server says. `auto`: this build can start a journey on its own on a site the person always
      * allows, which the server tells the agent; it also acts on the person's `grant` given where the journey
      * was started (`{ allow: 'once' | 'always', origin }`, only for the journey's own start) and answers a Yes/No
-     * from there (`answer`), which the server tells the agent too. `forgot(origins)`: this build also takes the sites
-     * the person asked there to stop always allowing, each handed over once; awaited before the list is answered, so
-     * a site taken off is off before any journey on it starts.
+     * from there (`answer`), which the server tells the agent too.
      */
-    async waiting({ auto = false, forgot = null } = {}) {
-      const sites = auto && typeof forgot === 'function';
-      const list = await read(issuer(), auto ? `/waiting?auto=1&grants=1${sites ? '&sites=1' : ''}` : '/waiting');
-      const gone = sites ? rowsOf(list, 'forget', (f) => typeof f?.origin === 'string' && originOnly(f.origin), 'forget') ?? [] : [];
-      if (gone.length) await forgot(gone.map((f) => f.origin));
+    async waiting({ auto = false } = {}) {
+      const list = await read(issuer(), auto ? '/waiting?auto=1&grants=1' : '/waiting');
       // Short enough for one line of a notice.
       const text = (value, max) => (typeof value !== 'string' ? '' : value.length > max ? `${value.slice(0, max - 1)}…` : value);
       // The oldest three, then any later one the person already allowed for its own start: it starts with no notice, so

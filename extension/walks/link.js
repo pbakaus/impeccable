@@ -284,13 +284,10 @@ async function claim(still, kept, handoff, allowed = async () => true) {
 chrome.storage.onChanged?.addListener((changes, area) => {
   if (area !== 'local' || !changes.agentSites) return;
   const now = new Set(Array.isArray(changes.agentSites.newValue) ? changes.agentSites.newValue : []);
-  const was = new Set(Array.isArray(changes.agentSites.oldValue) ? changes.agentSites.oldValue : []);
   void chrome.storage.session.get('handoff').then(({ handoff }) => {
-    // A site allowed for this journey alone is in no list: taking another out never stops it. Taking that site itself
-    // out of the list does, even when it was allowed once as well: the person asked for it to stop there.
+    // A site allowed for this journey alone is in no list: taking another out never stops it.
     const once = Array.isArray(handoff?.once) ? handoff.once : [];
-    const out = (origin) => !now.has(origin) && (was.has(origin) || !once.includes(origin));
-    if (Array.isArray(handoff?.authorized) && handoff.authorized.some(out) && isLive(current())) void command('stop');
+    if (Array.isArray(handoff?.authorized) && handoff.authorized.some((origin) => !now.has(origin) && !once.includes(origin)) && isLive(current())) void command('stop');
   }).catch(() => undefined);
 });
 
