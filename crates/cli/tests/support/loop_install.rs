@@ -707,6 +707,44 @@ mod mac {
     }
 
     #[test]
+    fn the_update_folder_is_retired_even_when_the_old_copy_cant_be_removed() {
+        // The exchange put the new app in place, then deleting the old bundle failed: the run reports that, and still
+        // takes the update folder away, so a late helper can't put its staged build over the new app.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let old = fixture("1.0.0", &source.0);
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+        let folder = apps.join(".Impeccable Loop.update");
+        fs::create_dir_all(folder.join("staged")).unwrap();
+        let contents = apps.join(APP).join("Contents");
+        {
+            let contents = contents.clone();
+            BEFORE_SWAP.with(|hook| {
+                hook.set(Some(Box::new(move || {
+                    let mut perms = fs::metadata(&contents).unwrap().permissions();
+                    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o555);
+                    fs::set_permissions(&contents, perms).unwrap();
+                })))
+            });
+        }
+        let bytes = fixture("1.1.0", &source.0);
+        let pins = format!("{}{}", pin("1.0.0", &old), pin("1.1.0", &bytes));
+        let (base, server) = serve(bytes, "1.1.0");
+        let result = run_inner(&args("update"), &io(&home.0, &base), &pins, "macos");
+        server.join().unwrap();
+        let incoming = apps.join(format!(".impeccable-loop-incoming-{}.app", std::process::id()));
+        let mut perms = fs::metadata(incoming.join("Contents")).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        fs::set_permissions(incoming.join("Contents"), perms).unwrap();
+        let err = result.unwrap_err();
+        assert!(err.contains("couldn't be removed"), "{err}");
+        assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "1.1.0");
+        assert!(!folder.exists(), "the update folder is retired");
+    }
+
+    #[test]
     fn a_loop_that_updated_itself_during_the_download_is_kept() {
         // Loop may update itself, and finish, while a slow download runs; its markers last only 180 s. The version is
         // read again before Loop is quit, so a now-newer Loop is never replaced by the older pinned release.

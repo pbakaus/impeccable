@@ -2676,8 +2676,8 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   last 180 s): checked before downloading, again before quitting, and once more after
   Loop has quit, it exits non-zero. After that last check the run takes
   `helper.lock` itself (`mkdir`, as Loop's helper does, which exits when it can't) and
-  holds it through the swap, so the two never move the bundle at once. After the swap it
-  removes the whole update folder (renamed aside first, swept by the next run if
+  holds it through the swap, so the two never move the bundle at once. Once the new app is
+  in place (also when the old copy then couldn't be deleted) it removes the whole update folder (renamed aside first, swept by the next run if
   interrupted), so a helper that comes later fails its `mkdir` too and never puts its staged
   build over the new app; Loop makes the folder again for its next update. An update folder
   that isn't this account's alone (a symlink, another owner, or group or other write) is one

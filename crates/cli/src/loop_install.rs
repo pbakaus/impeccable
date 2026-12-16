@@ -1153,6 +1153,20 @@ fn claim_self_update(apps: &Path) -> Result<Option<SelfUpdateLock>> {
     Err(SELF_UPDATING.into())
 }
 
+/// The file identity (device and inode) of `path` itself; a rename keeps it, so it tells which bundle sits at a path.
+fn same_bundle_id(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Whether this account may create and rename entries in `dir`.
 fn writable(dir: &Path) -> bool {
     #[cfg(unix)]
@@ -1539,10 +1553,17 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     }
     #[cfg(test)]
     tests::BEFORE_SWAP.with(|hook| hook.take().map(|f| f()));
-    swap(&staged, &app, &backup, replacing)?;
+    let new_bundle = same_bundle_id(&staged);
+    let swapped = swap(&staged, &app, &backup, replacing);
+    // Retire whenever the new bundle is in place, even if removing the old one then failed: otherwise a helper
+    // Loop spawned before it quit could still take the lock and put its staged build over the new app.
+    let in_place = swapped.is_ok() || new_bundle.is_some() && same_bundle_id(&app) == new_bundle;
     if let Some(lock) = updater_lock {
-        lock.retire();
+        if in_place {
+            lock.retire();
+        }
     }
+    swapped?;
     if crate::loop_connect::blocked(&helper(&app)) {
         return Err(format!(
             "Loop {version} is installed, but macOS is still blocking it, so your agents won't wake."
