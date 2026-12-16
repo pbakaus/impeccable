@@ -384,15 +384,15 @@ fn build_defects_from_evidence(
     origin_x: f64,
     ignored_rules: &HashSet<String>,
     start_id: usize,
+    after_keys: Option<&HashSet<(String, String)>>,
 ) -> Vec<SheetDefect> {
     let mut element_shot_map: HashMap<&str, &impeccable_browser::ElementShot> = HashMap::new();
     for es in &ev.element_shots {
         element_shot_map.insert(es.selector.as_str(), es);
     }
 
-    let mut out = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
-
+    let mut candidates: Vec<(usize, &Finding, String)> = Vec::new();
     for (idx, f) in findings.iter().enumerate() {
         if ignored_rules.contains(&f.antipattern) {
             continue;
@@ -401,6 +401,27 @@ fn build_defects_from_evidence(
         if !seen.insert((f.antipattern.clone(), selector.clone())) {
             continue;
         }
+        candidates.push((idx, f, selector));
+    }
+
+    // In `--after` mode, prioritize findings that actually resolved on the after page so
+    // the per-viewport crop cap never hides verified fixes behind unchanged baseline rows.
+    if let Some(after_set) = after_keys {
+        let mut resolved = Vec::new();
+        let mut remaining = Vec::new();
+        for item in candidates {
+            if !after_set.contains(&(item.1.antipattern.clone(), item.2.clone())) {
+                resolved.push(item);
+            } else {
+                remaining.push(item);
+            }
+        }
+        resolved.extend(remaining);
+        candidates = resolved;
+    }
+
+    let mut out = Vec::new();
+    for (idx, f, selector) in candidates.into_iter().take(MAX_DEFECTS_PER_VIEWPORT) {
         let anchor_rect = ev
             .page_anchors
             .get(idx)
@@ -462,9 +483,6 @@ fn build_defects_from_evidence(
             after_resolved: None,
             after_evidence: None,
         });
-        if out.len() >= MAX_DEFECTS_PER_VIEWPORT {
-            break;
-        }
     }
     out
 }
@@ -546,6 +564,25 @@ fn capture_viewport_stage(
         stage_older_eyes_b64,
     ] = build_stage_lenses(&stage_base, stage_w)?;
 
+    // Optional `--after` proof: capture after-page evidence first so resolved findings are
+    // prioritized ahead of the per-viewport cap instead of being truncated away.
+    let mut after_stage_b64 = None;
+    let after_capture = if let Some(a_url) = after_url {
+        let (after_findings, after_ev) = detect_url_evidence(browser, a_url, &opts, "load", 200, &req)
+            .map_err(|e| format!("After capture ({vp_name}) failed: {}", e.message))?;
+        check_evidence_validity(&format!("After capture ({vp_name})"), &after_ev)?;
+        let after_shot = decode_evidence_screenshot(&after_ev)?;
+        Some((after_findings, after_ev, after_shot))
+    } else {
+        None
+    };
+
+    let after_key_set: Option<HashSet<(String, String)>> = after_capture.as_ref().map(|(af, _, _)| {
+        af.iter()
+            .map(|f| (f.antipattern.clone(), finding_selector(f)))
+            .collect()
+    });
+
     let mut defects = build_defects_from_evidence(
         vp_name,
         &findings,
@@ -554,22 +591,17 @@ fn capture_viewport_stage(
         origin_x,
         ignored_set,
         start_id,
+        after_key_set.as_ref(),
     );
 
-    // Optional `--after` proof: re-run real detector on `--after` and match each finding.
-    let mut after_stage_b64 = None;
-    if let Some(a_url) = after_url {
-        let (after_findings, after_ev) = detect_url_evidence(browser, a_url, &opts, "load", 200, &req)
-            .map_err(|e| format!("After capture ({vp_name}) failed: {}", e.message))?;
-        check_evidence_validity(&format!("After capture ({vp_name})"), &after_ev)?;
-        let after_shot = decode_evidence_screenshot(&after_ev)?;
+    if let Some((ref after_findings, ref after_ev, ref after_shot)) = after_capture {
         if let Some((ref a_img, a_ox)) = after_shot {
             let a_fold_h = a_img.height.min(vp_h as usize).max(1);
             let a_fold = crop_image(a_img, 0.0, 0.0, a_img.width as f64, a_fold_h as f64, 0);
             after_stage_b64 = Some(encode_stage_jpeg(&a_fold, stage_w, STAGE_JPEG_QUALITY)?);
 
             let mut after_by_key: HashMap<(String, String), &Finding> = HashMap::new();
-            for af in &after_findings {
+            for af in after_findings {
                 after_by_key.insert((af.antipattern.clone(), finding_selector(af)), af);
             }
             for d in &mut defects {
@@ -583,7 +615,7 @@ fn capture_viewport_stage(
                 let target_rect = after_ev
                     .element_rects
                     .get(&d.selector)
-                    .and_then(|v| rect_from_value(v, a_ox))
+                    .and_then(|v| rect_from_value(v, *a_ox))
                     .or(d.rect);
                 if let Some([x, y, w, h]) = target_rect {
                     if (y as usize) < a_img.height && (x as usize) < a_img.width {
@@ -2776,9 +2808,51 @@ Confident page with one readability weak spot in the command wheel.
             0.0,
             &HashSet::new(),
             1,
+            None,
         );
         assert_eq!(defects.len(), 1);
         assert_eq!(defects[0].rect, Some([420.0, 680.0, 160.0, 160.0]));
+    }
+
+    #[test]
+    fn after_mode_prioritizes_resolved_findings_beyond_per_viewport_cap() {
+        let mut findings = Vec::new();
+        let mut after_keys: HashSet<(String, String)> = HashSet::new();
+        for i in 0..45 {
+            let sel = format!(".row-{i}");
+            let mut extras = serde_json::Map::new();
+            extras.insert("selector".to_string(), json!(sel));
+            findings.push(Finding {
+                antipattern: "low-contrast".to_string(),
+                name: "Low contrast".to_string(),
+                severity: "warning".to_string(),
+                advisory: None,
+                category: Some("quality".to_string()),
+                description: "Contrast below 4.5:1".to_string(),
+                snippet: format!("row {i}"),
+                line: 0.0,
+                file: String::new(),
+                extras,
+            });
+            // Keep first 42 findings still open in `--after`; resolve indices 42..45 (past cap 36)
+            if i < 42 {
+                after_keys.insert(("low-contrast".to_string(), sel));
+            }
+        }
+        let defects = build_defects_from_evidence(
+            "desktop",
+            &findings,
+            &Evidence::default(),
+            None,
+            0.0,
+            &HashSet::new(),
+            1,
+            Some(&after_keys),
+        );
+        assert_eq!(defects.len(), MAX_DEFECTS_PER_VIEWPORT);
+        assert_eq!(defects[0].selector, ".row-42");
+        assert_eq!(defects[1].selector, ".row-43");
+        assert_eq!(defects[2].selector, ".row-44");
     }
 
     #[test]
