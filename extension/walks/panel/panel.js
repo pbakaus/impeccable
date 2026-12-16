@@ -16,6 +16,7 @@ import { isLoopback } from '../guard.js';
 
 const params = new URLSearchParams(location.search);
 const sitePrompt = params.get('prompt') === 'site';
+if (sitePrompt) document.body?.classList?.add('is-site-prompt');
 /** Brief settle window on a focused site-approval popup so a stray keystroke while typing elsewhere can't approve. */
 const SITE_PROMPT_SETTLE_MS = 700;
 const sitePromptReadyAt = sitePrompt ? Date.now() + SITE_PROMPT_SETTLE_MS : 0;
@@ -1574,16 +1575,18 @@ function held() {
 
 function walkingScreen() {
   const steps = [...view.steps].reverse();
+  const compactPrompt = sitePrompt && view.ask?.kind === 'site';
+  const avatarSize = compactPrompt ? 76 : 112;
   return [
-    top(view.site ?? hereUrl),
-    el('div', { class: 'walk-head' }, view.agent ? agentFace(walking(), 112) : face(walking(), 112, moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: !view.agent ? COPY.walking.line(name()) : view.state === 'waiting' ? COPY.yourAgent.wants(name()) : COPY.yourAgent.line(name()) })),
+    compactPrompt ? null : top(view.site ?? hereUrl),
+    el('div', { class: 'walk-head' }, view.agent ? agentFace(walking(), avatarSize) : face(walking(), avatarSize, moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: !view.agent ? COPY.walking.line(name()) : view.state === 'waiting' ? COPY.yourAgent.wants(name()) : COPY.yourAgent.line(name()) })),
     question(),
-    held(),
-    steps.length > 0 ? el('ol', { class: 'sofar scrolls' }, steps.map((step, i) => el('li', { class: i === 0 ? 'now' : '', 'data-n': step.n, 'data-issue': step.issue ? 'yes' : undefined },
+    compactPrompt ? null : held(),
+    compactPrompt ? null : steps.length > 0 ? el('ol', { class: 'sofar scrolls' }, steps.map((step, i) => el('li', { class: i === 0 ? 'now' : '', 'data-n': step.n, 'data-issue': step.issue ? 'yes' : undefined },
       el('span', { class: 'n', text: String(step.n) }),
       el('span', { class: 't' }, i === 0 ? el('b', { text: step.did }) : step.did, i === 0 && step.said ? el('q', { text: step.said }) : null)))) : view.agent && view.state === 'waiting' ? null : el('p', { class: 'task', text: view.agent ? COPY.yourAgent.first(name()) : COPY.walking.first(name()) }),
-    el('span', { class: 'grow' }),
-    el('div', { class: 'bar' }, el('button', { type: 'button', 'data-act': 'stop', onclick: () => act('stop') }, COPY.controls.stop)),
+    compactPrompt ? null : el('span', { class: 'grow' }),
+    compactPrompt ? null : el('div', { class: 'bar' }, el('button', { type: 'button', 'data-act': 'stop', onclick: () => act('stop') }, COPY.controls.stop)),
   ];
 }
 

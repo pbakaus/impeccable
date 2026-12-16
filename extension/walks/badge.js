@@ -30,17 +30,28 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   if (globalThis.__impeccableWalkBadge) return;
   const CSS = `
     :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; }
+    :host([data-signin="yes"]) { top: 18px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%); }
     .pill { all: initial; visibility: inherit; direction: ltr; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 999px;
       background: oklch(99.5% 0 0); color: oklch(13% 0 0); box-shadow: 0 1px 1px oklch(13% 0 0 / 0.05), 0 2px 3px oklch(13% 0 0 / 0.04), 0 6px 12px oklch(13% 0 0 / 0.08);
       font: 500 12px/1 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; white-space: nowrap; -webkit-font-smoothing: antialiased; }
+    .pill[data-signin="yes"] { gap: 12px; padding: 10px 12px 10px 16px; border: 2px solid oklch(84% 0.19 80.46); border-radius: 14px; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; white-space: normal;
+      background: oklch(13% 0 0); color: oklch(99.5% 0 0); font-size: 13.5px; line-height: 1.3;
+      box-shadow: 0 10px 30px oklch(13% 0 0 / 0.28), 0 0 0 4px oklch(84% 0.19 80.46 / 0.22); }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px oklch(84% 0.19 80 / 0.6); }
     .pill[data-state="paused"] .dot, .pill[data-state="takeover"] .dot { background: oklch(70% 0.12 188); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12); }
+    .pill[data-signin="yes"] .dot { width: 9px; height: 9px; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 2px oklch(84% 0.19 80.46 / 0.3); }
     .title { font-weight: 600; }
     .sub { color: oklch(46% 0 0); font-variant-numeric: tabular-nums; }
+    .pill[data-signin="yes"] .sub { color: oklch(82% 0 0); }
     button { all: unset; box-sizing: border-box; min-height: 24px; padding: 0 12px; border-radius: 999px; background: oklch(13% 0 0); color: oklch(99.5% 0 0); font: inherit; line-height: 24px; cursor: pointer; }
     button:hover { background: oklch(22% 0 0); }
     button.resume { background: oklch(99.5% 0 0); color: oklch(13% 0 0); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / 0.45); }
     button.resume:hover { background: oklch(96% 0 0); }
+    .pill[data-signin="yes"] button { min-height: 32px; padding: 0 14px; line-height: 32px; font-weight: 600; }
+    .pill[data-signin="yes"] button.resume { background: oklch(84% 0.19 80.46); color: oklch(13% 0 0); box-shadow: none; }
+    .pill[data-signin="yes"] button.resume:hover { background: oklch(88% 0.19 80.46); }
+    .pill[data-signin="yes"] button.stop { background: oklch(24% 0 0); color: oklch(95% 0 0); box-shadow: inset 0 0 0 1px oklch(99.5% 0 0 / 0.22); }
+    .pill[data-signin="yes"] button.stop:hover { background: oklch(30% 0 0); }
     button:focus-visible { outline: 2px solid oklch(70% 0.12 188); outline-offset: 2px; }
     button[hidden] { display: none; }
   `;
@@ -129,7 +140,12 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     // The walk lays the page out at its own size, which can be larger than the window: keep to the part on screen.
     if (!fit || !host.isConnected) return;
     const box = pill.getBoundingClientRect();
-    spot = { left: Math.max(8, Math.min(fit.w, innerWidth) - box.width - 16), top: Math.max(8, Math.min(fit.h, innerHeight) - box.height - 16) };
+    const vw = Math.min(fit.w, innerWidth);
+    const vh = Math.min(fit.h, innerHeight);
+    spot = pill.dataset.signin === 'yes'
+      ? { left: Math.max(8, Math.round((vw - box.width) / 2)), top: 18 }
+      : { left: Math.max(8, vw - box.width - 16), top: Math.max(8, vh - box.height - 16) };
+    host.style.transform = 'none';
     host.style.right = 'auto';
     host.style.bottom = 'auto';
     host.style.left = `${spot.left}px`;
@@ -160,6 +176,9 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
       no.hidden = !state.no;
       pill.dataset.state = state.state;
       pill.dataset.step = String(state.step);
+      const signInMode = state.signIn === true ? 'yes' : 'no';
+      pill.dataset.signin = signInMode;
+      host.dataset.signin = signInMode;
       veiled = state.hidden === true;
       host.style.visibility = veiled ? 'hidden' : '';
       fit = state.fit ?? fit;
@@ -186,8 +205,10 @@ export function badgeState(view) {
     const what = view.ask.kind === 'go' ? COPY.ask.go(name, view.ask.what) : view.ask.what;
     return { state: 'asking', step, title: COPY.ask.title, sub: what, resume: COPY.ask.yes, go: 'yes', no: COPY.ask.no, stop: COPY.badge.stop, glow: true };
   }
-  const title = view.state === 'paused' ? COPY.badge.paused(name) : view.state === 'takeover' ? COPY.badge.yours : COPY.badge.here(name);
-  return { state: view.state, step, title, sub: COPY.badge.step(step), resume: view.state !== 'paused' ? '' : view.held === 'sign-in' ? COPY.controls.signedIn : COPY.controls.resume, stop: COPY.badge.stop, glow: view.state === 'walking' };
+  const isSignIn = view.state === 'paused' && view.held === 'sign-in';
+  const title = isSignIn ? COPY.badge.signIn(name) : view.state === 'paused' ? COPY.badge.paused(name) : view.state === 'takeover' ? COPY.badge.yours : COPY.badge.here(name);
+  const sub = isSignIn ? COPY.badge.signInSub : COPY.badge.step(step);
+  return { state: view.state, step, title, sub, resume: view.state !== 'paused' ? '' : isSignIn ? COPY.controls.signedIn : COPY.controls.resume, stop: COPY.badge.stop, glow: view.state === 'walking', ...(isSignIn ? { signIn: true } : {}) };
 }
 
 let badge = null;

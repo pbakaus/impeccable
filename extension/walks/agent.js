@@ -317,12 +317,28 @@ function markAsk(host) {
       return;
     }
     if (typeof chrome.windows?.create !== 'function') return;
+    const POPUP_W = 440;
+    const POPUP_H = 460;
+    const parent = Number.isInteger(activeWindowId)
+      ? await Promise.resolve(chrome.windows?.get?.(activeWindowId)).catch(() => null)
+      : null;
+    if (done) return;
+    const hasBounds = parent
+      && Number.isFinite(parent.left) && Number.isFinite(parent.top)
+      && Number.isFinite(parent.width) && Number.isFinite(parent.height);
+    const bounds = hasBounds
+      ? {
+          left: Math.round(parent.left + (parent.width - POPUP_W) / 2),
+          top: Math.round(parent.top + (parent.height - POPUP_H) / 2),
+        }
+      : {};
     const win = await Promise.resolve(chrome.windows.create({
       url: chrome.runtime.getURL('walks/panel/panel.html?prompt=site'),
       type: 'popup',
       focused: true,
-      width: 380,
-      height: 440,
+      width: POPUP_W,
+      height: POPUP_H,
+      ...bounds,
     })).catch(() => null);
     if (!Number.isInteger(win?.id)) return;
     if (done) {
