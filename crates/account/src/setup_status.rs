@@ -64,7 +64,7 @@ fn place_name(kind: &str) -> String {
     match kind {
         "agent" => "Impeccable CLI".into(),
         "agent-tools" => "MCP tools".into(),
-        "loop" => "Loop (Beta)".into(),
+        "loop" => "Loop".into(),
         "extension" => "Chrome extension".into(),
         "github" => "GitHub pull requests".into(),
         other => clean(other),
@@ -490,7 +490,7 @@ mod tests {
     fn draws_the_places_and_the_services_next_step_as_given() {
         assert_eq!(
             lines(&example()),
-            "Connected: Impeccable CLI, Loop (Beta, quiet), telepathy.\n\
+            "Connected: Impeccable CLI, Loop (quiet), telepathy.\n\
              Not connected yet: MCP tools.\n\
              Next: Add to GitHub:\n\
              https://github.com/apps/impeccable-critique/installations/new\n"
@@ -504,7 +504,7 @@ mod tests {
         let closed = closing(with_tools, true, false);
         let text = lines(&closed);
         assert!(text.contains("Connected: Impeccable CLI, MCP tools (ready on next agent session), telepathy.\n"), "{text}");
-        assert!(text.contains("Not connected yet: Loop (Beta).\n"), "{text}");
+        assert!(text.contains("Not connected yet: Loop.\n"), "{text}");
         assert!(!text.contains("Not connected yet: MCP tools"), "{text}");
         assert!(text.contains("Next: Get it for Mac: npx impeccable loop install\n"), "{text}");
 
