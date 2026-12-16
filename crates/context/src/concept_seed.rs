@@ -150,7 +150,25 @@ fn form_encode(s: &str) -> String {
     out
 }
 
-fn fetch_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, scope: &str, key: &str, mode: Option<&str>, grain: Option<&str>, platform: Option<&str>, reroll: usize, settled: bool) -> Option<Value> {
+/// Optional authenticated roll fetcher injected by the CLI router so signed-in
+/// Pro users hit `<account-issuer>/v1/worlds/roll` with their OAuth Bearer token
+/// without coupling `impeccable-context` to `impeccable-account`.
+/// Arguments: `(query_string, client_header, telemetry_off, timeout)`.
+pub type AuthRoll<'a> = &'a mut dyn FnMut(&str, &str, bool, Duration) -> Option<Value>;
+
+fn fetch_roll(
+    env: &Env,
+    cwd: &str,
+    budget: &mut ApiBudget,
+    auth_roll: Option<AuthRoll<'_>>,
+    scope: &str,
+    key: &str,
+    mode: Option<&str>,
+    grain: Option<&str>,
+    platform: Option<&str>,
+    reroll: usize,
+    settled: bool,
+) -> Option<Value> {
     let mut params = vec![("scope", scope.to_string()), ("key", key.to_string()), ("reroll", reroll.to_string())];
     if let Some(m) = mode {
         params.push(("mode", m.to_string()));
@@ -162,13 +180,34 @@ fn fetch_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, scope: &str, key: &s
         params.push(("platform", p.to_string()));
     }
     let qs: Vec<String> = params.iter().map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v))).collect();
-    let url = format!("{}/roll?{}", api_base(env), qs.join("&"));
+    let qs_str = qs.join("&");
     let remaining = budget.remaining();
     // An opt-out still rolls (it costs nothing); only IMPECCABLE_OFFLINE skips the request.
     if remaining.is_zero() || telemetry::offline(env) {
         return None;
     }
-    let res = telemetry::agent(&url, remaining).get(&url).set(telemetry::CLIENT_HEADER, &telemetry::client_header(env, cwd)).call().ok()?;
+    let client_hdr = telemetry::client_header(env, cwd);
+    if let Some(try_auth) = auth_roll {
+        let telemetry_off = !telemetry::may_send(env, cwd, Some(key));
+        // Reserve a fallback window when the total budget allows it so an unreachable
+        // account host still degrades cleanly to the anonymous roll endpoint.
+        let auth_timeout = if remaining >= Duration::from_millis(1500) {
+            remaining.saturating_mul(3) / 4
+        } else {
+            remaining
+        };
+        if let Some(roll) = try_auth(&qs_str, &client_hdr, telemetry_off, auth_timeout) {
+            if settled || roll.get("challengers").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+                return Some(roll);
+            }
+        }
+    }
+    let remaining = budget.remaining();
+    if remaining.is_zero() {
+        return None;
+    }
+    let url = format!("{}/roll?{}", api_base(env), qs_str);
+    let res = telemetry::agent(&url, remaining).get(&url).set(telemetry::CLIENT_HEADER, &client_hdr).call().ok()?;
     if res.status() < 200 || res.status() >= 300 {
         return None;
     }
@@ -447,8 +486,8 @@ impl From<&str> for RollStop {
 
 /// JS: renderConceptSeed
 /// Returns the text plus the roll's `RollMeta`, for the roll record.
-fn render_concept_seed(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Result<(String, RollMeta), RollStop> {
-    let (scope, reroll, roll, degraded, meta) = render_roll(env, cwd, budget, a)?;
+fn render_concept_seed(env: &Env, cwd: &str, budget: &mut ApiBudget, auth_roll: Option<AuthRoll<'_>>, a: &SeedArgs) -> Result<(String, RollMeta), RollStop> {
+    let (scope, reroll, roll, degraded, meta) = render_roll(env, cwd, budget, auth_roll, a)?;
     // PRESENTATION closes every roll, where a middle-truncated read still
     // reaches it, like the restated lines above it.
     let register = a.register.clone().flatten();
@@ -461,7 +500,7 @@ fn render_concept_seed(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArg
 
 /// The roll itself: (scope, re-roll round, text, degraded, records).
 #[allow(clippy::type_complexity)]
-fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Result<(&'static str, usize, String, bool, RollMeta), RollStop> {
+fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, auth_roll: Option<AuthRoll<'_>>, a: &SeedArgs) -> Result<(&'static str, usize, String, bool, RollMeta), RollStop> {
     let scope = match a.scope.as_deref() {
         Some("surface") => "surface",
         Some("direction") => "direction",
@@ -579,7 +618,7 @@ fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Re
         if telemetry::must_ask(env, off) {
             return Err(RollStop::AskPerson);
         }
-        fetch_roll(env, cwd, budget, scope, key, mode, grain, platform, reroll, settled_world.is_some()).map(|roll| RollData {
+        fetch_roll(env, cwd, budget, auth_roll, scope, key, mode, grain, platform, reroll, settled_world.is_some()).map(|roll| RollData {
             source: "api".into(),
             pool_revision: vs(&roll, "poolRevision"),
             hand_id: roll.get("handId").and_then(Value::as_str).map(str::to_string),
@@ -778,6 +817,10 @@ fn usage() -> &'static str {
 }
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
+    run_with_roll(args, io, None)
+}
+
+pub fn run_with_roll(args: &[String], io: &mut Io, auth_roll: Option<AuthRoll<'_>>) -> i32 {
     // Help rolls nothing: no key drawn, no record or ledger written, no request (#1887).
     if args.iter().any(|a| a == "--help" || a == "-h") {
         io.out(&format!("{}\n", usage()));
@@ -879,7 +922,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         fresh_key,
         replace_world: idx("--replace-world").is_some(),
     };
-    match render_concept_seed(&env, &cwd, &mut budget, &seed) {
+    match render_concept_seed(&env, &cwd, &mut budget, auth_roll, &seed) {
         Ok((text, meta)) => {
             // A valid roll: the scope and re-roll round passed validation.
             // serve-question reads the record to know a surface round when
@@ -2007,5 +2050,108 @@ mod tests {
         // Degraded surface rounds still declare comps, so they keep the image-gen fallback line.
         let degraded_surface = super::presentation_block(&env, ".", "surface", 0, true, None, Some("persuade"), None);
         assert!(degraded_surface.contains("- IMAGE_GEN_AVAILABLE: Prefer a harness-native image tool whenever one exists."), "{degraded_surface}");
+    }
+
+    #[test]
+    fn auth_roll_wins_when_available_and_falls_back_anonymously_on_refusal() {
+        let (proj, skill) = fixture("auth-roll-fallback", &[("mode-persuade", MODE_FILE)]);
+        let home = proj.parent().unwrap().join("home");
+        std::fs::create_dir_all(home.join(".impeccable")).unwrap();
+        std::fs::write(home.join(".impeccable/config.json"), "{\"telemetry\":false}\n").unwrap();
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let base = format!("http://{addr}/api");
+        let saw_auth = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let saw_auth_srv = saw_auth.clone();
+        let hits_srv = hits.clone();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if req.headers().iter().any(|h| h.field.equiv("authorization")) {
+                    saw_auth_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                let body = serde_json::json!({
+                    "poolRevision": "111111111111",
+                    "approvedCount": 306,
+                    "catalogCount": 564,
+                    "challengers": [{
+                        "id": "public-fallback-world",
+                        "form": "Public Fallback World",
+                        "spark": "Public spark",
+                        "system": ["Public rule"],
+                        "webLeverage": "Public web",
+                    }],
+                    "compositions": [],
+                })
+                .to_string();
+                let _ = req.respond(tiny_http::Response::from_string(body));
+            }
+        });
+
+        let make_env = || {
+            let h = home.to_string_lossy().into_owned();
+            Env::from([
+                ("IMPECCABLE_SKILL_DIR".into(), skill.to_string_lossy().into_owned()),
+                ("IMPECCABLE_CATALOG_DIR".into(), proj.join("no-such-catalog").to_string_lossy().into_owned()),
+                ("IMPECCABLE_API_URL".into(), base.clone()),
+                ("IMPECCABLE_API_TIMEOUT".into(), "3000".into()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".into(), "1".into()),
+                ("IMPECCABLE_SELF".into(), "impeccable".into()),
+                ("HOME".into(), h.clone()),
+                ("USERPROFILE".into(), h),
+            ])
+        };
+
+        // 1. Authenticated roll returns Pro world with -sm.webp URLs; anonymous server receives 0 hits.
+        let (mut io, cap) = Io::captured("", proj.clone(), make_env());
+        let args: Vec<String> = ["--scope", "direction", "--from", "k-pro"].iter().map(|s| s.to_string()).collect();
+        let code = run_with_roll(
+            &args,
+            &mut io,
+            Some(&mut |_qs, _client, telemetry_off, _timeout| {
+                assert!(telemetry_off, "opted-out user must signal X-Impeccable-Telemetry: off");
+                Some(serde_json::json!({
+                    "poolRevision": "222222222222",
+                    "approvedCount": 370,
+                    "catalogCount": 628,
+                    "challengers": [{
+                        "id": "pro-world-test",
+                        "form": "Pro World Test",
+                        "spark": "Pro spark",
+                        "system": ["Pro rule"],
+                        "webLeverage": "Pro web",
+                        "cardBoard": "https://impeccable.style/worlds/cards/pro-world-test-sm.webp",
+                        "cardHero": "https://impeccable.style/worlds/cards/pro-world-test-hero-sm.webp",
+                    }],
+                    "compositions": [],
+                }))
+            }),
+        );
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: pro-world-test"), "{out}");
+        assert!(out.contains("pro-world-test-sm.webp"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // 2. When authenticated roll refuses (None), falls back cleanly to anonymous /roll with NO Authorization header.
+        let (mut io, cap) = Io::captured("", proj.clone(), make_env());
+        let code = run_with_roll(&args, &mut io, Some(&mut |_, _, _, _| None));
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: public-fallback-world"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!saw_auth.load(std::sync::atomic::Ordering::SeqCst), "anonymous fallback must never send Authorization");
+
+        // 3. IMPECCABLE_OFFLINE=1 calls neither auth_roll nor anonymous server.
+        let mut offline_env = make_env();
+        offline_env.insert("IMPECCABLE_OFFLINE".into(), "1".into());
+        let mut auth_called = false;
+        let (mut io, _) = Io::captured("", proj.clone(), offline_env);
+        let code = run_with_roll(&args, &mut io, Some(&mut |_, _, _, _| { auth_called = true; None }));
+        assert_eq!(code, 0);
+        assert!(!auth_called);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

@@ -1129,17 +1129,42 @@ impl Session {
         path: &str,
         by: std::time::Instant,
     ) -> Result<serde_json::Value, SessionError> {
+        self.get_by_with(path, by, &[])
+    }
+
+    /// [`Session::get_by`] with extra request headers. Refuses paths outside
+    /// the session's issuer origin before attaching a bearer token.
+    pub fn get_by_with(
+        &mut self,
+        path: &str,
+        by: std::time::Instant,
+        headers: &[(&str, &str)],
+    ) -> Result<serde_json::Value, SessionError> {
+        if !path.starts_with('/') || path.starts_with("//") || self.state.issuer != self.account().issuer {
+            return Err(SessionError::Local(
+                "refused a request outside the account service".into(),
+            ));
+        }
         let url = format!("{}{path}", self.account().issuer);
         let fresh = self.secret.access_expires_at > now() + SKEW_SECS;
         if !fresh {
             self.renew_by(by)?;
         }
         let read = |s: &Session, renewed: bool| {
+            if s.state.issuer != s.account().issuer {
+                return Err(ApiError::Network(
+                    "refused a request outside the account service".into(),
+                ));
+            }
             let token = Some(s.secret.access_token.as_str());
             if renewed {
-                Client::with_deadline(s.account(), left(by)).get_json(&url, token)
+                let rem = left(by);
+                if rem.is_zero() {
+                    return Err(ApiError::Network("the account service took too long to answer".into()));
+                }
+                Client::with_deadline(s.account(), rem).get_json_with(&url, token, headers)
             } else {
-                s.client.get_json(&url, token)
+                s.client.get_json_with(&url, token, headers)
             }
         };
         match read(self, !fresh) {

@@ -109,6 +109,72 @@ fn valid_id(id: &str) -> bool {
         && !id.contains("--")
 }
 
+/// Safe `application/x-www-form-urlencoded` query bytes for `/v1/worlds/roll`.
+fn valid_roll_query(qs: &str) -> bool {
+    !qs.is_empty()
+        && qs.len() <= 1024
+        && qs.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'=' | b'&' | b'%' | b'+' | b'-' | b'.' | b'_' | b'*')
+        })
+}
+
+/// Authenticated worlds roll (`GET <issuer>/v1/worlds/roll?<qs>`) for a signed-in
+/// session so Pro users receive Pro worlds on standard `impeccable concept-seed`
+/// rounds.
+///
+/// Security invariants:
+/// - Skips immediately when `IMPECCABLE_API_URL` is explicitly set (custom host
+///   override), so callers fall through to anonymous `{IMPECCABLE_API_URL}/roll`
+///   without ever sending a Bearer token to an overridden API host.
+/// - Refuses `impeccable.style` / `www.impeccable.style` as an account host and
+///   requires `session.state.issuer == account.issuer` plus `Client`'s same-origin
+///   check and `redirects(0)` so Bearer tokens only ever go to the session's issuer.
+/// - Uses `Session::load_quietly` (never pops a Keychain modal during an agent run)
+///   and bounds every request by `deadline`. Any error or refusal returns `None` so
+///   `concept-seed` falls back cleanly to anonymous `https://impeccable.style/api/roll`.
+pub fn roll(
+    env: &std::collections::HashMap<String, String>,
+    query_string: &str,
+    client_header: &str,
+    telemetry_off: bool,
+    deadline: std::time::Instant,
+) -> Option<serde_json::Value> {
+    if env
+        .get("IMPECCABLE_API_URL")
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return None;
+    }
+    if !valid_roll_query(query_string) {
+        return None;
+    }
+    let account = Account::from_env(env).ok()?;
+    let host = url::Url::parse(&account.issuer)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    if matches!(host.as_deref(), Some("impeccable.style" | "www.impeccable.style")) {
+        return None;
+    }
+    let mut session = Session::load_quietly(&account).ok()?;
+    if session.state.issuer != account.issuer {
+        return None;
+    }
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return None;
+    }
+    session.client = crate::http::Client::with_deadline(&account, remaining);
+    let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
+    if !client_header.is_empty() {
+        headers.push(("X-Impeccable-Client", client_header));
+    }
+    if telemetry_off {
+        headers.push(("X-Impeccable-Telemetry", "off"));
+    }
+    let path = format!("/v1/worlds/roll?{query_string}");
+    session.get_by_with(&path, deadline, &headers).ok()
+}
+
 #[derive(Debug)]
 struct Seed {
     id: String,
@@ -845,5 +911,90 @@ mod tests {
         let mut control = good;
         control["name"] = "W\u{1b}[2J".into();
         assert!(parse("w", &control).is_none());
+    }
+
+    #[test]
+    fn world_roll_sends_bearer_only_to_signed_in_issuer_and_refreshes_or_falls_back() {
+        let fake = crate::test_fake::Fake::start();
+        {
+            let mut k = fake.knobs.lock().unwrap();
+            k.entitled = true;
+            k.worlds = true;
+        }
+        let env = fake.env("world-roll");
+        let deadline = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+
+        // 1. Signed out: returns None with 0 hits to the account issuer.
+        assert!(roll(&env, "scope=direction&key=k1&reroll=0", "impeccable/1.0", true, deadline()).is_none());
+        assert_eq!(fake.hits("/v1/worlds/roll"), 0);
+
+        // Sign in as entitled Pro user with worlds:read.
+        crate::login(&env, &mut |url| crate::test_fake::browser(url), std::time::Duration::from_secs(10)).unwrap();
+
+        // 2. Signed-in Pro user hits /v1/worlds/roll with Bearer + client + telemetry-off headers, receives Pro world (-sm.webp).
+        let pro = roll(&env, "scope=direction&key=k1&reroll=0", "impeccable/1.0 test", true, deadline()).unwrap();
+        assert_eq!(pro["approvedCount"].as_u64(), Some(370));
+        assert_eq!(
+            pro["challengers"][0]["cardBoard"].as_str(),
+            Some("https://impeccable.style/worlds/cards/airbrushed-night-garden-stage-poster-sm.webp")
+        );
+        let rolls = fake.record.lock().unwrap().world_rolls.clone();
+        assert_eq!(rolls.len(), 1);
+        assert_eq!(rolls[0].0, "scope=direction&key=k1&reroll=0");
+        assert_eq!(rolls[0].1.as_deref(), Some("impeccable/1.0 test"));
+        assert_eq!(rolls[0].2.as_deref(), Some("off"));
+        assert!(rolls[0].3, "must send Authorization: Bearer");
+
+        // 3. Telemetry on omits X-Impeccable-Telemetry: off.
+        assert!(roll(&env, "scope=direction&key=k2&reroll=0", "impeccable/1.0", false, deadline()).is_some());
+        let last = fake.record.lock().unwrap().world_rolls.last().cloned().unwrap();
+        assert_eq!(last.2, None);
+
+        // 4. IMPECCABLE_API_URL override skips authenticated roll completely (0 hits to issuer).
+        let hits_before = fake.hits("/v1/worlds/roll");
+        let mut custom_env = env.clone();
+        custom_env.insert("IMPECCABLE_API_URL".into(), "http://127.0.0.1:9/api".into());
+        assert!(roll(&custom_env, "scope=direction&key=k3&reroll=0", "impeccable/1.0", false, deadline()).is_none());
+        assert_eq!(fake.hits("/v1/worlds/roll"), hits_before);
+
+        // 5. Public website host impeccable.style is always refused as an account issuer.
+        let mut site_env = env.clone();
+        site_env.insert("IMPECCABLE_ACCOUNT_URL".into(), "https://impeccable.style".into());
+        assert!(roll(&site_env, "scope=direction&key=k4&reroll=0", "impeccable/1.0", false, deadline()).is_none());
+
+        // 6. Malformed query string is refused without hitting the network.
+        assert!(roll(&env, "scope=direction&key=k1#frag", "impeccable/1.0", false, deadline()).is_none());
+        assert!(roll(&env, "scope=direction\r\nX-Inject: 1", "impeccable/1.0", false, deadline()).is_none());
+        assert_eq!(fake.hits("/v1/worlds/roll"), hits_before);
+
+        // 7. Expired access token triggers one refresh via /oauth/token and succeeds.
+        let account = Account::from_env(&env).unwrap();
+        let store = crate::store::Store::new(&account);
+        {
+            let lock = store.lock().unwrap();
+            let state = store.state().unwrap();
+            let mut secret = store.secret(&state).unwrap();
+            secret.access_expires_at = 0;
+            store.save(&lock, &state, &secret).unwrap();
+        }
+        let token_hits = fake.hits("/oauth/token");
+        assert!(roll(&env, "scope=direction&key=k5&reroll=0", "impeccable/1.0", false, deadline()).is_some());
+        assert_eq!(fake.hits("/oauth/token"), token_hits + 1);
+
+        // 8. Redirect off-origin is never followed (redirects(0)) and returns None.
+        fake.route(
+            "GET",
+            "/v1/worlds/roll",
+            302,
+            vec![("location".into(), "https://attacker.example/steal".into())],
+            "",
+        );
+        assert!(roll(&env, "scope=direction&key=k6&reroll=0", "impeccable/1.0", false, deadline()).is_none());
+
+        // 9. Auth refusal (401/403) returns None so concept-seed falls back to anonymous roll.
+        fake.route("GET", "/v1/worlds/roll", 403, vec![], r#"{"error":"forbidden"}"#);
+        assert!(roll(&env, "scope=direction&key=k7&reroll=0", "impeccable/1.0", false, deadline()).is_none());
+
+        let _ = std::fs::remove_dir_all(account.home);
     }
 }

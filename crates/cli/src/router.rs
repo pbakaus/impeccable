@@ -472,7 +472,22 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             impeccable_context::run_design_lookup(rest, io)
         }
         "font-fetch" => impeccable_context::run_font_fetch(rest, io),
-        "concept-seed" => impeccable_context::run_concept_seed(rest, io),
+        "concept-seed" => {
+            let env = io.env.clone();
+            impeccable_context::concept_seed::run_with_roll(
+                rest,
+                io,
+                Some(&mut |qs, client_hdr, telemetry_off, timeout| {
+                    impeccable_account::world::roll(
+                        &env,
+                        qs,
+                        client_hdr,
+                        telemetry_off,
+                        std::time::Instant::now() + timeout,
+                    )
+                }),
+            )
+        }
         "telemetry" => impeccable_context::run_telemetry(rest, io),
         "generate-image" => impeccable_context::run_generate_image(rest, io),
         "serve-question" => impeccable_context::run_serve_question(rest, io),
