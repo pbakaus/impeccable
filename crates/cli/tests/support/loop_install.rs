@@ -3,6 +3,8 @@ use super::*;
 thread_local! {
     /// Run by `run_inner` just before its swap, on the test's own thread: stands in for whatever else acts right then.
     pub(super) static BEFORE_SWAP: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// Run by `run_inner` once the new build is downloaded and verified, before it checks again and quits Loop.
+    pub(super) static AFTER_DOWNLOAD: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 #[test]
@@ -705,6 +707,58 @@ mod mac {
     }
 
     #[test]
+    fn a_loop_that_updated_itself_during_the_download_is_kept() {
+        // Loop may update itself, and finish, while a slow download runs; its markers last only 180 s. The version is
+        // read again before Loop is quit, so a now-newer Loop is never replaced by the older pinned release.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let old = fixture("1.0.0", &source.0);
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+        {
+            let apps = apps.clone();
+            AFTER_DOWNLOAD.with(|hook| {
+                hook.set(Some(Box::new(move || {
+                    let newer = Stage::new(&std::env::temp_dir()).unwrap();
+                    fixture("2.0.0", &newer.0);
+                    fs::remove_dir_all(apps.join(APP)).unwrap();
+                    fs::rename(newer.0.join(APP), apps.join(APP)).unwrap();
+                })))
+            });
+        }
+        let bytes = fixture("1.1.0", &source.0);
+        let pins = format!("{}{}", pin("1.0.0", &old), pin("1.1.0", &bytes));
+        let (base, server) = serve(bytes, "1.1.0");
+        let out = run_inner(&args("update"), &io(&home.0, &base), &pins, "macos").unwrap();
+        server.join().unwrap();
+        assert!(out.contains("Loop 2.0.0 is newer than the newest pinned release"), "{out}");
+        assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "2.0.0");
+    }
+
+    #[test]
+    fn an_old_copy_that_cant_be_removed_stops_the_run() {
+        // A leftover old bundle that can't be deleted would stay as a hidden second copy; the run names it instead of
+        // reporting success around it.
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let apps = home.0.join("Applications");
+        let app = bare_app(&apps, Some("1.0.0"));
+        let leftover = apps.join(".impeccable-loop-incoming-1.app");
+        let stuck = leftover.join("Contents");
+        fs::create_dir_all(&stuck).unwrap();
+        fs::write(stuck.join("file"), "x").unwrap();
+        let mut perms = fs::metadata(&stuck).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o555);
+        fs::set_permissions(&stuck, perms.clone()).unwrap();
+        let err = run_inner(&args("install"), &io(&home.0, NO_SERVER), &unmatched_pin("1.0.0"), "macos").unwrap_err();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        fs::set_permissions(&stuck, perms).unwrap();
+        assert!(err.contains("An old copy of Loop is left at") && err.contains(".impeccable-loop-incoming-1.app"), "{err}");
+        assert!(err.contains("Delete it in Finder"), "{err}");
+        assert!(app.exists());
+    }
+
+    #[test]
     fn this_run_takes_loops_updater_lock_as_loops_helper_would() {
         let home = Stage::new(&std::env::temp_dir()).unwrap();
         let apps = home.0.join("Applications");
@@ -1028,7 +1082,8 @@ mod mac {
         let staged = dir.0.join("stage/unpacked").join(APP);
         fs::create_dir_all(staged.join("Contents")).unwrap();
         fs::write(staged.join("Contents/which"), "new").unwrap();
-        let backup = dir.0.join(".impeccable-loop-previous.app");
+        // A backup path no rename can reach: the two-step fallback would fail on it, the exchange never uses it.
+        let backup = dir.0.join("no-such-folder/.impeccable-loop-previous.app");
         // The volume tests run on (APFS) exchanges natively, so this is the atomic path, not the two-step fallback.
         let probe = Stage::new(&dir.0).unwrap();
         fs::write(probe.0.join("a"), "a").unwrap();

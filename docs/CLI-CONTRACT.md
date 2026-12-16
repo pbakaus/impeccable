@@ -2659,12 +2659,15 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   is replaced. A newer release, a development, staging or rehearsal build (another
   `ImpeccableServer`, a pre-release or build suffix, or not `X.Y.Z`) or an unreadable
   version is left as it is: update exits 0 saying so when the app is not
-  blocked, and install and update exit non-zero naming what to do when it is. A folder
+  blocked, and install and update exit non-zero naming what to do when it is. The
+  version is read before downloading and again just before Loop is quit, so a Loop that
+  updated itself during the download is kept. A folder
   this account can't write is reported before anything is downloaded or quit, with the
   steps to take (never `sudo`). The swap exchanges the old and new bundles in one atomic
   step (`renamex_np` with `RENAME_SWAP`); a volume without it falls back to moving the
   old app aside, which the next run restores if interrupted; an old bundle left beside
-  the new one is removed by the next run before anything else, so no second copy stays. Only the `.app` bundle is
+  the new one is removed by the next run before anything else, so no second copy stays (one
+  that can't be removed stops the run, naming its path and saying to delete it in Finder). Only the `.app` bundle is
   changed, never Loop's settings, Application Support folder or Keychain. Replacing
   never runs while a second copy sits in the other Applications folder (two copies
   share a bundle id and one Keychain item, which breaks sign-in): it lists both, changes

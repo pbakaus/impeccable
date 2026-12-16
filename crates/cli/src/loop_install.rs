@@ -1244,6 +1244,33 @@ fn install_lock(_apps: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether the Loop at `app` must be left as it is rather than replaced by `version`: `Some` is the run's outcome
+/// then, `None` lets it go on. Read before downloading and again just before quitting Loop, since Loop may have
+/// updated itself during a slow download (its own markers say so for only 180 s).
+fn keep_installed(app: &Path, apps: &Path, version: &Version, update: bool, was_blocked: bool, io: &Io) -> Option<Result<String>> {
+    let installed = plist(app, "CFBundleShortVersionString").ok();
+    let server = plist(app, "ImpeccableServer").ok();
+    match compare_installed(installed.as_deref(), server.as_deref(), version) {
+        Installed::Same if update && !was_blocked => Some(Ok(format!("Loop {version} is already current.\n"))),
+        Installed::Same | Installed::Older => None,
+        // Never replace a newer, a development or an unreadable build with a pinned release.
+        Installed::Keep(Keep::Newer(v)) if !was_blocked => Some(Ok(format!(
+            "Loop {v} is newer than the newest pinned release ({version}); nothing to update.\n"
+        ))),
+        Installed::Keep(keep) => {
+            let what = keep.describe(apps, version);
+            if !was_blocked {
+                return Some(Ok(format!("{what}, so it is left as it is; nothing to update.\n")));
+            }
+            let install_cmd = impeccable_account::cli_command(&io.env, "loop install");
+            Some(Err(format!(
+                "{what}, so it is left as it is. macOS is blocking it, so your agents won't wake. Update Impeccable to get a newer Loop release, or delete {} (in Finder) and run {install_cmd} for Loop {version}.",
+                app.display()
+            )))
+        }
+    }
+}
+
 fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<String> {
     // Arguments first, so usage and its errors read the same on every OS (the oracle records them).
     if args.first().is_some_and(|s| s == "--help" || s == "-h") {
@@ -1309,7 +1336,14 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
             if (name.starts_with(".impeccable-loop-incoming-") && name.ends_with(".app"))
                 || name.starts_with(".impeccable-loop-retired-update-")
             {
-                let _ = fs::remove_dir_all(entry.path());
+                // An old copy of Loop left here would be a hidden second copy, so one that can't go stops the run.
+                if let Err(e) = fs::remove_dir_all(entry.path()) {
+                    let cmd = impeccable_account::cli_command(&io.env, if update { "loop update" } else { "loop install" });
+                    return Err(format!(
+                        "An old copy of Loop is left at {} and couldn't be removed: {e}. Delete it in Finder (it may ask for an administrator's password), then run {cmd} again.",
+                        entry.path().display()
+                    ));
+                }
             }
         }
         let candidate = dir.join(APP);
@@ -1426,30 +1460,8 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         if self_update_settling(&apps) {
             return Err(SELF_UPDATING.into());
         }
-        let installed = plist(&app, "CFBundleShortVersionString").ok();
-        let server = plist(&app, "ImpeccableServer").ok();
-        match compare_installed(installed.as_deref(), server.as_deref(), version) {
-            Installed::Same if update && !was_blocked => {
-                return Ok(format!("Loop {version} is already current.\n"));
-            }
-            Installed::Same | Installed::Older => {}
-            // Never replace a newer, a development or an unreadable build with a pinned release.
-            Installed::Keep(Keep::Newer(v)) if !was_blocked => {
-                return Ok(format!(
-                    "Loop {v} is newer than the newest pinned release ({version}); nothing to update.\n"
-                ));
-            }
-            Installed::Keep(keep) => {
-                let what = keep.describe(apps.as_path(), version);
-                if !was_blocked {
-                    return Ok(format!("{what}, so it is left as it is; nothing to update.\n"));
-                }
-                let install_cmd = impeccable_account::cli_command(&io.env, "loop install");
-                return Err(format!(
-                    "{what}, so it is left as it is. macOS is blocking it, so your agents won't wake. Update Impeccable to get a newer Loop release, or delete {} (in Finder) and run {install_cmd} for Loop {version}.",
-                    app.display()
-                ));
-            }
+        if let Some(done) = keep_installed(&app, &apps, version, update, was_blocked, io) {
+            return done;
         }
         // A running Loop is asked to quit only once the new build is downloaded and
         // verified, just before the swap, so a failed download leaves it running.
@@ -1497,9 +1509,15 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     }
     let mut updater_lock = None;
     if replacing {
-        // Again just before quitting: the download took a while, and Loop's updater may have started meanwhile.
+        #[cfg(test)]
+        tests::AFTER_DOWNLOAD.with(|hook| hook.take().map(|f| f()));
+        // Again just before quitting: the download took a while, and Loop's updater may have started, or even
+        // finished, meanwhile. Finished longer ago than its markers last, the version read says so instead.
         if self_update_settling(&apps) {
             return Err(SELF_UPDATING.into());
+        }
+        if let Some(done) = keep_installed(&app, &apps, version, update, was_blocked, io) {
+            return done;
         }
         quit_running(&app, QUIT_WAIT).map_err(|e| {
             if e == RUNNING {
