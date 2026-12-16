@@ -90,17 +90,68 @@ pub fn finished_build_note(rt: &Runtime, cwd: &str, session: &str, cache: &mut C
 
 /// Claude exposes a session-specific environment file at SessionStart. Store
 /// only identity, not prompts or policy. Codex supplies CODEX_THREAD_ID itself.
+///
+/// Claude Code prepends this file to every Bash command, so one bad byte in it
+/// breaks every command for the rest of the session. SessionStart fires on
+/// every resume, and many sessions can resume at once (an app restart), so the
+/// write keeps these invariants:
+/// - the file holds exactly one identity line, the latest session's, and every
+///   other line stays as it was, in order;
+/// - NUL bytes (left where an interrupted write extended the file but never
+///   filled it) and identity lines repeated by older engines are dropped;
+/// - the new file is written beside the old one, synced, then renamed over it,
+///   so a reader or a concurrent writer never sees a partial file;
+/// - an unchanged file is not rewritten.
 pub fn persist_session_identity(rt: &Runtime, session: &str) {
-    use std::io::Write;
     if !literal_session_id(session) { return; }
     let Some(path) = rt.env("CLAUDE_ENV_FILE").filter(|p| !p.is_empty()) else { return; };
-    // SessionStart fires on every resume; skip the append when this identity is
-    // already the last (effective) export, so the env file (which Claude Code
-    // inlines into each Bash command) does not grow.
-    let line = format!("export IMPECCABLE_SESSION_ID='{session}'");
-    let effective = |s: String| s.lines().rev().find(|l| l.starts_with("export IMPECCABLE_SESSION_ID=")).is_some_and(|l| l == line);
-    if std::fs::read_to_string(&path).is_ok_and(effective) { return; }
-    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
-        let _ = writeln!(file, "{line}");
+    let path = Path::new(&path);
+    let existing = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return,
+    };
+    let next = env_file_with_identity(existing.as_deref().unwrap_or_default(), session);
+    if existing.as_deref() == Some(next.as_slice()) { return; }
+    let _ = replace_file(path, &next);
+}
+
+const IDENTITY_EXPORT: &[u8] = b"export IMPECCABLE_SESSION_ID=";
+
+fn env_file_with_identity(existing: &[u8], session: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(existing.len() + 80);
+    for raw in existing.split(|&b| b == b'\n') {
+        if raw.is_empty() { continue; }
+        let line: Vec<u8> = raw.iter().copied().filter(|&b| b != 0).collect();
+        if line.is_empty() || line.starts_with(IDENTITY_EXPORT) { continue; }
+        out.extend_from_slice(&line);
+        out.push(b'\n');
     }
+    out.extend_from_slice(IDENTITY_EXPORT);
+    out.extend_from_slice(format!("'{session}'\n").as_bytes());
+    out
+}
+
+/// Write `bytes` to a new file in `path`'s directory, sync it, then rename it
+/// over `path`. The temp name never matches Claude Code's `*-hook-<n>.sh`.
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = dir.join(format!(".{name}.{}-{nanos}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        if let Ok(meta) = std::fs::metadata(path) { let _ = file.set_permissions(meta.permissions()); }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() { let _ = std::fs::remove_file(&tmp); }
+    #[cfg(unix)]
+    if written.is_ok() { if let Ok(d) = std::fs::File::open(dir) { let _ = d.sync_all(); } }
+    written
 }

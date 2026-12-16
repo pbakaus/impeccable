@@ -225,20 +225,58 @@ fn session_start_persists_only_a_literal_session_identity() {
     assert_eq!(t.read("session.env"), "export EXISTING=kept\nexport IMPECCABLE_SESSION_ID='owner-123'\n");
 }
 
+fn session_start(t: &Tmp, env_path: &str, session: &str) {
+    let r = rt_with(&t.path(), env(&[("CLAUDE_ENV_FILE", env_path)]));
+    let mut io = Io::captured("", t.0.clone(), HashMap::new()).0;
+    let event = json!({"hook_event_name":"SessionStart", "session_id":session, "cwd":t.path()}).to_string();
+    assert_eq!(hook::run(&r, &event, &mut io), 0);
+}
+
 #[test]
-fn session_start_writes_the_session_identity_once_across_resumes() {
+fn session_start_keeps_one_identity_line_across_resumes() {
+    // Every resume fires SessionStart. The env file ends with exactly one
+    // identity line, the latest session's, and other lines stay in order.
     let t = Tmp::new();
     let env_path = t.write("session.env", "export EXISTING=kept\n");
-    let r = rt_with(&t.path(), env(&[("CLAUDE_ENV_FILE", &env_path)]));
-    let mut io = Io::captured("", t.0.clone(), HashMap::new()).0;
     for session in ["owner-123", "owner-123", "other-456", "owner-123", "owner-123"] {
-        let event = json!({"hook_event_name":"SessionStart", "session_id":session, "cwd":t.path()}).to_string();
-        assert_eq!(hook::run(&r, &event, &mut io), 0);
+        session_start(&t, &env_path, session);
     }
-    assert_eq!(
-        t.read("session.env"),
-        "export EXISTING=kept\nexport IMPECCABLE_SESSION_ID='owner-123'\nexport IMPECCABLE_SESSION_ID='other-456'\nexport IMPECCABLE_SESSION_ID='owner-123'\n"
-    );
+    assert_eq!(t.read("session.env"), "export EXISTING=kept\nexport IMPECCABLE_SESSION_ID='owner-123'\n");
+}
+
+#[test]
+fn session_start_repairs_an_env_file_with_nul_bytes_and_duplicate_lines() {
+    // An interrupted write can leave a run of NUL bytes where a line should be,
+    // and older engines appended one identity line per resume. Claude Code
+    // prepends this file to every Bash command, so a NUL breaks every command
+    // for the rest of the session. The next SessionStart rewrites it clean.
+    let t = Tmp::new();
+    let line = "export IMPECCABLE_SESSION_ID='owner-123'\n";
+    let corrupt = format!("{line}{line}{}export OTHER=kept\n{line}", "\0".repeat(line.len()));
+    let env_path = t.write("session.env", &corrupt);
+    session_start(&t, &env_path, "owner-123");
+    assert_eq!(t.read("session.env"), format!("export OTHER=kept\n{line}"));
+}
+
+#[test]
+fn session_start_writers_racing_on_one_env_file_leave_one_clean_line() {
+    // Many sessions resume at once after a restart. Concurrent writers must
+    // never interleave, duplicate, or leave a partial file behind.
+    for _ in 0..20 {
+        let t = std::sync::Arc::new(Tmp::new());
+        let env_path = t.write("session.env", "export EXISTING=kept\n");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(12));
+        let workers: Vec<_> = (0..12).map(|_| {
+            let (t, env_path, barrier) = (t.clone(), env_path.clone(), barrier.clone());
+            std::thread::spawn(move || { barrier.wait(); session_start(&t, &env_path, "owner-123"); })
+        }).collect();
+        for w in workers { w.join().unwrap(); }
+        assert_eq!(t.read("session.env"), "export EXISTING=kept\nexport IMPECCABLE_SESSION_ID='owner-123'\n");
+        let leftovers: Vec<_> = std::fs::read_dir(&t.0).unwrap().filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "session.env" && n != ".impeccable").collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+    }
 }
 
 #[test]
