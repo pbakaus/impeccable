@@ -223,7 +223,7 @@ fn session_as(client: &str, calls: &[&str]) -> (Vec<String>, Vec<Value>) {
 fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted() {
     for client in ["antigravity-client", "Google Antigravity", "agy"] {
         let (names, seen) = session_as(client, &["loop_post", "taste_get", "loop.post", "apps_list"]);
-        assert_eq!(names, ["loop_post", "taste_get", "apps_list", "inbox_read"], "{client}");
+        assert_eq!(names, ["loop_post", "taste_get", "apps_list", "inbox_read", "loop_attach"], "{client}");
         assert_eq!(seen[0]["name"], "loop.post");
         assert_eq!(seen[0]["arguments"]["from"], client, "an underscore Loop call is still named for its agent");
         assert_eq!(seen[1]["name"], "taste.get");
@@ -302,7 +302,7 @@ fn only_nonblocking_clients_or_wake_override_get_loops_tools() {
 fn claude_and_codex_keep_dotted_names_and_take_either_form() {
     for client in ["claude-code", "codex-mcp-client"] {
         let (names, seen) = session_as(client, &["loop.post", "loop_post", "needs_you_post"]);
-        assert_eq!(names, ["loop.post", "taste.get", "apps_list", "inbox.read"], "{client}");
+        assert_eq!(names, ["loop.post", "taste.get", "apps_list", "inbox.read", "loop.attach"], "{client}");
         for (i, call) in seen.iter().enumerate() {
             assert_eq!(call["arguments"]["from"], client, "{client} call {i}");
         }

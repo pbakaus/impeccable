@@ -13,6 +13,7 @@
 //! stdout carries MCP frames only; diagnostics go to stderr. No token, authorization code, `state` or authorization
 //! URL is ever written to either.
 pub mod asset;
+pub mod attach;
 pub mod browser;
 pub mod claims;
 pub(crate) mod confined;
@@ -248,6 +249,7 @@ pub fn serve_limited(
     limits: Limits,
 ) {
     let mut agent: Option<String> = None;
+    let mut named_from: Option<String> = None;
     // Loop requires a harness with non-blocking wake (or explicit IMPECCABLE_LOOP_WAKE=1 alongside `impeccable loop listen`).
     // Any other client keeps Impeccable's other tools and is listed none of Loop's.
     let mut loop_client: Option<String> = None;
@@ -425,12 +427,35 @@ pub fn serve_limited(
                     }
                     // The name the session gives itself, before a missing one is filled with the harness's.
                     if let Some(from) = named_by(&request) {
+                        named_from = Some(from.clone());
                         if let Some(p) = presence.as_mut() {
                             p.lock().unwrap_or_else(|e| e.into_inner()).named(&from);
                         }
                         if let Some(c) = &inbox {
                             c.named(&from);
                         }
+                    }
+                    let attach_tool = method == "tools/call"
+                        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(attach::is_attach_tool);
+                    if let (true, Some(_id)) = (attach_tool, request.get("id")) {
+                        // Local-only `loop.attach`: never forwarded upstream and never triggers an inbox claim.
+                        let loop_root = here
+                            .and_then(|(env, _)| claims::loop_root(env))
+                            .or_else(|| {
+                                let home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'))?;
+                                Some(std::path::Path::new(&home).join("Library/Application Support/Impeccable Reviews/Loop"))
+                            });
+                        let session = here.and_then(|(env, _)| claims::current_session(env));
+                        let default_from = named_from.as_deref().or(agent.as_deref());
+                        let reply = attach::handle(
+                            &request,
+                            loop_root.as_deref(),
+                            session.as_ref().map(|(h, s)| (*h, s.as_str())),
+                            default_from,
+                            cwd.as_deref(),
+                        );
+                        frame(out, &reply);
+                        continue;
                     }
                     let ticket = inbox.as_ref().filter(|_| is_loop_call(&request)).map(|c| c.called());
                     // A post joins the inbox only if its instance holds the claim as it lands, and an answer's
@@ -727,11 +752,17 @@ fn listed(mut reply: Value, request: &Value, socket: Option<&std::path::Path>, b
         }
         // A design round posts through the `loop.post` the service listed, and only there: a list without it
         // (signed out, no Loop) gains nothing.
+        let mut has_loop_post = false;
+        let has_loop_attach = list.iter().any(|t| t["name"].as_str().is_some_and(attach::is_attach_tool));
         for tool in list.iter_mut().filter(|t| t["name"].as_str().is_some_and(|n| loop_name(n) == "loop.post")) {
+            has_loop_post = true;
             let late = tool.pointer("/_meta/latePictures") == Some(&Value::Bool(true));
             if let Some(properties) = tool.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) {
                 properties.insert(round::FIELD.into(), round::property(late));
             }
+        }
+        if has_loop_post && !has_loop_attach {
+            list.push(attach::tool());
         }
     }
     let show_browser = driving
