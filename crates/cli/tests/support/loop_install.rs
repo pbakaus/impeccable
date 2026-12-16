@@ -1,5 +1,12 @@
 use super::*;
 
+thread_local! {
+    /// Run by `run_inner` just before its swap, on the test's own thread: stands in for whatever else acts right then.
+    pub(super) static BEFORE_SWAP: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// Run by `run_inner` once the new build is downloaded and verified, before it checks again and quits Loop.
+    pub(super) static AFTER_DOWNLOAD: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 #[test]
 fn connect_answer_requires_input_but_defaults_enter_to_yes() {
     assert!(!connect_answer(0, ""), "EOF is not an answer");
@@ -173,7 +180,7 @@ fn failed_swap_restores_old_app() {
     fs::create_dir(&app).unwrap();
     fs::write(app.join("old"), "old").unwrap();
     let backup = home.0.join("backup");
-    assert!(swap(&home.0.join("missing"), &app, &backup, true).is_err());
+    assert!(swap_two_step(&home.0.join("missing"), &app, &backup, true).is_err());
     assert_eq!(fs::read_to_string(app.join("old")).unwrap(), "old");
     assert!(!backup.exists());
 }
@@ -440,6 +447,69 @@ mod mac {
     }
 
     #[test]
+    fn install_reinstalls_a_blocked_loop_and_keeps_an_unblocked_one() {
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let bytes = fixture("1.0.0", &source.0);
+        let pins = pin("1.0.0", &bytes);
+        let (base, server) = serve(bytes.clone(), "1.0.0");
+        let mut io = io(&home.0, &base);
+        run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        server.join().unwrap();
+
+        // An unblocked bundle is left alone and reported as already installed (no download).
+        let unblocked = run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        assert!(unblocked.contains("already installed"), "{unblocked}");
+
+        // A quarantined bundle in ~/Applications (e.g. browser download) is replaced cleanly by `install`.
+        let helper = home
+            .0
+            .join("Applications")
+            .join(APP)
+            .join("Contents/MacOS/loop-hook");
+        quarantine(&helper);
+        let (base, server) = serve(bytes.clone(), "1.0.0");
+        io.env.insert("IMPECCABLE_DOWNLOAD_BASE".into(), base);
+        let reinstalled = run_inner(&args("install"), &io, &pins, "macos");
+        assert!(
+            reinstalled
+                .as_deref()
+                .is_ok_and(|r| r.contains("Reinstalled Loop 1.0.0")),
+            "{reinstalled:?}"
+        );
+        server.join().unwrap();
+        assert!(!crate::loop_connect::blocked(&helper));
+        clean(&home.0.join("Applications"));
+
+        // A quarantined bundle in /Applications is replaced in place rather than duplicated into ~/Applications.
+        let sys_apps = home.0.join("system-applications");
+        fs::create_dir(&sys_apps).unwrap();
+        fs::rename(home.0.join("Applications").join(APP), sys_apps.join(APP)).unwrap();
+        let sys_helper = sys_apps.join(APP).join("Contents/MacOS/loop-hook");
+        quarantine(&sys_helper);
+        let (base, server) = serve(bytes, "1.0.0");
+        io.env.insert("IMPECCABLE_DOWNLOAD_BASE".into(), base);
+        io.env.insert(
+            "IMPECCABLE_TEST_SYSTEM_APPS".into(),
+            sys_apps.to_string_lossy().into_owned(),
+        );
+        let sys_reinstalled = run_inner(&args("install"), &io, &pins, "macos");
+        assert!(
+            sys_reinstalled
+                .as_deref()
+                .is_ok_and(|r| r.contains("Reinstalled Loop 1.0.0")),
+            "{sys_reinstalled:?}"
+        );
+        server.join().unwrap();
+        assert!(!crate::loop_connect::blocked(&sys_helper));
+        assert!(
+            !home.0.join("Applications").join(APP).exists(),
+            "must replace in /Applications rather than duplicating into ~/Applications"
+        );
+        clean(&sys_apps);
+    }
+
+    #[test]
     fn wrong_digest_leaves_no_app_or_staging() {
         let home = Stage::new(&std::env::temp_dir()).unwrap();
         let (base, server) = serve(b"not even a zip".to_vec(), "1.0.0");
@@ -529,6 +599,245 @@ mod mac {
     }
 
     #[test]
+    fn only_a_pid_still_running_this_bundle_is_signalled() {
+        // The pid listing is a moment old when the signal goes: a pid is re-checked against the bundle's executable.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        fixture("1.0.0", &source.0);
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+        let mut process = run_bundle(&apps);
+        let mut other = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let exe = executable(&apps.join(APP)).unwrap();
+        assert!(runs(process.id() as i32, &exe));
+        assert!(!runs(other.id() as i32, &exe), "another program under a listed pid is never signalled");
+        assert!(!runs(i32::MAX, &exe));
+        for child in [&mut process, &mut other] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+
+    #[test]
+    fn an_updater_loop_started_as_it_quit_and_this_run_never_overlap() {
+        // A running Loop may spawn its own updater just as it is asked to quit. Both take Loop's helper.lock with
+        // mkdir once Loop has gone, so they never overlap: either the updater holds it first and the run stops,
+        // leaving the bundle to it, or the run holds it through its swap and then takes the update folder away, so a
+        // later updater's mkdir fails too and it never moves its staged build over the app just installed.
+        for _ in 0..3 {
+            let source = Stage::new(&std::env::temp_dir()).unwrap();
+            let home = Stage::new(&std::env::temp_dir()).unwrap();
+            let old = fixture("1.0.0", &source.0);
+            let apps = home.0.join("Applications");
+            fs::create_dir(&apps).unwrap();
+            fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+            let folder = apps.join(".Impeccable Loop.update");
+            fs::create_dir(&folder).unwrap();
+            let mut process = run_bundle(&apps);
+            let lock = folder.join("helper.lock");
+            let updater = {
+                let (lock, app) = (lock.clone(), apps.join(APP));
+                // The updater takes its lock the moment Loop exits (this thread reaps it, so it knows at once).
+                thread::spawn(move || {
+                    while process.try_wait().unwrap().is_none() {
+                        thread::yield_now();
+                    }
+                    fs::create_dir(&lock)
+                        .is_ok()
+                        .then(|| plist(&app, "CFBundleShortVersionString").unwrap())
+                })
+            };
+            let bytes = fixture("1.1.0", &source.0);
+            let pins = format!("{}{}", pin("1.0.0", &old), pin("1.1.0", &bytes));
+            let (base, server) = serve(bytes, "1.1.0");
+            let result = run_inner(&args("update"), &io(&home.0, &base), &pins, "macos");
+            server.join().unwrap();
+            let updater_saw = updater.join().unwrap();
+            let version = plist(&apps.join(APP), "CFBundleShortVersionString").unwrap();
+            match result {
+                Err(e) => {
+                    assert_eq!(e, SELF_UPDATING);
+                    assert_eq!(version, "1.0.0");
+                    assert_eq!(updater_saw.as_deref(), Some("1.0.0"), "the updater held the lock, before any swap");
+                }
+                Ok(_) => {
+                    assert_eq!(version, "1.1.0");
+                    assert_eq!(updater_saw, None, "the updater backed off, during the swap or after it");
+                    assert!(!folder.exists());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_helper_arriving_after_the_last_check_finds_the_lock_taken() {
+        // Loop's helper starts with `mkdir helper.lock || exit 1`. One that gets there between this run's last check
+        // and its swap must find the lock already taken, so it leaves the bundle to this run.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let old = fixture("1.0.0", &source.0);
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+        let folder = apps.join(".Impeccable Loop.update");
+        fs::create_dir(&folder).unwrap();
+        let lock = folder.join("helper.lock");
+        let helper_got_in = std::rc::Rc::new(std::cell::Cell::new(None));
+        {
+            let (lock, got_in) = (lock.clone(), helper_got_in.clone());
+            BEFORE_SWAP.with(|hook| hook.set(Some(Box::new(move || got_in.set(Some(fs::create_dir(&lock).is_ok()))))));
+        }
+        let bytes = fixture("1.1.0", &source.0);
+        let pins = format!("{}{}", pin("1.0.0", &old), pin("1.1.0", &bytes));
+        let (base, server) = serve(bytes, "1.1.0");
+        let result = run_inner(&args("update"), &io(&home.0, &base), &pins, "macos");
+        server.join().unwrap();
+        result.unwrap();
+        assert_eq!(helper_got_in.get(), Some(false), "the helper's mkdir failed while the run held the lock");
+        assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "1.1.0");
+        assert!(!folder.exists(), "the run takes the update folder away once it has swapped");
+        assert!(fs::create_dir(&lock).is_err(), "so a helper arriving later still backs off");
+        assert!(fs::read_dir(&apps).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("retired")));
+        // One a crash left under its retired name is swept by the next run.
+        let leftover = apps.join(".impeccable-loop-retired-update-1");
+        fs::create_dir_all(leftover.join("staged")).unwrap();
+        run_inner(&args("update"), &io(&home.0, NO_SERVER), &pin("1.1.0", b"x"), "macos").unwrap();
+        assert!(!leftover.exists());
+    }
+
+    #[test]
+    fn the_update_folder_is_retired_even_when_the_old_copy_cant_be_removed() {
+        // The exchange put the new app in place, then deleting the old bundle failed: the run reports that, and still
+        // takes the update folder away, so a late helper can't put its staged build over the new app.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let old = fixture("1.0.0", &source.0);
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+        let folder = apps.join(".Impeccable Loop.update");
+        fs::create_dir_all(folder.join("staged")).unwrap();
+        let contents = apps.join(APP).join("Contents");
+        {
+            let contents = contents.clone();
+            BEFORE_SWAP.with(|hook| {
+                hook.set(Some(Box::new(move || {
+                    let mut perms = fs::metadata(&contents).unwrap().permissions();
+                    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o555);
+                    fs::set_permissions(&contents, perms).unwrap();
+                })))
+            });
+        }
+        let bytes = fixture("1.1.0", &source.0);
+        let pins = format!("{}{}", pin("1.0.0", &old), pin("1.1.0", &bytes));
+        let (base, server) = serve(bytes, "1.1.0");
+        let result = run_inner(&args("update"), &io(&home.0, &base), &pins, "macos");
+        server.join().unwrap();
+        let incoming = apps.join(format!(".impeccable-loop-incoming-{}.app", std::process::id()));
+        let mut perms = fs::metadata(incoming.join("Contents")).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        fs::set_permissions(incoming.join("Contents"), perms).unwrap();
+        let err = result.unwrap_err();
+        assert!(err.contains("couldn't be removed"), "{err}");
+        assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "1.1.0");
+        assert!(!folder.exists(), "the update folder is retired");
+    }
+
+    #[test]
+    fn a_loop_that_updated_itself_during_the_download_is_kept() {
+        // Loop may update itself, and finish, while a slow download runs; its markers last only 180 s. The version is
+        // read again before Loop is quit, so a now-newer Loop is never replaced by the older pinned release.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let old = fixture("1.0.0", &source.0);
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+        {
+            let apps = apps.clone();
+            AFTER_DOWNLOAD.with(|hook| {
+                hook.set(Some(Box::new(move || {
+                    let newer = Stage::new(&std::env::temp_dir()).unwrap();
+                    fixture("2.0.0", &newer.0);
+                    fs::remove_dir_all(apps.join(APP)).unwrap();
+                    fs::rename(newer.0.join(APP), apps.join(APP)).unwrap();
+                })))
+            });
+        }
+        let bytes = fixture("1.1.0", &source.0);
+        let pins = format!("{}{}", pin("1.0.0", &old), pin("1.1.0", &bytes));
+        let (base, server) = serve(bytes, "1.1.0");
+        let out = run_inner(&args("update"), &io(&home.0, &base), &pins, "macos").unwrap();
+        server.join().unwrap();
+        assert!(out.contains("Loop 2.0.0 is newer than the newest pinned release"), "{out}");
+        assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "2.0.0");
+    }
+
+    #[test]
+    fn an_old_copy_that_cant_be_removed_stops_the_run() {
+        // A leftover old bundle that can't be deleted would stay as a hidden second copy; the run names it instead of
+        // reporting success around it.
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let apps = home.0.join("Applications");
+        let app = bare_app(&apps, Some("1.0.0"));
+        let leftover = apps.join(".impeccable-loop-incoming-1.app");
+        let stuck = leftover.join("Contents");
+        fs::create_dir_all(&stuck).unwrap();
+        fs::write(stuck.join("file"), "x").unwrap();
+        let mut perms = fs::metadata(&stuck).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o555);
+        fs::set_permissions(&stuck, perms.clone()).unwrap();
+        let err = run_inner(&args("install"), &io(&home.0, NO_SERVER), &unmatched_pin("1.0.0"), "macos").unwrap_err();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        fs::set_permissions(&stuck, perms).unwrap();
+        assert!(err.contains("An old copy of Loop is left at") && err.contains(".impeccable-loop-incoming-1.app"), "{err}");
+        assert!(err.contains("Delete it in Finder"), "{err}");
+        assert!(app.exists());
+    }
+
+    #[test]
+    fn this_run_takes_loops_updater_lock_as_loops_helper_would() {
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        // No update folder: no helper can run, nothing is created.
+        assert!(claim_self_update(&apps).unwrap().is_none());
+        assert!(!apps.join(".Impeccable Loop.update").exists());
+        let folder = apps.join(".Impeccable Loop.update");
+        fs::create_dir(&folder).unwrap();
+        let lock = folder.join("helper.lock");
+        // Free: taken, a helper's mkdir now fails, and dropping it lets go.
+        let held = claim_self_update(&apps).unwrap().unwrap();
+        assert!(fs::create_dir(&lock).is_err(), "a helper starting now backs off");
+        drop(held);
+        assert!(!lock.exists());
+        // Held by a live helper: this run stops and leaves it.
+        fs::create_dir(&lock).unwrap();
+        assert_eq!(claim_self_update(&apps).err().as_deref(), Some(SELF_UPDATING));
+        assert!(lock.exists());
+        // Left by a helper that died over 180 s ago: taken over, as Loop itself does.
+        assert!(Command::new("/usr/bin/touch").args(["-t", "202001010000"]).arg(&lock).status().unwrap().success());
+        let held = claim_self_update(&apps).unwrap().unwrap();
+        assert!(lock.exists());
+        drop(held);
+        assert!(!lock.exists());
+        // A folder Loop would ignore (group or other may write it, as with another account's): skipped, untouched.
+        let mut perms = fs::metadata(&folder).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o777);
+        fs::set_permissions(&folder, perms).unwrap();
+        assert!(claim_self_update(&apps).unwrap().is_none());
+        assert!(!lock.exists());
+        // So is a symlink in the folder's place.
+        fs::remove_dir(&folder).unwrap();
+        let elsewhere = home.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+        assert!(claim_self_update(&apps).unwrap().is_none());
+        assert!(!elsewhere.join("helper.lock").exists());
+    }
+
+    #[test]
     fn crash_backup_recovers() {
         let source = Stage::new(&std::env::temp_dir()).unwrap();
         let home = Stage::new(&std::env::temp_dir()).unwrap();
@@ -545,6 +854,457 @@ mod mac {
         .unwrap();
         assert!(result.contains("already current"));
         clean(&apps);
+    }
+
+    // `loop install` over a Loop macOS blocks. Each test below pins one of the promises a reinstall makes.
+
+    /// A pin for `version` whose digest no download can match: a run that reaches the network fails loudly.
+    fn unmatched_pin(version: &str) -> String {
+        format!("{}  impeccable-loop-{version}.zip\n", "0".repeat(64))
+    }
+    /// Nothing listens here, so a run that tries to download says "Loop download failed".
+    const NO_SERVER: &str = "http://127.0.0.1:1";
+
+    /// An installed bundle written in place (no download): a helper and an Info.plist with `version`, or none.
+    fn bare_app(apps: &Path, version: Option<&str>) -> PathBuf {
+        let app = apps.join(APP);
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join("Contents/MacOS/loop-hook"), "#!/bin/sh\nexit 0\n").unwrap();
+        if let Some(v) = version {
+            fs::write(app.join("Contents/Info.plist"), format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Impeccable Loop</string><key>CFBundleShortVersionString</key><string>{v}</string></dict></plist>"#)).unwrap();
+        }
+        app
+    }
+    fn hook(app: &Path) -> PathBuf {
+        app.join("Contents/MacOS/loop-hook")
+    }
+    /// Every path under `root` with its bytes (empty for a folder), sorted, for before/after comparisons.
+    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(dir) = todo.pop() {
+            for entry in fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    out.push((path.clone(), Vec::new()));
+                    todo.push(path);
+                } else {
+                    out.push((path.clone(), fs::read(&path).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn compare_installed_replaces_only_an_older_or_same_release() {
+        let pinned = Version::new(1, 2, 0);
+        assert_eq!(compare_installed(Some("1.1.9"), None, &pinned), Installed::Older);
+        assert_eq!(compare_installed(Some(" 1.2.0\n"), None, &pinned), Installed::Same);
+        assert_eq!(compare_installed(Some("1.2.1"), None, &pinned), Installed::Keep(Keep::Newer(Version::new(1, 2, 1))));
+        for build in ["1.2.0-staging.3", "1.3.0-beta", "1.1.0+local", "1.2", "dev", "v1.2.0"] {
+            assert_eq!(compare_installed(Some(build), None, &pinned), Installed::Keep(Keep::Build(build.into())), "{build}");
+        }
+        assert_eq!(compare_installed(None, None, &pinned), Installed::Keep(Keep::Unreadable));
+        assert_eq!(compare_installed(Some("  "), None, &pinned), Installed::Keep(Keep::Unreadable));
+        // A build packaged for another server is kept whatever its version: staging's are dates, rehearsal's any X.Y.Z.
+        assert_eq!(compare_installed(Some("1.1.0"), Some("https://api.impeccable.style"), &pinned), Installed::Older);
+        assert_eq!(compare_installed(Some("1.1.0"), Some("https://api.impeccable.style/"), &pinned), Installed::Older);
+        for server in ["https://api.impeccable-staging.style", "http://127.0.0.1:8787", ""] {
+            assert_eq!(compare_installed(Some("1.1.0"), Some(server), &pinned), Installed::Keep(Keep::Channel(server.into())), "{server}");
+        }
+        assert_eq!(
+            compare_installed(Some("26.1216.1959"), Some("https://api.impeccable-staging.style"), &pinned),
+            Installed::Keep(Keep::Channel("https://api.impeccable-staging.style".into()))
+        );
+    }
+
+    #[test]
+    fn a_staging_or_rehearsal_loop_is_never_replaced_by_a_release() {
+        // (2) Staging and rehearsal builds carry plain X.Y.Z versions (possibly older than the pin), so the
+        // bundle's ImpeccableServer decides. Blocked: both verbs refuse before any download; not blocked: update says so.
+        for (server, blocked) in [("https://api.impeccable-staging.style", true), ("http://127.0.0.1:8787", true), ("https://api.impeccable-staging.style", false)] {
+            for verb in ["install", "update"] {
+                if verb == "install" && !blocked {
+                    continue;
+                }
+                let home = Stage::new(&std::env::temp_dir()).unwrap();
+                let apps = home.0.join("Applications");
+                let app = bare_app(&apps, Some("0.9.0"));
+                fs::write(app.join("Contents/Info.plist"), format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Impeccable Loop</string><key>CFBundleShortVersionString</key><string>0.9.0</string><key>ImpeccableServer</key><string>{server}</string></dict></plist>"#)).unwrap();
+                if blocked {
+                    quarantine(&hook(&app));
+                }
+                let before = snapshot(&apps);
+                let result = run_inner(&args(verb), &io(&home.0, NO_SERVER), &unmatched_pin("1.0.0"), "macos");
+                let said = match &result {
+                    Ok(s) | Err(s) => s.clone(),
+                };
+                assert_eq!(result.is_err(), blocked, "{verb} {server}: {said}");
+                assert!(said.contains("staging or test build") && said.contains(server) && said.contains("left as it is"), "{verb} {server}: {said}");
+                assert!(!said.contains("download failed"), "{said}");
+                assert_eq!(snapshot(&apps), before);
+            }
+        }
+    }
+
+    #[test]
+    fn loop_finishing_its_own_update_is_left_alone() {
+        // Loop's in-app updater swaps the bundle without the install lock; while its helper is at work (helper.lock or
+        // awaiting touched in the last 180 s, the app's own `settling`), install and update stop before downloading.
+        for (marker, recent, verb) in [("helper.lock", true, "install"), ("awaiting", true, "update"), ("awaiting", false, "update")] {
+            let home = Stage::new(&std::env::temp_dir()).unwrap();
+            let apps = home.0.join("Applications");
+            let app = bare_app(&apps, Some("0.9.0"));
+            quarantine(&hook(&app));
+            let folder = apps.join(".Impeccable Loop.update");
+            fs::create_dir_all(&folder).unwrap();
+            if marker == "helper.lock" {
+                fs::create_dir(folder.join(marker)).unwrap();
+            } else {
+                fs::write(folder.join(marker), "").unwrap();
+            }
+            if !recent {
+                assert!(Command::new("/usr/bin/touch").args(["-t", "202001010000"]).arg(folder.join(marker)).status().unwrap().success());
+            }
+            let before = snapshot(&apps);
+            let err = run_inner(&args(verb), &io(&home.0, NO_SERVER), &unmatched_pin("1.0.0"), "macos").unwrap_err();
+            if recent {
+                assert!(err.contains("finishing an update of its own"), "{marker} {verb}: {err}");
+                assert_eq!(snapshot(&apps), before);
+            } else {
+                // A stale marker is an updater that died long ago: the run goes on (and here reaches the network).
+                assert!(err.contains("Loop download failed"), "{err}");
+            }
+            assert!(folder.join(marker).exists(), "the updater's folder is never touched");
+        }
+    }
+
+    #[test]
+    fn install_acts_only_on_a_loop_macos_blocks() {
+        // (1) A healthy Loop, and one the person already allowed (the quarantine flag's user-approved bit set), are
+        // left alone: no download is even tried.
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let apps = home.0.join("Applications");
+        let app = bare_app(&apps, Some("1.0.0"));
+        let io = io(&home.0, NO_SERVER);
+        let pins = unmatched_pin("1.0.0");
+        let before = snapshot(&apps);
+        let said = run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        assert!(said.contains("already installed"), "{said}");
+        assert!(Command::new("/usr/bin/xattr")
+            .args(["-w", "com.apple.quarantine", "00c1;00000000;Safari;"])
+            .arg(hook(&app))
+            .status()
+            .unwrap()
+            .success());
+        assert!(!crate::loop_connect::blocked(&hook(&app)));
+        let said = run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        assert!(said.contains("already installed"), "{said}");
+        assert_eq!(snapshot(&apps), before);
+        // A quarantine on some other file in the bundle is not what blocks Loop's helper.
+        quarantine(&app.join("Contents/Info.plist"));
+        let said = run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        assert!(said.contains("already installed"), "{said}");
+        // Once the helper is blocked, install does act (here it reaches the network and fails on it), and only under
+        // the install lock: while another run holds it, nothing is read, downloaded or changed.
+        quarantine(&hook(&app));
+        {
+            let _held = install_lock(&apps).unwrap();
+            let before = snapshot(&apps);
+            let err = run_inner(&args("install"), &io, &pins, "macos").unwrap_err();
+            assert_eq!(err, "Another Loop install or update is in progress.");
+            assert_eq!(snapshot(&apps), before);
+        }
+        let err = run_inner(&args("install"), &io, &pins, "macos").unwrap_err();
+        assert!(err.contains("Loop download failed"), "{err}");
+        assert!(crate::loop_connect::blocked(&hook(&app)), "a failed reinstall leaves the old app as it was");
+        assert!(plist(&app, "CFBundleShortVersionString").unwrap() == "1.0.0");
+        clean(&apps);
+    }
+
+    #[test]
+    fn a_blocked_loop_is_never_downgraded() {
+        // (2) A blocked Loop newer than the pinned release, a development or staging build, or one whose version
+        // can't be read: install and update both say so and stop, before any download.
+        let pins = unmatched_pin("1.0.0");
+        for (version, says) in [
+            (Some("1.1.0"), "newer than the release this version of Impeccable installs (1.0.0)"),
+            (Some("1.0.1-staging.2"), "development or staging build (1.0.1-staging.2)"),
+            (Some("0.9.0+local"), "development or staging build (0.9.0+local)"),
+            (None, "can't be read"),
+        ] {
+            for verb in ["install", "update"] {
+                let home = Stage::new(&std::env::temp_dir()).unwrap();
+                let apps = home.0.join("Applications");
+                let app = bare_app(&apps, version);
+                quarantine(&hook(&app));
+                let before = snapshot(&apps);
+                let err = run_inner(&args(verb), &io(&home.0, NO_SERVER), &pins, "macos").unwrap_err();
+                assert!(err.contains(says) && err.contains("left as it is") && err.contains("blocking"), "{verb} {version:?}: {err}");
+                assert!(!err.contains("download failed"), "{verb} {version:?}: {err}");
+                assert_eq!(snapshot(&apps), before, "{verb} {version:?}");
+                assert!(crate::loop_connect::blocked(&hook(&app)));
+            }
+        }
+        // `--version` asking for an older release than a blocked install is refused the same way.
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let app = bare_app(&home.0.join("Applications"), Some("1.1.0"));
+        quarantine(&hook(&app));
+        let pins = format!("{}{}", unmatched_pin("1.0.0"), unmatched_pin("1.1.0"));
+        let err = run_inner(
+            &["install".into(), "--version".into(), "1.0.0".into(), "--no-open".into()],
+            &io(&home.0, NO_SERVER),
+            &pins,
+            "macos",
+        )
+        .unwrap_err();
+        assert!(err.contains("newer than"), "{err}");
+        assert_eq!(plist(&app, "CFBundleShortVersionString").unwrap(), "1.1.0");
+        // An unblocked development build is left alone by update too, and that is not an error.
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        bare_app(&home.0.join("Applications"), Some("1.0.1-staging.2"));
+        let said = run_inner(&args("update"), &io(&home.0, NO_SERVER), &unmatched_pin("1.0.0"), "macos").unwrap();
+        assert!(said.contains("left as it is; nothing to update"), "{said}");
+    }
+
+    #[test]
+    fn a_reinstall_changes_only_the_app_bundle() {
+        // (3) Loop's settings, its Application Support folder, its Keychain and everything else in the home folder
+        // are untouched by a reinstall; only the .app bundle is replaced.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let bytes = fixture("1.0.0", &source.0);
+        let pins = pin("1.0.0", &bytes);
+        let (base, server) = serve(bytes.clone(), "1.0.0");
+        let mut io = io(&home.0, &base);
+        run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        server.join().unwrap();
+        let library = home.0.join("Library");
+        for (path, body) in [
+            ("Application Support/Impeccable Loop/state.json", "{\"signedIn\":true}"),
+            ("Preferences/style.impeccable.loop.plist", "prefs"),
+            ("Keychains/login.keychain-db", "keychain"),
+            ("Caches/style.impeccable.loop/cache", "cache"),
+        ] {
+            fs::create_dir_all(library.join(path).parent().unwrap()).unwrap();
+            fs::write(library.join(path), body).unwrap();
+        }
+        let apps = home.0.join("Applications");
+        fs::create_dir_all(apps.join("Other.app/Contents")).unwrap();
+        fs::write(apps.join("Other.app/Contents/Info.plist"), "other").unwrap();
+        let library_before = snapshot(&library);
+        let other_before = snapshot(&apps.join("Other.app"));
+        quarantine(&hook(&apps.join(APP)));
+        let (base, server) = serve(bytes, "1.0.0");
+        io.env.insert("IMPECCABLE_DOWNLOAD_BASE".into(), base);
+        let said = run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        server.join().unwrap();
+        assert!(said.contains("Reinstalled Loop 1.0.0"), "{said}");
+        assert!(!crate::loop_connect::blocked(&hook(&apps.join(APP))));
+        assert_eq!(snapshot(&library), library_before);
+        assert_eq!(snapshot(&apps.join("Other.app")), other_before);
+        let mut names: Vec<_> = fs::read_dir(&apps).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, vec![APP.to_string(), "Other.app".to_string()]);
+    }
+
+    #[test]
+    fn the_swap_is_one_atomic_exchange() {
+        // (4) Replacing exchanges old and new in one step: no moment without an app, no backup folder used.
+        let dir = Stage::new(&std::env::temp_dir()).unwrap();
+        let app = dir.0.join(APP);
+        fs::create_dir_all(app.join("Contents")).unwrap();
+        fs::write(app.join("Contents/which"), "old").unwrap();
+        let staged = dir.0.join("stage/unpacked").join(APP);
+        fs::create_dir_all(staged.join("Contents")).unwrap();
+        fs::write(staged.join("Contents/which"), "new").unwrap();
+        // A backup path no rename can reach: the two-step fallback would fail on it, the exchange never uses it.
+        let backup = dir.0.join("no-such-folder/.impeccable-loop-previous.app");
+        // The volume tests run on (APFS) exchanges natively, so this is the atomic path, not the two-step fallback.
+        let probe = Stage::new(&dir.0).unwrap();
+        fs::write(probe.0.join("a"), "a").unwrap();
+        fs::write(probe.0.join("b"), "b").unwrap();
+        exchange(&probe.0.join("a"), &probe.0.join("b")).unwrap();
+        assert_eq!(fs::read_to_string(probe.0.join("a")).unwrap(), "b");
+        drop(probe);
+        swap(&staged, &app, &backup, true).unwrap();
+        assert_eq!(fs::read_to_string(app.join("Contents/which")).unwrap(), "new");
+        assert!(!backup.exists() && !staged.exists());
+        let leftovers: Vec<_> = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(".impeccable-loop-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        // A swap that can't start leaves the old app exactly as it was.
+        let err = swap(&dir.0.join("missing"), &app, &backup, true).unwrap_err();
+        assert!(err.contains("untouched"), "{err}");
+        assert_eq!(fs::read_to_string(app.join("Contents/which")).unwrap(), "new");
+    }
+
+    #[test]
+    fn the_two_step_fallback_restores_the_old_app_or_puts_the_new_one_in() {
+        // (4) For a volume that can't exchange: the swap from the incoming bundle beside the app, as `swap` calls it.
+        let dir = Stage::new(&std::env::temp_dir()).unwrap();
+        let app = dir.0.join(APP);
+        let backup = dir.0.join(".impeccable-loop-previous.app");
+        let incoming = dir.0.join(".impeccable-loop-incoming-1.app");
+        let bundle = |path: &Path, which: &str| {
+            fs::create_dir_all(path.join("Contents")).unwrap();
+            fs::write(path.join("Contents/which"), which).unwrap();
+        };
+        bundle(&app, "old");
+        bundle(&incoming, "new");
+        swap_two_step(&incoming, &app, &backup, true).unwrap();
+        assert_eq!(fs::read_to_string(app.join("Contents/which")).unwrap(), "new");
+        assert!(!backup.exists() && !incoming.exists());
+        // The second rename fails (nothing incoming): the old app is moved back, and no backup is left.
+        let err = swap_two_step(&incoming, &app, &backup, true).unwrap_err();
+        assert!(err.contains("old app restored"), "{err}");
+        assert_eq!(fs::read_to_string(app.join("Contents/which")).unwrap(), "new");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn a_run_interrupted_around_the_swap_keeps_a_working_app() {
+        // (4) Killed after the new bundle was moved in place beside the old one, or after the exchange but before
+        // the old one was deleted: the app is whole, and the next run sweeps the leftover.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let bytes = fixture("1.0.0", &source.0);
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+        let leftover = apps.join(".impeccable-loop-incoming-4242.app");
+        fs::create_dir_all(leftover.join("Contents/MacOS")).unwrap();
+        fs::write(leftover.join("Contents/MacOS/loop-hook"), "old").unwrap();
+        assert!(executable(&apps.join(APP)).is_ok());
+        let said = run_inner(&args("update"), &io(&home.0, NO_SERVER), &pin("1.0.0", &bytes), "macos").unwrap();
+        assert!(said.contains("already current"), "{said}");
+        assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "1.0.0");
+        clean(&apps);
+        // The same leftover beside a healthy app is swept by a plain install too, which changes nothing else.
+        fs::create_dir_all(leftover.join("Contents/MacOS")).unwrap();
+        let said = run_inner(&args("install"), &io(&home.0, NO_SERVER), &pin("1.0.0", &bytes), "macos").unwrap();
+        assert!(said.contains("already installed"), "{said}");
+        clean(&apps);
+    }
+
+    #[test]
+    fn a_blocked_loop_in_a_folder_this_account_cant_change_says_what_to_do() {
+        // (5) /Applications without write access: clear steps, nothing downloaded, quit or changed, no sudo.
+        use std::os::unix::fs::PermissionsExt;
+        let root = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = root.0.join("home");
+        let sys_apps = root.0.join("system-applications");
+        fs::create_dir_all(&home).unwrap();
+        let app = bare_app(&sys_apps, Some("0.9.0"));
+        quarantine(&hook(&app));
+        let before = snapshot(&sys_apps);
+        fs::set_permissions(&sys_apps, fs::Permissions::from_mode(0o555)).unwrap();
+        let mut io = io(&home, NO_SERVER);
+        io.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), sys_apps.to_string_lossy().into_owned());
+        let err = run_inner(&args("install"), &io, &unmatched_pin("1.0.0"), "macos").unwrap_err();
+        fs::set_permissions(&sys_apps, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(err.contains("permission denied") && err.contains("Delete") && err.contains("Finder") && err.contains("npx impeccable loop install"), "{err}");
+        assert!(!err.contains("download failed") && !err.to_lowercase().contains("sudo"), "{err}");
+        assert_eq!(snapshot(&sys_apps), before);
+        assert!(crate::loop_connect::blocked(&hook(&app)));
+        assert!(!home.join("Applications").join(APP).exists(), "never a second copy in ~/Applications");
+    }
+
+    #[test]
+    fn a_loop_that_wont_quit_is_left_running_with_its_app() {
+        // (6) The blocked Loop is running and ignores the request to quit: it keeps running, its app is unchanged,
+        // and the message names the command to run once it is quit.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let bytes = fixture("1.0.0", &source.0);
+        let pins = pin("1.0.0", &bytes);
+        let (base, server) = serve(bytes.clone(), "1.0.0");
+        let mut io = io(&home.0, &base);
+        run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        server.join().unwrap();
+        let apps = home.0.join("Applications");
+        quarantine(&hook(&apps.join(APP)));
+        let before = snapshot(&apps);
+        // A Loop that won't quit: started with SIGTERM ignored, which exec keeps.
+        let mut process = {
+            use std::os::unix::process::CommandExt;
+            let mut command = Command::new(apps.join(APP).join("Contents/MacOS/Impeccable Loop"));
+            command.arg("60");
+            // SAFETY: only async-signal-safe signal(2) between fork and exec.
+            unsafe {
+                command.pre_exec(|| {
+                    libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                    Ok(())
+                });
+            }
+            command.spawn().unwrap()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while running_pids(&apps.join(APP)).unwrap().is_empty() && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert!(!running_pids(&apps.join(APP)).unwrap().is_empty());
+        let (base, server) = serve(bytes, "1.0.0");
+        io.env.insert("IMPECCABLE_DOWNLOAD_BASE".into(), base);
+        let result = run_inner(&args("install"), &io, &pins, "macos");
+        server.join().unwrap();
+        let still_running = process.try_wait().unwrap().is_none();
+        process.kill().unwrap();
+        process.wait().unwrap();
+        let err = result.unwrap_err();
+        assert!(still_running, "the Loop that didn't quit is left running");
+        assert_eq!(err, "Impeccable Loop didn't quit. Quit it yourself, then run npx impeccable loop install again.");
+        assert_eq!(snapshot(&apps), before);
+        assert!(crate::loop_connect::blocked(&hook(&apps.join(APP))));
+    }
+
+    #[test]
+    fn a_blocked_loop_is_never_reinstalled_beside_a_second_copy() {
+        // Two copies (one per Applications folder) share a bundle id and fight over one Keychain item, which breaks
+        // sign-in. A blocked copy with another beside it is reported, and neither is changed.
+        let root = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = root.0.join("home");
+        let sys_apps = root.0.join("system-applications");
+        for (blocked_in_home, home_version, sys_version) in [(true, "1.0.0", "0.9.0"), (false, "0.9.0", "1.0.0"), (true, "1.0.0", "1.0.0")] {
+            let _ = fs::remove_dir_all(&home);
+            let _ = fs::remove_dir_all(&sys_apps);
+            let user_app = bare_app(&home.join("Applications"), Some(home_version));
+            let sys_app = bare_app(&sys_apps, Some(sys_version));
+            quarantine(&hook(if blocked_in_home { &user_app } else { &sys_app }));
+            let mut io = io(&home, NO_SERVER);
+            io.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), sys_apps.to_string_lossy().into_owned());
+            let (user_before, sys_before) = (snapshot(&home.join("Applications")), snapshot(&sys_apps));
+            let err = run_inner(&args("install"), &io, &unmatched_pin("1.0.0"), "macos").unwrap_err();
+            assert!(err.contains("two copies") && err.contains("Delete the copy you don't use"), "{err}");
+            assert!(err.contains(&user_app.display().to_string()) && err.contains(&sys_app.display().to_string()), "{err}");
+            assert_eq!(snapshot(&home.join("Applications")), user_before);
+            assert_eq!(snapshot(&sys_apps), sys_before);
+        }
+        // Update never replaces one of two copies either, blocked or not.
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&sys_apps);
+        let user_app = bare_app(&home.join("Applications"), Some("0.9.0"));
+        let sys_app = bare_app(&sys_apps, Some("0.9.0"));
+        let mut update_io = io(&home, NO_SERVER);
+        update_io.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), sys_apps.to_string_lossy().into_owned());
+        let err = run_inner(&args("update"), &update_io, &unmatched_pin("1.0.0"), "macos").unwrap_err();
+        assert!(err.contains("two copies") && err.contains("npx impeccable loop update") && !err.contains("blocking"), "{err}");
+        assert!(err.contains(&user_app.display().to_string()) && err.contains(&sys_app.display().to_string()), "{err}");
+        // A healthy copy in /Applications: install says it is installed and never puts a second one in ~/Applications.
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&sys_apps);
+        fs::create_dir_all(&home).unwrap();
+        bare_app(&sys_apps, Some("1.0.0"));
+        let mut io = io(&home, NO_SERVER);
+        io.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), sys_apps.to_string_lossy().into_owned());
+        let said = run_inner(&args("install"), &io, &unmatched_pin("1.1.0"), "macos").unwrap();
+        assert!(said.contains("already installed"), "{said}");
+        assert!(!home.join("Applications").join(APP).exists());
     }
 }
 
