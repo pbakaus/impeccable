@@ -440,6 +440,69 @@ mod mac {
     }
 
     #[test]
+    fn install_reinstalls_a_blocked_loop_and_keeps_an_unblocked_one() {
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let bytes = fixture("1.0.0", &source.0);
+        let pins = pin("1.0.0", &bytes);
+        let (base, server) = serve(bytes.clone(), "1.0.0");
+        let mut io = io(&home.0, &base);
+        run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        server.join().unwrap();
+
+        // An unblocked bundle is left alone and reported as already installed (no download).
+        let unblocked = run_inner(&args("install"), &io, &pins, "macos").unwrap();
+        assert!(unblocked.contains("already installed"), "{unblocked}");
+
+        // A quarantined bundle in ~/Applications (e.g. browser download) is replaced cleanly by `install`.
+        let helper = home
+            .0
+            .join("Applications")
+            .join(APP)
+            .join("Contents/MacOS/loop-hook");
+        quarantine(&helper);
+        let (base, server) = serve(bytes.clone(), "1.0.0");
+        io.env.insert("IMPECCABLE_DOWNLOAD_BASE".into(), base);
+        let reinstalled = run_inner(&args("install"), &io, &pins, "macos");
+        assert!(
+            reinstalled
+                .as_deref()
+                .is_ok_and(|r| r.contains("Reinstalled Loop 1.0.0")),
+            "{reinstalled:?}"
+        );
+        server.join().unwrap();
+        assert!(!crate::loop_connect::blocked(&helper));
+        clean(&home.0.join("Applications"));
+
+        // A quarantined bundle in /Applications is replaced in place rather than duplicated into ~/Applications.
+        let sys_apps = home.0.join("system-applications");
+        fs::create_dir(&sys_apps).unwrap();
+        fs::rename(home.0.join("Applications").join(APP), sys_apps.join(APP)).unwrap();
+        let sys_helper = sys_apps.join(APP).join("Contents/MacOS/loop-hook");
+        quarantine(&sys_helper);
+        let (base, server) = serve(bytes, "1.0.0");
+        io.env.insert("IMPECCABLE_DOWNLOAD_BASE".into(), base);
+        io.env.insert(
+            "IMPECCABLE_TEST_SYSTEM_APPS".into(),
+            sys_apps.to_string_lossy().into_owned(),
+        );
+        let sys_reinstalled = run_inner(&args("install"), &io, &pins, "macos");
+        assert!(
+            sys_reinstalled
+                .as_deref()
+                .is_ok_and(|r| r.contains("Reinstalled Loop 1.0.0")),
+            "{sys_reinstalled:?}"
+        );
+        server.join().unwrap();
+        assert!(!crate::loop_connect::blocked(&sys_helper));
+        assert!(
+            !home.0.join("Applications").join(APP).exists(),
+            "must replace in /Applications rather than duplicating into ~/Applications"
+        );
+        clean(&sys_apps);
+    }
+
+    #[test]
     fn wrong_digest_leaves_no_app_or_staging() {
         let home = Stage::new(&std::env::temp_dir()).unwrap();
         let (base, server) = serve(b"not even a zip".to_vec(), "1.0.0");
