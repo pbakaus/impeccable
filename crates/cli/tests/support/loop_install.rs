@@ -592,6 +592,63 @@ mod mac {
     }
 
     #[test]
+    fn only_a_pid_still_running_this_bundle_is_signalled() {
+        // The pid listing is a moment old when the signal goes: a pid is re-checked against the bundle's executable.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        fixture("1.0.0", &source.0);
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+        let mut process = run_bundle(&apps);
+        let mut other = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let exe = executable(&apps.join(APP)).unwrap();
+        assert!(runs(process.id() as i32, &exe));
+        assert!(!runs(other.id() as i32, &exe), "another program under a listed pid is never signalled");
+        assert!(!runs(i32::MAX, &exe));
+        for child in [&mut process, &mut other] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+
+    #[test]
+    fn an_updater_loop_started_as_it_quit_wins_and_the_run_stops() {
+        // A running Loop may spawn its own updater just as it is asked to quit. Checked once Loop has exited (when no
+        // new one can start), the run stops and leaves the bundle to that updater.
+        let source = Stage::new(&std::env::temp_dir()).unwrap();
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let old = fixture("1.0.0", &source.0);
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+        let mut process = run_bundle(&apps);
+        let lock = apps.join(".Impeccable Loop.update/helper.lock");
+        let updater = {
+            let (lock, app) = (lock.clone(), apps.join(APP));
+            // The updater takes its lock the moment Loop is gone from the process list the installer reads (the test's
+            // own child lingers as a zombie until reaped, so the list, not the pid, says it has quit).
+            thread::spawn(move || {
+                while !running_pids(&app).unwrap().is_empty() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                fs::create_dir_all(&lock).unwrap();
+            })
+        };
+        let bytes = fixture("1.1.0", &source.0);
+        let pins = format!("{}{}", pin("1.0.0", &old), pin("1.1.0", &bytes));
+        let (base, server) = serve(bytes, "1.1.0");
+        let result = run_inner(&args("update"), &io(&home.0, &base), &pins, "macos");
+        server.join().unwrap();
+        process.wait().unwrap();
+        updater.join().unwrap();
+        let err = result.unwrap_err();
+        assert_eq!(err, SELF_UPDATING);
+        assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "1.0.0");
+        assert!(lock.exists());
+    }
+
+    #[test]
     fn crash_backup_recovers() {
         let source = Stage::new(&std::env::temp_dir()).unwrap();
         let home = Stage::new(&std::env::temp_dir()).unwrap();

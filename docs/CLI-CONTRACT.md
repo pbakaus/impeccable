@@ -2648,7 +2648,8 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   pinned version. An already current app exits 0, unless macOS blocks it (as
   `loop status`'s `blocked`): then the same release is downloaded again and swapped
   in. A swapped-in app still blocked is not opened and exits non-zero. A running Loop is asked to quit
-  (SIGTERM to the processes whose executable is exactly this bundle's, never by name)
+  (SIGTERM to the processes whose executable is exactly this bundle's, never by name,
+  each re-checked against its kernel-recorded path just before the signal)
   once the new build is downloaded and verified, waiting up to 10 s; one still running
   keeps the old app and exits non-zero with `Impeccable Loop didn't quit. Quit it
   yourself, then run impeccable loop update again.` The updated Loop reopens unless `--no-open`.
@@ -2669,7 +2670,8 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   share a bundle id and one Keychain item, which breaks sign-in): it lists both, changes
   neither, and exits non-zero. Nor while Loop's own updater is mid-update
   (`.Impeccable Loop.update/helper.lock` or `awaiting` beside the app, touched in the
-  last 180 s): checked before downloading and again before quitting, it exits non-zero
+  last 180 s): checked before downloading, again before quitting, and once more after
+  Loop has quit (when no new update can start), it exits non-zero
   with `Loop is finishing an update of its own right now, so it was left as it is. Wait
   a minute, then run this again.`
 - **The agents' server (REN-2507):** every agent's `impeccable` entry is the local server,

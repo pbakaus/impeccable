@@ -251,8 +251,8 @@ fn running_pids(app: &Path) -> Result<Vec<i32>> {
 }
 
 /// Ask a running Loop to quit (SIGTERM to this bundle's processes only) and wait up to
-/// `wait` for them to exit. One that is still running keeps today's refusal.
-fn quit_running(app: &Path, wait: Duration) -> Result<()> {
+/// `wait` for them to exit. One that is still running keeps today's refusal. `true` when a Loop was running.
+fn quit_running(app: &Path, wait: Duration) -> Result<bool> {
     #[cfg(unix)]
     let signal = libc::SIGTERM;
     #[cfg(not(unix))]
@@ -262,12 +262,18 @@ fn quit_running(app: &Path, wait: Duration) -> Result<()> {
 
 /// [`quit_running`] with the signal as a parameter, so a test can stand in for a Loop
 /// that ignores it (signal 0 delivers nothing).
-fn quit_running_with(app: &Path, wait: Duration, signal: i32) -> Result<()> {
+fn quit_running_with(app: &Path, wait: Duration, signal: i32) -> Result<bool> {
     let pids = running_pids(app)?;
     if pids.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
+    let exe = executable(app)?;
     for &pid in &pids {
+        // The listing is a moment old: a pid whose process ended since may already name another program, so it is
+        // signalled only while it still runs exactly this bundle's executable.
+        if !runs(pid, &exe) {
+            continue;
+        }
         #[cfg(unix)]
         // SAFETY: a plain signal to a pid this bundle's executable owns.
         unsafe {
@@ -277,7 +283,7 @@ fn quit_running_with(app: &Path, wait: Duration, signal: i32) -> Result<()> {
     let deadline = std::time::Instant::now() + wait;
     loop {
         if running_pids(app)?.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         if std::time::Instant::now() >= deadline {
             return Err(RUNNING.into());
@@ -291,6 +297,23 @@ fn quit_running_with(app: &Path, wait: Duration, signal: i32) -> Result<()> {
 /// moment `app` is either the whole old bundle or the whole new one. The old bundle, left under the incoming
 /// name, is removed; one a crash leaves there is swept with the stage folders on the next run. A volume that
 /// can't exchange falls back to [`swap_two_step`].
+/// Whether `pid` runs `exe` right now (its kernel-recorded executable path, canonicalized like `exe`).
+#[cfg(target_os = "macos")]
+fn runs(pid: i32, exe: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: buf is as long as the size passed, and the kernel writes at most that many bytes.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    n > 0
+        && fs::canonicalize(std::ffi::OsStr::from_bytes(&buf[..n as usize]))
+            .is_ok_and(|path| path == exe)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn runs(_: i32, _: &Path) -> bool {
+    true
+}
+
 fn swap(staged: &Path, app: &Path, backup: &Path, replacing: bool) -> Result<()> {
     if !replacing {
         return swap_two_step(staged, app, backup, false);
@@ -1414,7 +1437,7 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         if self_update_settling(&apps) {
             return Err(SELF_UPDATING.into());
         }
-        quit_running(&app, QUIT_WAIT).map_err(|e| {
+        let quit = quit_running(&app, QUIT_WAIT).map_err(|e| {
             if e == RUNNING {
                 let cmd = impeccable_account::cli_command(
                     &io.env,
@@ -1425,6 +1448,14 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
                 e
             }
         })?;
+        // Only a running Loop starts its updater, and a quit Loop can't start another, so a check now is final. A
+        // helper Loop spawned just before quitting takes a moment to take its lock, hence the pause.
+        if quit {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if self_update_settling(&apps) {
+            return Err(SELF_UPDATING.into());
+        }
     }
     swap(&staged, &app, &backup, replacing)?;
     if crate::loop_connect::blocked(&helper(&app)) {
