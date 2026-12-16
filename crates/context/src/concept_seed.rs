@@ -80,13 +80,16 @@ pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degr
     // A degraded roll is one text-only card, except the safer register,
     // whose lineup of grounded candidates plus canon is a full hand.
     let single_card = degraded && register != Some("safer");
-    let comps = match (scope, single_card, code_led) {
-        ("direction", true, _) => t::COMPS_DIRECTION_DEGRADED,
-        ("direction", false, true) => t::COMPS_DIRECTION_CODE,
-        ("direction", false, false) => t::COMPS_DIRECTION,
-        (_, _, true) => t::COMPS_SURFACE_CODE,
-        _ => t::COMPS_SURFACE,
-    };
+    let comps = fill(
+        match (scope, single_card, code_led) {
+            ("direction", true, _) => t::COMPS_DIRECTION_DEGRADED,
+            ("direction", false, true) => t::COMPS_DIRECTION_CODE,
+            ("direction", false, false) => t::COMPS_DIRECTION,
+            (_, _, true) => t::COMPS_SURFACE_CODE,
+            _ => t::COMPS_SURFACE,
+        },
+        &[("SKETCH", t::HTML_SKETCH)],
+    );
     let build = match (mode_code, build_path) {
         (Some(m), recorded) => {
             let recorded = match recorded {
@@ -105,7 +108,7 @@ pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degr
     let wait = fill(t::PRESENT_WAIT, &[("SQ", &sq), ("WHEN", when)]);
     // The ask step leads a first roll only: a re-roll follows answers already given.
     let ask = if reroll == 0 { vec![t::PRESENT_ASK_FIRST] } else { vec![] };
-    let mut out = [&[t::PRESENTATION_HEADER][..], &ask, &[present.as_str(), comps, &wait, &build, t::PRESENT_FALLBACK]].concat().join("\n") + "\n";
+    let mut out = [&[t::PRESENTATION_HEADER][..], &ask, &[present.as_str(), &comps, &wait, &build, t::PRESENT_FALLBACK]].concat().join("\n") + "\n";
     if !(scope == "direction" && single_card) && env.get("OPENAI_API_KEY").is_some_and(|v| !v.is_empty()) {
         let gen = provider.verb_cmd("generate-image");
         out.push_str(&fill(t::PRESENT_IMAGE_GEN, &[("GEN", &gen), ("MODEL", crate::generate_image::DEFAULT_MODEL)]));
@@ -1270,6 +1273,9 @@ mod tests {
         assert_eq!(lines[1], PRESENT_FIRST_LINE);
         assert!(lines[2].starts_with("- With image generation, every card declares a comp under .impeccable/mocks/decision/, canon included, declined challengers excepted. Serve first"), "{block}");
         assert!(lines[2].contains("(a.png gets a.png.json)"), "{block}");
+        // With no picture tool, every drawn card still shows the person's page, in its own world.
+        assert!(lines[2].contains("Without image generation, every card but the declined challengers carries an HTML sketch instead, canon included: the requested surface as the person's real page, drawn in that card's own world"), "{block}");
+        assert!(lines[2].contains("Each is one self-contained file of the first viewport only") && !lines[2].contains("@@"), "{block}");
         // The wait follows comp generation, never precedes it.
         assert!(lines[3].starts_with("- After the last comp or sketch lands (at once when this round makes none), hold `impeccable serve-question --wait --key <key>`. If your shell hands back a session before --wait exits, keep polling that session until it exits; rerun --wait only after it exits 3"), "{block}");
         assert!(lines[4].starts_with("- Build path: none recorded"), "{block}");
