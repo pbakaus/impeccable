@@ -103,4 +103,4 @@ Act on the disposition. **recapture:** repair the named evidence and request a f
 - Expensive effects stay smooth on the target device.
 - Removing an animation would lose meaning or authored character, not merely decoration.
 
-When motion earns its place, hand off to `/impeccable polish` for the final pass.
+When motion earns its place, hand off to `/skill:impeccable polish` for the final pass.

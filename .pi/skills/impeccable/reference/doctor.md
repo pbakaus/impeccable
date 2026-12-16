@@ -1,4 +1,4 @@
-# /impeccable doctor
+# /skill:impeccable doctor
 
 Report and repair drift between this project's Impeccable artifacts (PRODUCT.md, DESIGN.md, `.impeccable/design.json`, `.impeccable/config.json`, surface briefs, and the design hook) and what the installed version reads. This is maintenance, not design: redesign nothing, open only files the report names, and run no other command as a side effect.
 

@@ -58,7 +58,7 @@ A `DESIGN.md` seeded by `impeccable world` carries `world: "<id>"` in frontmatte
 - **Scan mode (default):** Extract tokens, components, and computed styles from existing code, then confirm qualitative language.
 - **Seed mode:** For pre-implementation projects; ensure PRODUCT.md exists, run new-work's visual-world workshop, and write a directional seed until code exists.
 
-Scan first (Step 1). Offer seed mode only if no tokens, components, or rendered site exist; never switch silently. `/impeccable document --seed` does not authorize replacing coherent incumbent code: offer scan mode or route an explicit redesign through `new-work`.
+Scan first (Step 1). Offer seed mode only if no tokens, components, or rendered site exist; never switch silently. `/skill:impeccable document --seed` does not authorize replacing coherent incumbent code: offer scan mode or route an explicit redesign through `new-work`.
 
 ## Scan mode
 
@@ -126,6 +126,14 @@ Grounded in the incumbent system or confirmed user choices (never task-local rul
 
 The sidecar extends frontmatter with what Stitch's schema cannot hold: tonal ramps, shadow, motion, and breakpoint tokens, self-contained component HTML and CSS snippets for shadow DOM rendering, and verbatim narrative. Regenerate it whenever you regenerate `DESIGN.md` (or update only the sidecar when the user requests a sidecar-only refresh).
 
+After writing or reviewing `.impeccable/design.json` against the final `DESIGN.md`, stamp its content fingerprint:
+
+```bash
+.pi/skills/impeccable/scripts/impeccable design-sidecar stamp
+```
+
+Pass the same `--target <path>` used for context when documenting a specific workspace. This engine step writes `designMdFingerprint` (SHA-256 of `DESIGN.md` with CRLF normalized to LF); do not compute or invent the digest yourself, run it after the last `DESIGN.md` edit, and never run it merely to dismiss a stale warning without reviewing the sidecar. Seed mode skips both `.impeccable/design.json` and this command.
+
 ```json
 {
   "schemaVersion": 2,
@@ -180,9 +188,9 @@ For projects with no visual system yet, produce a user-chosen directional scaffo
 
 1. Ensure `PRODUCT.md` exists (complete [init.md](init.md) first if missing). Load [new-work.md](new-work.md), use the user's named first surface (or ask what they want to build first), and run **Create or replace the visual world** and **Commit the world** (skip asking again if `new-work` already completed the workshop this session; structured simulated users receive the same choice). Stop before implementation.
 2. Write minimal frontmatter (`name` and `description` only; skip `.impeccable/design.json`) and lead the body with:
-   `<!-- SEED: established with the user before implementation; re-run /impeccable document once there's code to capture the actual tokens and components. -->`
+   `<!-- SEED: established with the user before implementation; re-run /skill:impeccable document once there's code to capture the actual tokens and components. -->`
 3. Use canonical sections: put the visual world thesis, material character, imagery stance, and motion grammar in **Overview** (keep first-surface composition in its surface brief); mark unresolved colors and fonts `[to be resolved during implementation]`; state **Layout**, **Elevation & Depth**, and **Shapes** as directional invariants; omit **Components**; record confirmed durable guardrails in **Do's and Don'ts**.
-4. Show the seed `DESIGN.md`, note it is a seed, and advise rerunning `/impeccable document` once code exists.
+4. Show the seed `DESIGN.md`, note it is a seed, and advise rerunning `/skill:impeccable document` once code exists.
 
 ## Style guidelines
 
