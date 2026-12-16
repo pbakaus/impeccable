@@ -992,11 +992,18 @@ describe('agent session', () => {
       assert.equal(shown.badge, '');
 
       // Even if a side panel was open on the original tab (tab 3), moving to a new site on the agent's own tab
-      // (tab 11, where no tab-scoped side panel is open) must still open a focused approval popup.
+      // (tab 11, where no tab-scoped side panel is open) must still open a focused approval popup, preserving
+      // negative desktop coordinates on monitors left of or above the primary display.
+      const prevWinGet = chrome.windows.get;
+      chrome.windows.get = async () => ({ focused: true, state: 'normal', left: -1400, top: -900, width: 1400, height: 900 });
       panel.windows = [{ windowId: 1, tabId: 3 }];
       const popupsBeforeSecond = shown.popups.length;
       const secondAsk = call('browser_act', { op: 'goto', url: 'https://second.example/' });
       await until(() => current().ask?.kind === 'site' && shown.popups.length > popupsBeforeSecond, 'approval popup on second site');
+      chrome.windows.get = prevWinGet;
+      const secondPopup = shown.popups.at(-1);
+      assert.equal(secondPopup.left, -920, 'preserves negative secondary-monitor X coordinate');
+      assert.equal(secondPopup.top, -680, 'preserves negative secondary-monitor Y coordinate');
       assert.deepEqual(await press('no'), { ok: true });
       const secondRes = await secondAsk;
       assert.equal(secondRes.isError, true);

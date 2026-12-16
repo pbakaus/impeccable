@@ -328,8 +328,8 @@ function markAsk(host) {
       && Number.isFinite(parent.width) && Number.isFinite(parent.height);
     const bounds = hasBounds
       ? {
-          left: Math.max(0, Math.round(parent.left + (parent.width - POPUP_W) / 2)),
-          top: Math.max(0, Math.round(parent.top + (parent.height - POPUP_H) / 2)),
+          left: Math.round(parent.left + (parent.width - POPUP_W) / 2),
+          top: Math.round(parent.top + (parent.height - POPUP_H) / 2),
         }
       : {};
     const win = await Promise.resolve(chrome.windows.create({
