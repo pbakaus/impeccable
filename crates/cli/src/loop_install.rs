@@ -226,8 +226,8 @@ fn executable(app: &Path) -> Result<PathBuf> {
 
 const RUNNING: &str =
     "Impeccable Loop didn't quit. Quit it yourself, then run npx impeccable loop update again.";
-/// How long `loop update` waits for a running Loop to quit.
-const QUIT_WAIT: Duration = Duration::from_secs(10);
+/// How long a replacing install or update waits for a running Loop to quit (shorter under unit tests).
+const QUIT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
 /// The pids whose executable is exactly this bundle's, never another app's: matched by
 /// canonical path, not by name or bundle id (a development build shares the id).
@@ -286,7 +286,86 @@ fn quit_running_with(app: &Path, wait: Duration, signal: i32) -> Result<()> {
     }
 }
 
-fn swap(staged: &Path, app: &Path, backup: &Path, update: bool) -> Result<()> {
+/// Put `staged` in place of `app`. Replacing, the new bundle is first moved next to the old one (same folder, so
+/// the exchange never moves a bundle to another parent), then the two are exchanged in one atomic step: at every
+/// moment `app` is either the whole old bundle or the whole new one. The old bundle, left under the incoming
+/// name, is removed; one a crash leaves there is swept with the stage folders on the next run. A volume that
+/// can't exchange falls back to [`swap_two_step`].
+fn swap(staged: &Path, app: &Path, backup: &Path, replacing: bool) -> Result<()> {
+    if !replacing {
+        return swap_two_step(staged, app, backup, false);
+    }
+    let incoming = app.with_file_name(format!(".impeccable-loop-incoming-{}.app", std::process::id()));
+    fs::rename(staged, &incoming)
+        .map_err(|e| swap_error(&e, app))?;
+    match exchange(&incoming, app) {
+        // The old bundle now sits at `incoming`. Left there it would be a second copy of Loop (one bundle id, one
+        // Keychain item), so a failure to delete it is said, and the next run sweeps it before anything else.
+        Ok(()) => fs::remove_dir_all(&incoming).map_err(|e| {
+            format!(
+                "Loop installed, but the old copy at {} couldn't be removed: {e}. Delete it in Finder.",
+                incoming.display()
+            )
+        }),
+        Err(e) if exchange_unsupported(&e) => {
+            let result = swap_two_step(&incoming, app, backup, true);
+            if result.is_err() {
+                let _ = fs::remove_dir_all(&incoming);
+            }
+            result
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&incoming);
+            Err(swap_error(&e, app))
+        }
+    }
+}
+
+/// A failed swap leaves the old Loop as it was; say so, and name the fix when macOS refused the change.
+fn swap_error(e: &std::io::Error, app: &Path) -> String {
+    let mut said = format!("Loop swap failed; the old app at {} is untouched: {e}", app.display());
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        said.push_str(
+            "\nmacOS didn't let this terminal change the app. Allow it under System Settings > Privacy & Security > App Management, or move the app yourself in Finder, then run this again. If Loop was open, open it again from there in the meantime.",
+        );
+    }
+    said
+}
+
+/// Atomically exchange two paths on the same volume (`renamex_np` with `RENAME_SWAP`).
+#[cfg(target_os = "macos")]
+fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    };
+    let (a, b) = (c(a)?, c(b)?);
+    // SAFETY: both are NUL-terminated paths that outlive the call.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn exchange_unsupported(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+        return true;
+    }
+    e.kind() == std::io::ErrorKind::Unsupported
+}
+
+/// The move-aside swap, for a volume without an atomic exchange: the old app goes to `backup`, the new one takes
+/// its place, and a failure puts the old one back. A crash between the two renames leaves `backup`, which the
+/// next run restores under the lock before anything else.
+fn swap_two_step(staged: &Path, app: &Path, backup: &Path, update: bool) -> Result<()> {
     if update {
         fs::rename(app, backup).map_err(|e| format!("Cannot move old Loop aside: {e}"))?;
     }
@@ -906,6 +985,133 @@ pub(crate) fn installed_app(io: &Io) -> Option<std::path::PathBuf> {
         .map(|(_, app)| app)
 }
 
+/// The installed Loop against the release about to replace it.
+#[derive(Debug, PartialEq)]
+enum Installed {
+    Older,
+    Same,
+    Keep(Keep),
+}
+
+/// An installed Loop that is never replaced by a pinned release.
+#[derive(Debug, PartialEq)]
+enum Keep {
+    /// A later release than the one this engine pins.
+    Newer(Version),
+    /// A development or staging build: a version with a pre-release or build suffix, or not X.Y.Z at all.
+    Build(String),
+    /// No version could be read from the bundle.
+    Unreadable,
+    /// A build packaged for another server (staging or a local rehearsal), whatever its version says.
+    Channel(String),
+}
+
+impl Keep {
+    fn describe(&self, apps: &Path, pinned: &Version) -> String {
+        match self {
+            Keep::Newer(v) => format!(
+                "Loop {v} in {} is newer than the release this version of Impeccable installs ({pinned})",
+                apps.display()
+            ),
+            Keep::Build(v) => format!(
+                "The Loop in {} is a development or staging build ({v}), not a release",
+                apps.display()
+            ),
+            Keep::Unreadable => format!(
+                "The version of the Loop in {} can't be read",
+                apps.display()
+            ),
+            Keep::Channel(server) => format!(
+                "The Loop in {} is a staging or test build (for {server}), not a release",
+                apps.display()
+            ),
+        }
+    }
+}
+
+/// The server a production Loop is packaged for (its `ImpeccableServer`). Staging builds carry the staging API and
+/// rehearsal builds a local one, with plain X.Y.Z versions (staging's are dates, 26.1216.1959), so the version alone
+/// can't tell them apart.
+const PRODUCTION_SERVER: &str = "https://api.impeccable.style";
+
+/// Only a production release (X.Y.Z, and packaged for the production server when the bundle says) no newer than
+/// `pinned` may be replaced; anything else is kept.
+fn compare_installed(text: Option<&str>, server: Option<&str>, pinned: &Version) -> Installed {
+    if let Some(server) = server.map(str::trim) {
+        if server.trim_end_matches('/') != PRODUCTION_SERVER {
+            return Installed::Keep(Keep::Channel(server.to_string()));
+        }
+    }
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Installed::Keep(Keep::Unreadable);
+    };
+    match crate::loop_connect::loop_version(text) {
+        Some(v) if v > *pinned => Installed::Keep(Keep::Newer(v)),
+        Some(v) if v == *pinned => Installed::Same,
+        Some(_) => Installed::Older,
+        None => Installed::Keep(Keep::Build(text.to_string())),
+    }
+}
+
+const SELF_UPDATING: &str = "Loop is finishing an update of its own right now, so it was left as it is. Wait a minute, then run this again.";
+
+/// Loop updates itself without this lock: its helper stages under `.Impeccable Loop.update` beside the app, holds
+/// `helper.lock` while it swaps, and writes `awaiting` while it watches the new build. Either one touched in the last
+/// 180 s means it is mid-update (the app's own `settling` test); quitting or swapping then would race its moves.
+fn self_update_settling(apps: &Path) -> bool {
+    let folder = apps.join(".Impeccable Loop.update");
+    ["awaiting", "helper.lock"].iter().any(|name| {
+        fs::symlink_metadata(folder.join(name))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|made| SystemTime::now().duration_since(made).ok().or(Some(Duration::ZERO)))
+            .is_some_and(|age| age < Duration::from_secs(180))
+    })
+}
+
+/// Whether this account may create and rename entries in `dir`.
+fn writable(dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: a NUL-terminated path that outlives the call.
+        unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        true
+    }
+}
+
+/// What to do when the folder holding Loop can't be changed from this account. Never a command that asks for an
+/// administrator's password: Finder asks for it itself, and an administrator account needs none.
+fn no_write(
+    apps: &Path,
+    app: &Path,
+    update: bool,
+    replacing: bool,
+    env: &std::collections::HashMap<String, String>,
+) -> String {
+    let cmd = impeccable_account::cli_command(env, if update { "loop update" } else { "loop install" });
+    let install_cmd = impeccable_account::cli_command(env, "loop install");
+    if replacing && app.exists() {
+        format!(
+            "Couldn't write to {} (permission denied), so Loop was left as it is. Delete {} in Finder (it asks for an administrator's password), then run {install_cmd} to put a fresh copy in ~/Applications. Or run {cmd} from an administrator account.",
+            apps.display(),
+            app.display()
+        )
+    } else {
+        format!(
+            "Couldn't write to {} (permission denied). Make sure ~/Applications belongs to you, then run {cmd} again.",
+            apps.display()
+        )
+    }
+}
+
 /// `loop install` with Loop already there: nothing to do, so it succeeds, and opens the
 /// app as an install would (unless `--no-open`).
 /// Opens the installed app (unless `--no-open`). Called only under the install lock, so
@@ -1010,8 +1216,16 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         .filter(|d| d.is_dir() && !same_dir(d, &home_apps))
         .map(|d| install_lock(&d))
         .transpose()?;
-    // Under the lock, recover any interrupted swap in either Applications folder before discovery.
+    // Under the lock, recover any interrupted swap in either Applications folder before discovery, and remove an old
+    // bundle an exchange left beside the new one (a second copy of Loop otherwise).
     for dir in candidate_apps_dirs(io) {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".impeccable-loop-incoming-") && name.ends_with(".app") {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
         let candidate = dir.join(APP);
         let backup = dir.join(".impeccable-loop-previous.app");
         if backup.exists() {
@@ -1023,11 +1237,43 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         }
     }
     let helper = |app: &Path| app.join("Contents/MacOS/loop-hook");
+    // Read once, under the lock: which Loop is installed, and whether macOS refuses to open it. `install` replaces
+    // only a Loop macOS blocks (its helper still quarantined); a healthy one is left alone.
+    let found = installed_app(io);
     let blocked_install = !update
-        && installed_app(io).is_some_and(|app| crate::loop_connect::blocked(&helper(&app)));
+        && found
+            .as_ref()
+            .is_some_and(|app| crate::loop_connect::blocked(&helper(app)));
     if !update && !blocked_install {
-        if let Some(app) = installed_app(io) {
-            return already_installed(&app, no_open, &io.env);
+        if let Some(app) = &found {
+            return already_installed(app, no_open, &io.env);
+        }
+    }
+    // Two copies of Loop (one in each Applications folder) share a bundle id and fight over one Keychain item, which
+    // breaks sign-in. Never replace one while the other is there (install over a blocked copy, or update); say which
+    // to remove.
+    if update || blocked_install {
+        let copies: Vec<PathBuf> = candidate_apps_dirs(io)
+            .into_iter()
+            .map(|dir| dir.join(APP))
+            .filter(|app| app.exists())
+            .collect();
+        if copies.len() > 1 {
+            let cmd = impeccable_account::cli_command(&io.env, if update { "loop update" } else { "loop install" });
+            let list = copies
+                .iter()
+                .map(|c| format!("  {}", c.display()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let blocking = found
+                .as_deref()
+                .filter(|app| crate::loop_connect::blocked(&helper(app)))
+                .and_then(Path::parent)
+                .map(|dir| format!("macOS is blocking the one in {}. ", dir.display()))
+                .unwrap_or_default();
+            return Err(format!(
+                "There are two copies of Impeccable Loop on this Mac:\n{list}\n{blocking}Two copies break signing in to Loop, so neither was changed. Delete the copy you don't use (in Finder), then run {cmd} again."
+            ));
         }
     }
     let pins = parse_pins(manifest)?;
@@ -1042,7 +1288,8 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     })?;
     let replacing = update || blocked_install;
     let apps = if replacing {
-        installed_app(io)
+        found
+            .as_deref()
             .and_then(|app| app.parent().map(Path::to_path_buf))
             .or_else(|| {
                 candidate_apps_dirs(io)
@@ -1086,26 +1333,58 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     }
     // macOS refuses a quarantined Loop; a fresh copy of the same release carries no flag.
     let was_blocked = replacing && crate::loop_connect::blocked(&helper(&app));
-    if update {
-        let installed = plist(&app, "CFBundleShortVersionString")?;
-        if installed == version.to_string() && !was_blocked {
-            return Ok(format!("Loop {version} is already current.\n"));
+    if blocked_install && !was_blocked {
+        return already_installed(&app, no_open, &io.env);
+    }
+    if replacing {
+        if self_update_settling(&apps) {
+            return Err(SELF_UPDATING.into());
         }
-        // Never replace a newer build (a local or later one) with an older pinned release.
-        if Version::parse(&installed).is_ok_and(|v| v > *version) {
-            return Ok(format!(
-                "Loop {installed} is newer than the newest pinned release ({version}); nothing to update.\n"
-            ));
+        let installed = plist(&app, "CFBundleShortVersionString").ok();
+        let server = plist(&app, "ImpeccableServer").ok();
+        match compare_installed(installed.as_deref(), server.as_deref(), version) {
+            Installed::Same if update && !was_blocked => {
+                return Ok(format!("Loop {version} is already current.\n"));
+            }
+            Installed::Same | Installed::Older => {}
+            // Never replace a newer, a development or an unreadable build with a pinned release.
+            Installed::Keep(Keep::Newer(v)) if !was_blocked => {
+                return Ok(format!(
+                    "Loop {v} is newer than the newest pinned release ({version}); nothing to update.\n"
+                ));
+            }
+            Installed::Keep(keep) => {
+                let what = keep.describe(apps.as_path(), version);
+                if !was_blocked {
+                    return Ok(format!("{what}, so it is left as it is; nothing to update.\n"));
+                }
+                let install_cmd = impeccable_account::cli_command(&io.env, "loop install");
+                return Err(format!(
+                    "{what}, so it is left as it is. macOS is blocking it, so your agents won't wake. Update Impeccable to get a newer Loop release, or delete {} (in Finder) and run {install_cmd} for Loop {version}.",
+                    app.display()
+                ));
+            }
         }
         // A running Loop is asked to quit only once the new build is downloaded and
         // verified, just before the swap, so a failed download leaves it running.
+    }
+    // Checked before anything is downloaded or quit, so a folder this account can't change is reported with
+    // what to do, never half-done, and nothing asks for an administrator's password.
+    if !writable(&apps) {
+        return Err(no_write(&apps, &app, update, replacing, &io.env));
     }
     let base = io
         .env("IMPECCABLE_DOWNLOAD_BASE")
         .filter(|s| !s.is_empty())
         .unwrap_or(BASE);
     secure_url(base, false)?;
-    let stage = Stage::new(&apps)?;
+    let stage = Stage::new(&apps).map_err(|e| {
+        if e.contains("permission denied") {
+            no_write(&apps, &app, update, replacing, &io.env)
+        } else {
+            e
+        }
+    })?;
     let zip = stage.0.join("loop.zip");
     download(
         &format!(
@@ -1131,6 +1410,10 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         return Err("Loop bundle version does not match its release.".into());
     }
     if replacing {
+        // Again just before quitting: the download took a while, and Loop's updater may have started meanwhile.
+        if self_update_settling(&apps) {
+            return Err(SELF_UPDATING.into());
+        }
         quit_running(&app, QUIT_WAIT).map_err(|e| {
             if e == RUNNING {
                 let cmd = impeccable_account::cli_command(

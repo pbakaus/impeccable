@@ -2639,7 +2639,11 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   while holding the install lock (waiting up to 2 s for it, else `Another Loop install
   or update is in progress.` and exit 1), so it never restarts a Loop an update is
   replacing. A launch that fails adds `Couldn't open Loop (<why>). Open it from <path>.`
-  and still exits 0.
+  and still exits 0. An installation macOS blocks (as `loop status`'s `blocked`: the
+  helper's quarantine flag without the user-approved bit) is instead replaced in place,
+  in whichever Applications folder holds it, exactly as `loop update` replaces a blocked
+  app below, and says `Reinstalled Loop <version> in <path>.`; the didn't-quit message
+  then names `loop install`.
 - `impeccable loop update [--no-open]` replaces an installed app with the highest
   pinned version. An already current app exits 0, unless macOS blocks it (as
   `loop status`'s `blocked`): then the same release is downloaded again and swapped
@@ -2648,6 +2652,26 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   once the new build is downloaded and verified, waiting up to 10 s; one still running
   keeps the old app and exits non-zero with `Impeccable Loop didn't quit. Quit it
   yourself, then run impeccable loop update again.` The updated Loop reopens unless `--no-open`.
+- Replacing (update, or install over a blocked app) never downgrades: only an installed
+  plain release `X.Y.Z` no newer than the target, packaged for production (an
+  `ImpeccableServer` in its Info.plist, when present, of `https://api.impeccable.style`),
+  is replaced. A newer release, a development, staging or rehearsal build (another
+  `ImpeccableServer`, a pre-release or build suffix, or not `X.Y.Z`) or an unreadable
+  version is left as it is: update exits 0 saying so when the app is not
+  blocked, and install and update exit non-zero naming what to do when it is. A folder
+  this account can't write is reported before anything is downloaded or quit, with the
+  steps to take (never `sudo`). The swap exchanges the old and new bundles in one atomic
+  step (`renamex_np` with `RENAME_SWAP`); a volume without it falls back to moving the
+  old app aside, which the next run restores if interrupted; an old bundle left beside
+  the new one is removed by the next run before anything else, so no second copy stays. Only the `.app` bundle is
+  changed, never Loop's settings, Application Support folder or Keychain. Replacing
+  never runs while a second copy sits in the other Applications folder (two copies
+  share a bundle id and one Keychain item, which breaks sign-in): it lists both, changes
+  neither, and exits non-zero. Nor while Loop's own updater is mid-update
+  (`.Impeccable Loop.update/helper.lock` or `awaiting` beside the app, touched in the
+  last 180 s): checked before downloading and again before quitting, it exits non-zero
+  with `Loop is finishing an update of its own right now, so it was left as it is. Wait
+  a minute, then run this again.`
 - **The agents' server (REN-2507):** every agent's `impeccable` entry is the local server,
   `<IMPECCABLE_HOME>/bin/mcp mcp` with `env: {IMPECCABLE_ACCOUNT_URL: <account>}`, in the shape
   its own CLI writes: Claude `{type: "stdio", command, args, env}` (`claude mcp add-json --scope
