@@ -2036,3 +2036,166 @@ fn login_auth_only_streams_single_url_and_skips_install_pro_mcp_and_followups() 
     assert_eq!(fake.hits("/cli/v1/manifest"), 0);
     assert_eq!(fake.hits("/cli/v1/setup"), 0);
 }
+
+#[test]
+fn concept_seed_uses_authenticated_pro_roll_and_never_sends_bearer_to_custom_api_url() {
+    // Catches: signed-in Pro users rolling only public worlds because
+    // concept-seed called https://impeccable.style/api/roll without Bearer auth,
+    // and verifies IMPECCABLE_API_URL overrides stay anonymous with zero Bearer header.
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.entitled = true;
+        k.worlds = true;
+    }
+    let mut env = fake.env("concept-seed-pro-roll");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    env.insert("IMPECCABLE_NO_STALENESS_CHECK".into(), "1".into());
+    env.insert("DO_NOT_TRACK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("PRODUCT.md"), "# Product\n\n## Users\n\nEngineers.\n").unwrap();
+    env.insert(
+        "IMPECCABLE_CATALOG_DIR".into(),
+        project.join("no-local-catalog").to_string_lossy().into_owned(),
+    );
+
+    // Sign in as entitled Pro user with worlds:read scope.
+    let mut child = impeccable(&env, &["login", "--auth-only", "--no-browser"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+
+    // 1. No IMPECCABLE_API_URL override -> calls GET <issuer>/v1/worlds/roll with Bearer token
+    //    and outputs the Pro world with its -sm.webp card URLs.
+    let out = impeccable(&env, &["concept-seed", "--scope", "direction", "--from", "pro-roll-key"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("airbrushed-night-garden-stage-poster"), "{stdout}");
+    assert!(stdout.contains("airbrushed-night-garden-stage-poster-sm.webp"), "{stdout}");
+    let rolls = fake.record.lock().unwrap().world_rolls.clone();
+    assert_eq!(rolls.len(), 1);
+    assert!(rolls[0].3, "must send Authorization: Bearer to account issuer");
+    assert_eq!(rolls[0].2.as_deref(), Some("off"), "DO_NOT_TRACK=1 must send X-Impeccable-Telemetry: off");
+
+    // 2. Explicit IMPECCABLE_API_URL override -> hits custom host anonymously with NO Authorization header
+    //    and 0 additional hits to the account issuer.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let saw_auth = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_auth_srv = saw_auth.clone();
+    let srv = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if line.to_ascii_lowercase().starts_with("authorization:") {
+                saw_auth_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let body = serde_json::json!({
+            "poolRevision": "abcdef012345",
+            "approvedCount": 306,
+            "catalogCount": 564,
+            "challengers": [{
+                "id": "custom-anon-world",
+                "form": "Custom Anon World",
+                "spark": "Custom spark",
+                "system": ["Rule"],
+                "webLeverage": "Web",
+            }],
+            "compositions": [],
+        })
+        .to_string();
+        use std::io::Write;
+        write!(
+            &stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    let mut custom_env = env.clone();
+    custom_env.insert("IMPECCABLE_API_URL".into(), format!("http://127.0.0.1:{port}/api"));
+    let out2 = impeccable(&custom_env, &["concept-seed", "--scope", "direction", "--from", "custom-roll-key"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    srv.join().unwrap();
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(out2.status.success(), "{stdout2}");
+    assert!(stdout2.contains("custom-anon-world"), "{stdout2}");
+    assert!(!saw_auth.load(std::sync::atomic::Ordering::SeqCst), "Bearer token must NEVER be sent to IMPECCABLE_API_URL");
+    assert_eq!(fake.hits("/v1/worlds/roll"), 1, "account issuer must not be called when IMPECCABLE_API_URL is overridden");
+
+    // 3. Expired access token refreshes via detached design-refresh within budget and serves Pro worlds.
+    let expire_token = || {
+        let account = impeccable_account::config::Account::from_env(&env).unwrap();
+        let store = impeccable_account::store::Store::new(&account);
+        let lock = store.lock().unwrap();
+        let state = store.state().unwrap();
+        let mut secret = store.secret(&state).unwrap();
+        secret.access_expires_at = 0;
+        store.save(&lock, &state, &secret).unwrap();
+        state.generation
+    };
+    let gen_before_fast = expire_token();
+    let token_hits_before = fake.hits("/oauth/token");
+    let out3 = impeccable(&env, &["concept-seed", "--scope", "direction", "--from", "refresh-roll-key"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let stdout3 = String::from_utf8_lossy(&out3.stdout);
+    assert!(out3.status.success(), "{stdout3}");
+    assert!(stdout3.contains("airbrushed-night-garden-stage-poster-sm.webp"), "{stdout3}");
+    assert_eq!(fake.hits("/oauth/token"), token_hits_before + 1);
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    assert!(impeccable_account::store::Store::new(&account).state().unwrap().generation > gen_before_fast);
+
+    // 4. Slow refresh stays bounded by the caller's auth window while the detached worker completes rotation.
+    let gen_before_slow = expire_token();
+    let gate = fake.hold("/oauth/token");
+    let mut slow_env = env.clone();
+    slow_env.insert("IMPECCABLE_API_TIMEOUT".into(), "800".into());
+    // Fail anonymous fallback locally so the test never touches external hosts.
+    slow_env.insert("HTTPS_PROXY".into(), "http://127.0.0.1:9".into());
+    slow_env.insert("NO_PROXY".into(), "127.0.0.1,localhost".into());
+    let started = std::time::Instant::now();
+    let out4 = impeccable(&slow_env, &["concept-seed", "--scope", "direction", "--from", "slow-roll-key"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(out4.status.success(), "{}", String::from_utf8_lossy(&out4.stderr));
+    assert!(
+        elapsed < std::time::Duration::from_secs(4),
+        "slow refresh must stay within roll budget, took {elapsed:?}"
+    );
+    // Release the held refresh and confirm the detached child finishes saving the rotated token.
+    gate.open();
+    let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut rotated = false;
+    while std::time::Instant::now() < wait_until {
+        if let Some(st) = impeccable_account::store::Store::new(&account).state() {
+            if st.generation > gen_before_slow {
+                rotated = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(rotated, "detached refresh must complete rotation and persist new generation");
+}
