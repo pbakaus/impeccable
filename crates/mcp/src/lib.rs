@@ -447,9 +447,9 @@ pub fn serve_limited(
                                     Some(std::path::Path::new(&home).join("Library/Application Support/Impeccable Reviews/Loop"))
                                 });
                             let session = here.and_then(|(env, _)| claims::current_session(env));
-                            let default_from = named_from
+                            let default_from = attach_from
                                 .as_deref()
-                                .or(attach_from.as_deref())
+                                .or(named_from.as_deref())
                                 .or(agent.as_deref());
                             let reply = attach::handle(
                                 &request,

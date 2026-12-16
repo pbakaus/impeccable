@@ -261,6 +261,25 @@ fn loop_attach_writes_locally_merges_replaces_clears_and_never_contacts_upstream
     assert!(!file_path.exists());
     assert!(up.calls.lock().unwrap().is_empty());
 
+    // Calling loop.post as "A", then loop.attach as "B", then loop.attach clear without `from` clears "B" (not "A").
+    let replies4 = run_session(
+        up.clone(),
+        &home,
+        &cwd,
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "claude-code" } } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "loop.post", "arguments": { "from": "agent-a", "title": "t" } } }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "loop.attach", "arguments": { "from": "agent-b", "hosts": ["staging.example.com"] } } }),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "loop.attach", "arguments": { "clear": true } } }),
+        ],
+    );
+    let r3 = replies4.iter().find(|r| r["id"] == 3).unwrap();
+    let r4 = replies4.iter().find(|r| r["id"] == 4).unwrap();
+    assert_eq!(r3["result"]["isError"], json!(false));
+    assert_eq!(r4["result"]["isError"], json!(false));
+    let b_file = dir.join(attach::Key::Label("agent-b".into()).file_name().unwrap());
+    assert!(!b_file.exists(), "clear without `from` should clear the latest explicit attach label");
+
     let _ = std::fs::remove_dir_all(&home);
 }
 
