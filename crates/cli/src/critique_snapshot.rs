@@ -620,8 +620,8 @@ fn parse_priority_issues(md: &str) -> Vec<PriorityIssue> {
         } else {
             rest_first.to_string()
         };
-        // Handle `- **[F1 · P1] What**: Actual title` format from critique.md
-        if title.eq_ignore_ascii_case("what") {
+        // Handle `- **[F1 · P1] What:** Actual title` and `- **[F1 · P1] What**: Actual title` formats from critique.md
+        if title.trim_end_matches(':').eq_ignore_ascii_case("what") {
             let first_rest_line = rest_first
                 .trim_start_matches(':')
                 .trim()
@@ -818,32 +818,29 @@ pub fn render_block_md(md: &str) -> String {
             continue;
         }
         // Pipe table
-        if trimmed.starts_with('|') && i + 1 < lines.len() && lines[i + 1].trim().starts_with('|') {
+        if is_table_start(&lines, i) {
             let header = parse_table_cells(trimmed);
-            let next_cells = parse_table_cells(lines[i + 1]);
-            if is_separator_row(&next_cells) {
-                i += 2;
-                out.push_str("<div class=\"cs-table-wrap\"><table class=\"cs-table\"><thead><tr>");
-                for h in &header {
-                    out.push_str("<th>");
-                    out.push_str(&render_inline_md(h));
-                    out.push_str("</th>");
-                }
-                out.push_str("</tr></thead><tbody>");
-                while i < lines.len() && lines[i].trim().starts_with('|') {
-                    let row = parse_table_cells(lines[i]);
-                    out.push_str("<tr>");
-                    for cell in &row {
-                        out.push_str("<td>");
-                        out.push_str(&render_inline_md(cell));
-                        out.push_str("</td>");
-                    }
-                    out.push_str("</tr>");
-                    i += 1;
-                }
-                out.push_str("</tbody></table></div>");
-                continue;
+            i += 2;
+            out.push_str("<div class=\"cs-table-wrap\"><table class=\"cs-table\"><thead><tr>");
+            for h in &header {
+                out.push_str("<th>");
+                out.push_str(&render_inline_md(h));
+                out.push_str("</th>");
             }
+            out.push_str("</tr></thead><tbody>");
+            while i < lines.len() && lines[i].trim().starts_with('|') {
+                let row = parse_table_cells(lines[i]);
+                out.push_str("<tr>");
+                for cell in &row {
+                    out.push_str("<td>");
+                    out.push_str(&render_inline_md(cell));
+                    out.push_str("</td>");
+                }
+                out.push_str("</tr>");
+                i += 1;
+            }
+            out.push_str("</tbody></table></div>");
+            continue;
         }
         // Blockquote
         if trimmed.starts_with("> ") || trimmed == ">" {
@@ -898,6 +895,7 @@ pub fn render_block_md(md: &str) -> String {
             continue;
         }
         // Paragraph
+        let start_i = i;
         let mut para = Vec::new();
         while i < lines.len() {
             let t = lines[i].trim();
@@ -908,7 +906,8 @@ pub fn render_block_md(md: &str) -> String {
                 || t.starts_with("- ")
                 || t.starts_with("* ")
                 || t.starts_with("> ")
-                || t.starts_with('|')
+                || t == ">"
+                || is_table_start(&lines, i)
                 || is_ordered_item(t)
             {
                 break;
@@ -920,9 +919,27 @@ pub fn render_block_md(md: &str) -> String {
             out.push_str("<p>");
             out.push_str(&render_inline_md(&para.join(" ")));
             out.push_str("</p>");
+        } else if i == start_i {
+            // Defensive guarantee: every outer loop pass must advance.
+            out.push_str("<p>");
+            out.push_str(&render_inline_md(trimmed));
+            out.push_str("</p>");
+            i += 1;
         }
     }
     out
+}
+
+fn is_table_start(lines: &[&str], idx: usize) -> bool {
+    if idx + 1 >= lines.len() {
+        return false;
+    }
+    let cur = lines[idx].trim();
+    let next = lines[idx + 1].trim();
+    if !cur.starts_with('|') || !next.starts_with('|') {
+        return false;
+    }
+    is_separator_row(&parse_table_cells(next))
 }
 
 fn is_ordered_item(trimmed: &str) -> bool {
@@ -1050,5 +1067,36 @@ slug: site-pages-index-astro
         assert!(!html.contains("href=\"javascript:"));
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("href=\"https://impeccable.style\""));
+    }
+
+    #[test]
+    fn unfinished_pipe_table_renders_as_text_without_hanging() {
+        let html = render_block_md("Intro line.\n| unfinished table\nTrailing line.");
+        assert!(html.contains("Intro line."));
+        assert!(html.contains("| unfinished table"));
+        assert!(html.contains("Trailing line."));
+    }
+
+    #[test]
+    fn bullet_priority_issue_with_what_colon_preserves_actual_title() {
+        let md = r#"---
+target: demo.html
+total_score: 24
+max_score: 40
+---
+
+## Priority Issues
+
+- **[F1 · P1] What:** Navigation contrast drops below 3:1
+  - **Why it matters:** Links are unreadable on paper.
+  - **Fix:** Darken nav text to ink.
+"#;
+        let s = parse_snapshot_str(md, "what.md");
+        assert_eq!(s.priority_issues.len(), 1);
+        assert_eq!(s.priority_issues[0].finding_id.as_deref(), Some("F1"));
+        assert_eq!(s.priority_issues[0].severity, "P1");
+        assert_eq!(s.priority_issues[0].title, "Navigation contrast drops below 3:1");
+        assert!(s.priority_issues[0].why.contains("unreadable"));
+        assert!(s.priority_issues[0].fix.contains("Darken nav text"));
     }
 }

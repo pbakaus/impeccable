@@ -122,7 +122,7 @@ Declare the method on the first line:
 | 10 | Help and Documentation | ? | |
 | **Total** | | **??/[applicable max]** | **[Rating band]** |
 
-Applicable maximum is 4 × scored heuristics (never print `/40` over a partial set). Score honestly: 4 means genuinely excellent; most real interfaces land between 20 and 32/40. On Persuade/Experience surfaces, mark heuristics 7, 10, or any genuinely inapplicable heuristic `n/a` with a one-line reason, renormalizing total and band (e.g. **24/32**) and recording `max_score` and `na_heuristics`.
+Applicable maximum is 4 × scored heuristics (never print `/40` over a partial set). Score honestly: 4 means genuinely excellent; most real interfaces land between 20 and 32/40. On Persuade/Experience surfaces, heuristics 7, 10, or any genuinely inapplicable heuristic may be marked `n/a` with a one-line reason, renormalizing total and band (e.g. **24/32**) and recording `max_score` and `na_heuristics`.
 
 #### Design Specificity Verdict
 

@@ -401,16 +401,18 @@ fn build_defects_from_evidence(
         if !seen.insert((f.antipattern.clone(), selector.clone())) {
             continue;
         }
-        let rect = ev
+        let anchor_rect = ev
+            .page_anchors
+            .get(idx)
+            .and_then(|a| a.get("rect"))
+            .and_then(|v| rect_from_value(v, origin_x));
+        let el_rect = ev
             .element_rects
             .get(&selector)
-            .and_then(|v| rect_from_value(v, origin_x))
-            .or_else(|| {
-                ev.page_anchors
-                    .get(idx)
-                    .and_then(|a| a.get("rect"))
-                    .and_then(|v| rect_from_value(v, origin_x))
-            });
+            .and_then(|v| rect_from_value(v, origin_x));
+        // Prefer the finding's specific page anchor when present (e.g. a page-level finding
+        // whose selector is `body` but whose anchor points at the offending element).
+        let rect = anchor_rect.or(el_rect);
 
         // Always produce a tight 1:1 crop around the flagged element — never dump a
         // full 1440x900 viewport into a defect card.
@@ -477,6 +479,13 @@ fn crop_from_element_shot(es: &impeccable_browser::ElementShot) -> Option<String
     encode_data_url(&cropped, MAX_CROP_WIDTH).ok()
 }
 
+fn check_evidence_validity(label: &str, ev: &Evidence) -> Result<(), String> {
+    if let Some(msg) = ev.validity.as_ref().and_then(|v| v.error_message()) {
+        return Err(format!("{label} blocked: {msg}"));
+    }
+    Ok(())
+}
+
 fn capture_viewport_stage(
     browser: &mut Browser,
     url: &str,
@@ -499,6 +508,7 @@ fn capture_viewport_stage(
 
     let (findings, ev) = detect_url_evidence(browser, url, &opts, "load", 200, &req)
         .map_err(|e| format!("Visual capture ({vp_name}) failed: {}", e.message))?;
+    check_evidence_validity(&format!("Visual capture ({vp_name})"), &ev)?;
 
     let (full_img, origin_x) = match decode_evidence_screenshot(&ev)? {
         Some(pair) => pair,
@@ -551,6 +561,7 @@ fn capture_viewport_stage(
     if let Some(a_url) = after_url {
         let (after_findings, after_ev) = detect_url_evidence(browser, a_url, &opts, "load", 200, &req)
             .map_err(|e| format!("After capture ({vp_name}) failed: {}", e.message))?;
+        check_evidence_validity(&format!("After capture ({vp_name})"), &after_ev)?;
         let after_shot = decode_evidence_screenshot(&after_ev)?;
         if let Some((ref a_img, a_ox)) = after_shot {
             let a_fold_h = a_img.height.min(vp_h as usize).max(1);
@@ -904,12 +915,12 @@ fn render_html_sheet(
   </div>
   <div class="cs-lens-bar">
     <div class="cs-tabs" role="tablist" aria-label="Perception lens">
-      <button type="button" role="tab" class="cs-tab is-active" data-lens="original" aria-selected="true">Original</button>
-      <button type="button" role="tab" class="cs-tab" data-lens="squint" aria-selected="false">Squint</button>
-      <button type="button" role="tab" class="cs-tab" data-lens="notan" aria-selected="false">Notan</button>
-      <button type="button" role="tab" class="cs-tab" data-lens="weight" aria-selected="false">Weight</button>
-      <button type="button" role="tab" class="cs-tab" data-lens="deuteranopia" aria-selected="false">Colour-blind</button>
-      <button type="button" role="tab" class="cs-tab" data-lens="older" aria-selected="false">Older eyes</button>
+      <button type="button" role="tab" class="cs-tab is-active" data-lens="original" aria-selected="true" tabindex="0">Original</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="squint" aria-selected="false" tabindex="-1">Squint</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="notan" aria-selected="false" tabindex="-1">Notan</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="weight" aria-selected="false" tabindex="-1">Weight</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="deuteranopia" aria-selected="false" tabindex="-1">Colour-blind</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="older" aria-selected="false" tabindex="-1">Older eyes</button>
     </div>
     <p class="cs-lens-caption" id="lens-caption">Original capture with numbered detector pins.</p>
   </div>
@@ -2147,6 +2158,7 @@ p, li, figcaption {{ text-wrap: pretty; }}
       const on = b.dataset.lens === lens;
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-selected', String(on));
+      b.tabIndex = on ? 0 : -1;
     }});
     // Keep perception lenses clean by hiding pins automatically outside Original.
     const showPins = lens === 'original';
@@ -2156,7 +2168,22 @@ p, li, figcaption {{ text-wrap: pretty; }}
   }};
 
   document.querySelectorAll('[data-vp]').forEach((b) => b.addEventListener('click', () => setVp(b.dataset.vp)));
-  document.querySelectorAll('[data-lens]').forEach((b) => b.addEventListener('click', () => setLens(b.dataset.lens)));
+  const lensTabs = [...document.querySelectorAll('[data-lens]')];
+  lensTabs.forEach((b, idx) => {{
+    b.addEventListener('click', () => setLens(b.dataset.lens));
+    b.addEventListener('keydown', (e) => {{
+      let next = null;
+      if (e.key === 'ArrowRight') next = (idx + 1) % lensTabs.length;
+      else if (e.key === 'ArrowLeft') next = (idx - 1 + lensTabs.length) % lensTabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = lensTabs.length - 1;
+      if (next !== null) {{
+        e.preventDefault();
+        setLens(lensTabs[next].dataset.lens);
+        lensTabs[next].focus();
+      }}
+    }});
+  }});
 
   const LENS_KEYS = ['original', 'squint', 'notan', 'weight', 'deuteranopia', 'older'];
   window.addEventListener('keydown', (e) => {{
@@ -2666,6 +2693,54 @@ Confident page with one readability weak spot in the command wheel.
     #[test]
     fn shell_single_quote_escapes_embedded_quotes() {
         assert_eq!(shell_single_quote("a'b"), "'a'\\''b'");
+    }
+
+    #[test]
+    fn blocked_evidence_validity_returns_error_instead_of_clean_pass() {
+        let mut ev = Evidence::default();
+        ev.validity = Some(impeccable_browser::validity::PageValidity::Blocked {
+            kind: impeccable_browser::validity::BlockKind::HttpError,
+            evidence: vec!["HTTP 403".to_string()],
+        });
+        let err = check_evidence_validity("Visual capture (desktop)", &ev).unwrap_err();
+        assert!(err.contains("blocked"));
+        let ok_ev = Evidence {
+            validity: Some(impeccable_browser::validity::PageValidity::Ok),
+            ..Evidence::default()
+        };
+        assert!(check_evidence_validity("Visual capture (desktop)", &ok_ev).is_ok());
+    }
+
+    #[test]
+    fn page_anchor_rect_wins_over_body_element_rect() {
+        let mut extras = serde_json::Map::new();
+        extras.insert("selector".to_string(), json!("body"));
+        let f = Finding {
+            antipattern: "radial-halo".to_string(),
+            name: "Radial halo".to_string(),
+            severity: "warning".to_string(),
+            advisory: None,
+            category: Some("ai-tell".to_string()),
+            description: "Decorative blur orb".to_string(),
+            snippet: "orb".to_string(),
+            line: 0.0,
+            file: String::new(),
+            extras,
+        };
+        let mut ev = Evidence::default();
+        ev.element_rects.insert("body".to_string(), json!([0, 0, 1440, 2400]));
+        ev.page_anchors.push(json!({ "rect": [420, 680, 160, 160] }));
+        let defects = build_defects_from_evidence(
+            "desktop",
+            &[f],
+            &ev,
+            None,
+            0.0,
+            &HashSet::new(),
+            1,
+        );
+        assert_eq!(defects.len(), 1);
+        assert_eq!(defects[0].rect, Some([420.0, 680.0, 160.0, 160.0]));
     }
 
     #[test]
