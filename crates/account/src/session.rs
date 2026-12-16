@@ -1329,12 +1329,23 @@ pub(crate) fn renew_for_upload(
     budget: std::time::Duration,
     verb: &str,
 ) -> Option<Session> {
+    renew_for_upload_env(&io.env, account, started, budget, verb)
+}
+
+/// [`renew_for_upload`] for callers that hold only the process environment.
+pub(crate) fn renew_for_upload_env(
+    env: &std::collections::HashMap<String, String>,
+    account: &Account,
+    started: std::time::Instant,
+    budget: std::time::Duration,
+    verb: &str,
+) -> Option<Session> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(std::env::current_exe().ok()?);
     command
         .arg(verb)
         .env_clear()
-        .envs(&io.env)
+        .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

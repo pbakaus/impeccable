@@ -156,6 +156,33 @@ fn form_encode(s: &str) -> String {
 /// Arguments: `(query_string, client_header, telemetry_off, timeout)`.
 pub type AuthRoll<'a> = &'a mut dyn FnMut(&str, &str, bool, Duration) -> Option<Value>;
 
+fn valid_challenger(v: &Value) -> bool {
+    let non_empty = |k: &str| v.get(k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    v.is_object()
+        && non_empty("id")
+        && non_empty("form")
+        && non_empty("spark")
+        && non_empty("webLeverage")
+        && v.get("system")
+            .and_then(Value::as_array)
+            .is_some_and(|rules| rules.iter().all(|r| r.as_str().is_some()))
+}
+
+fn valid_roll_payload(roll: &Value, settled: bool) -> bool {
+    if !roll.is_object() {
+        return false;
+    }
+    if settled {
+        return roll
+            .get("challengers")
+            .and_then(Value::as_array)
+            .map_or(true, |a| a.iter().all(valid_challenger));
+    }
+    roll.get("challengers")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty() && a.iter().all(valid_challenger))
+}
+
 fn fetch_roll(
     env: &Env,
     cwd: &str,
@@ -190,14 +217,14 @@ fn fetch_roll(
     if let Some(try_auth) = auth_roll {
         let telemetry_off = !telemetry::may_send(env, cwd, Some(key));
         // Reserve a fallback window when the total budget allows it so an unreachable
-        // account host still degrades cleanly to the anonymous roll endpoint.
-        let auth_timeout = if remaining >= Duration::from_millis(1500) {
+        // or slow account host still degrades cleanly to the anonymous roll endpoint.
+        let auth_timeout = if remaining >= Duration::from_millis(400) {
             remaining.saturating_mul(3) / 4
         } else {
             remaining
         };
         if let Some(roll) = try_auth(&qs_str, &client_hdr, telemetry_off, auth_timeout) {
-            if settled || roll.get("challengers").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+            if valid_roll_payload(&roll, settled) {
                 return Some(roll);
             }
         }
@@ -213,7 +240,7 @@ fn fetch_roll(
     }
     let text = res.into_string().ok()?;
     let roll: Value = serde_json::from_str(&text).ok()?;
-    if !settled && roll.get("challengers")?.as_array()?.is_empty() {
+    if !valid_roll_payload(&roll, settled) {
         return None;
     }
     Some(roll)
@@ -2144,7 +2171,49 @@ mod tests {
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(!saw_auth.load(std::sync::atomic::Ordering::SeqCst), "anonymous fallback must never send Authorization");
 
-        // 3. IMPECCABLE_OFFLINE=1 calls neither auth_roll nor anonymous server.
+        // 3. Malformed authenticated challenger entries (e.g. [null] or missing fields) fall back to anonymous /roll.
+        let (mut io, cap) = Io::captured("", proj.clone(), make_env());
+        let code = run_with_roll(
+            &args,
+            &mut io,
+            Some(&mut |_, _, _, _| Some(serde_json::json!({ "challengers": [null] }))),
+        );
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: public-fallback-world"), "{out}");
+        assert!(!out.contains("undefined"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (mut io, cap) = Io::captured("", proj.clone(), make_env());
+        let code = run_with_roll(
+            &args,
+            &mut io,
+            Some(&mut |_, _, _, _| Some(serde_json::json!({ "challengers": [{ "id": "broken-only-id" }] }))),
+        );
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: public-fallback-world"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        // 4. An auth call that consumes its full auth window still leaves budget for anonymous fallback.
+        let mut short_env = make_env();
+        short_env.insert("IMPECCABLE_API_TIMEOUT".into(), "600".into());
+        let (mut io, cap) = Io::captured("", proj.clone(), short_env);
+        let code = run_with_roll(
+            &args,
+            &mut io,
+            Some(&mut |_, _, _, timeout| {
+                assert!(timeout <= Duration::from_millis(450), "must reserve fallback window, got {timeout:?}");
+                std::thread::sleep(timeout.min(Duration::from_millis(120)));
+                None
+            }),
+        );
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: public-fallback-world"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
+
+        // 5. IMPECCABLE_OFFLINE=1 calls neither auth_roll nor anonymous server.
         let mut offline_env = make_env();
         offline_env.insert("IMPECCABLE_OFFLINE".into(), "1".into());
         let mut auth_called = false;
@@ -2152,6 +2221,6 @@ mod tests {
         let code = run_with_roll(&args, &mut io, Some(&mut |_, _, _, _| { auth_called = true; None }));
         assert_eq!(code, 0);
         assert!(!auth_called);
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
     }
 }

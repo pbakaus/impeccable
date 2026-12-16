@@ -129,15 +129,42 @@ fn valid_roll_query(qs: &str) -> bool {
 /// - Refuses `impeccable.style` / `www.impeccable.style` as an account host and
 ///   requires `session.state.issuer == account.issuer` plus `Client`'s same-origin
 ///   check and `redirects(0)` so Bearer tokens only ever go to the session's issuer.
-/// - Uses `Session::load_quietly` (never pops a Keychain modal during an agent run)
-///   and bounds every request by `deadline`. Any error or refusal returns `None` so
-///   `concept-seed` falls back cleanly to anonymous `https://impeccable.style/api/roll`.
+/// - Uses non-interactive bounded session loading (never pops a Keychain modal
+///   during an agent run) and detached renewal bounded by `deadline`, so a slow
+///   refresh never exhausts the fallback window or interrupts token rotation.
+///   Any error or refusal returns `None` so `concept-seed` falls back cleanly
+///   to anonymous `https://impeccable.style/api/roll`.
 pub fn roll(
     env: &std::collections::HashMap<String, String>,
     query_string: &str,
     client_header: &str,
     telemetry_off: bool,
     deadline: std::time::Instant,
+) -> Option<serde_json::Value> {
+    roll_with_renew(
+        env,
+        query_string,
+        client_header,
+        telemetry_off,
+        deadline,
+        |env, account, started, budget| {
+            crate::session::renew_for_upload_env(env, account, started, budget, "design-refresh")
+        },
+    )
+}
+
+fn roll_with_renew(
+    env: &std::collections::HashMap<String, String>,
+    query_string: &str,
+    client_header: &str,
+    telemetry_off: bool,
+    deadline: std::time::Instant,
+    renew: impl FnOnce(
+        &std::collections::HashMap<String, String>,
+        &Account,
+        std::time::Instant,
+        std::time::Duration,
+    ) -> Option<Session>,
 ) -> Option<serde_json::Value> {
     if env
         .get("IMPECCABLE_API_URL")
@@ -155,15 +182,38 @@ pub fn roll(
     if matches!(host.as_deref(), Some("impeccable.style" | "www.impeccable.style")) {
         return None;
     }
-    let mut session = Session::load_quietly(&account).ok()?;
+    // Never create a lock file on disk for a signed-out user.
+    let store_dir = crate::store::Store::new(&account).dir().to_path_buf();
+    if matches!(
+        std::fs::symlink_metadata(store_dir.join("state.json")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return None;
+    }
+    let started = std::time::Instant::now();
+    let budget = deadline.saturating_duration_since(started);
+    if budget.is_zero() {
+        return None;
+    }
+    let session = Session::load_for_upload_waiting(&account, budget)?;
     if session.state.issuer != account.issuer {
         return None;
     }
+    let original = session.state.clone();
+    let session = if session.existing_access_token().is_none() {
+        let fresh = renew(env, &account, started, budget)?;
+        if !fresh.matches_upload(&original) || fresh.state.issuer != account.issuer {
+            return None;
+        }
+        fresh
+    } else {
+        session
+    };
+    let token = session.existing_access_token()?;
     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
     if remaining.is_zero() {
         return None;
     }
-    session.client = crate::http::Client::with_deadline(&account, remaining);
     let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
     if !client_header.is_empty() {
         headers.push(("X-Impeccable-Client", client_header));
@@ -171,8 +221,10 @@ pub fn roll(
     if telemetry_off {
         headers.push(("X-Impeccable-Telemetry", "off"));
     }
-    let path = format!("/v1/worlds/roll?{query_string}");
-    session.get_by_with(&path, deadline, &headers).ok()
+    let url = format!("{}/v1/worlds/roll?{query_string}", account.issuer);
+    crate::http::Client::with_deadline(&account, remaining)
+        .get_json_with(&url, Some(token), &headers)
+        .ok()
 }
 
 #[derive(Debug)]
@@ -967,7 +1019,7 @@ mod tests {
         assert!(roll(&env, "scope=direction\r\nX-Inject: 1", "impeccable/1.0", false, deadline()).is_none());
         assert_eq!(fake.hits("/v1/worlds/roll"), hits_before);
 
-        // 7. Expired access token triggers one refresh via /oauth/token and succeeds.
+        // 7. Expired access token uses bounded renewal and succeeds once rotated.
         let account = Account::from_env(&env).unwrap();
         let store = crate::store::Store::new(&account);
         {
@@ -977,8 +1029,38 @@ mod tests {
             secret.access_expires_at = 0;
             store.save(&lock, &state, &secret).unwrap();
         }
+        // Slow/timed-out renewal returns None immediately without hitting /v1/worlds/roll.
+        let roll_hits_before = fake.hits("/v1/worlds/roll");
+        assert!(
+            roll_with_renew(
+                &env,
+                "scope=direction&key=k5slow&reroll=0",
+                "impeccable/1.0",
+                false,
+                deadline(),
+                |_, _, _, _| None,
+            )
+            .is_none()
+        );
+        assert_eq!(fake.hits("/v1/worlds/roll"), roll_hits_before);
+
+        // Completed renewal persists the rotated token and serves Pro worlds.
         let token_hits = fake.hits("/oauth/token");
-        assert!(roll(&env, "scope=direction&key=k5&reroll=0", "impeccable/1.0", false, deadline()).is_some());
+        assert!(
+            roll_with_renew(
+                &env,
+                "scope=direction&key=k5&reroll=0",
+                "impeccable/1.0",
+                false,
+                deadline(),
+                |_, acc, _, _| {
+                    let mut s = Session::load_quietly(acc).ok()?;
+                    s.refresh().ok()?;
+                    Some(s)
+                },
+            )
+            .is_some()
+        );
         assert_eq!(fake.hits("/oauth/token"), token_hits + 1);
 
         // 8. Redirect off-origin is never followed (redirects(0)) and returns None.
