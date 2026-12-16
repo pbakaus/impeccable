@@ -5,7 +5,7 @@ Resolve one stable target, run two independent assessments, synthesize a design 
 ### Hard Invariants
 
 - Both Assessment A (design review) and Assessment B (detector and browser evidence) are required. Native platforms run A alone (see Assessment Orchestration).
-- Whenever a sub-agent tool is exposed, Assessment A and Assessment B MUST run as two isolated sub-agents. Running inline when a sub-agent tool exists is a degraded run and is forbidden unless no sub-agent tool exists (or the user declined on harnesses that require permission).
+- Whenever a sub-agent tool is exposed, Assessment A and Assessment B MUST run as two isolated sub-agents. Running inline otherwise is a degraded run and is forbidden unless no sub-agent tool exists or the user declined permission.
 - Any degraded run MUST open its report with `⚠️ DEGRADED: single-context (<reason>)` on the first line. A silent degraded critique is a failed critique.
 - Assessment A must complete before detector findings enter synthesis so deterministic findings never anchor design judgment.
 - Skipping `impeccable detect` fails the critique unless the platform is native or the detector is missing or crashes after a real attempt.
@@ -24,7 +24,7 @@ Resolve one stable target, run two independent assessments, synthesize a design 
 
 ### Assessment Orchestration
 
-**Native platforms** (`ios` / `android` / `adaptive`): Assessment B does not apply because `impeccable detect` and the browser overlay read only web markup. Run Assessment A alone in this context and skip both sub-agent gates below, the Codex permission question included; this is the complete native method and carries no degraded banner. Do not run `impeccable detect` on native source because its empty output reads as clean.
+**Native platforms** (`ios` / `android` / `adaptive`): Assessment B does not apply (`impeccable detect` and the overlay read web markup only). Run Assessment A alone and skip both sub-agent gates below, including the Codex permission question; this is the complete native method (no degraded banner). Never run `impeccable detect` on native source.
 
 Delegate Assessment A and Assessment B to separate sub-agents that never see each other's output, and withhold findings from the user until synthesis.
 
@@ -122,7 +122,7 @@ Declare the method on the first line:
 | 10 | Help and Documentation | ? | |
 | **Total** | | **??/[applicable max]** | **[Rating band]** |
 
-The applicable maximum is 4 times the number of scored heuristics (never print `/40` over a partial set). Score honestly: a 4 means genuinely excellent, and most real interfaces land between 20 and 32 out of 40. On Persuade and Experience surfaces, heuristics 7, 10, or any genuinely inapplicable heuristic may be marked `n/a` with a one-line reason, renormalizing the total and rating band (for example **24/32**) and recording both `max_score` and `na_heuristics` in the snapshot.
+Applicable maximum is 4 × scored heuristics (never print `/40` over a partial set). Score honestly: 4 means genuinely excellent; most real interfaces land between 20 and 32/40. On Persuade/Experience surfaces, mark heuristics 7, 10, or any genuinely inapplicable heuristic `n/a` with a one-line reason, renormalizing total and band (e.g. **24/32**) and recording `max_score` and `na_heuristics`.
 
 #### Design Specificity Verdict
 
@@ -145,7 +145,7 @@ List the 3 to 5 highest-impact problems ordered by importance, tagged with **P0-
 - **Suggested command:** From {{available_commands}}.
 
 #### Persona Red Flags
-> *Use Assessment A's selected personas from [critique-rubric.md](critique-rubric.md) plus 1 to 2 project personas from PRODUCT.md `## Users` and `## Brand Commitments` when PRODUCT.md has a `## Users` section.*
+> *Use Assessment A's personas from [critique-rubric.md](critique-rubric.md) plus 1–2 project personas from PRODUCT.md `## Users` and `## Brand Commitments` when present.*
 
 Walk each persona through the primary action and name the exact elements and interactions that fail them rather than generic persona traits.
 
@@ -185,7 +185,7 @@ Save the report to `.impeccable/critique/` so `{{command_prefix}}impeccable poli
    {"target":"<user phrasing>","title":"<page title, or empty>","url":"<http(s) URL you viewed, or empty>","pr":"<PR number checked out, or empty>","heuristics":[{"n":<1-10>,"score":<0-4>}],"total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>}
    {{scripts_path}}/impeccable critique-storage write '<resolved target>' <body-file> --meta <meta-file>
    ```
-   Use the observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score` to the applicable maximum, and count `p*_count` from All Findings. For local files the helper records an exact content fingerprint so polish detects edits. Leave the saved file open on disk (polish closes it). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or the Pro history line (including detect's `savedTo`) word for word; `REPORTS OFF:` skips trend reading.
+   Use observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score`, and count `p*_count` from All Findings. Leave the saved file open on disk (`polish` closes it; local files record a content fingerprint). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or Pro history line (including detect's `savedTo`) verbatim; `REPORTS OFF:` skips trend reading.
 3. Delete both temp files regardless of outcome (report `temp-file cleanup failed: <reason>` if deletion fails, without blocking).
 4. **Read the trend** for context:
    ```bash
@@ -195,7 +195,7 @@ Save the report to `.impeccable/critique/` so `{{command_prefix}}impeccable poli
    > **Trend for `<slug>` (last 5 runs): 24 → 28 → 32 → 29 → 32 (out of 40)**
    > Wrote `.impeccable/critique/<filename>`.
    When entries have different `max_score` values (missing counts as 40), print each denominator (`24/32 → 30/40`) and note the heuristic sets differed. On the first run, say `"First run for this target, no trend yet."` Persistence errors never block closing the run.
-5. **Visual sheet** (web, best effort): if a viewable URL or HTML file was inspected, run `{{scripts_path}}/impeccable critique-sheet '<saved-md>' --url '<url-or-file>'` and echo `Visual sheet: <path>` under `Wrote ...`; skip on error.
+5. **Visual sheet** (web, best effort): if a URL or HTML file was inspected, run `{{scripts_path}}/impeccable critique-sheet '<saved-md>' --url '<url-or-file>'` and echo `Visual sheet: <path>` under `Wrote ...`; skip on error.
 
 ### Ask the User
 
@@ -205,7 +205,7 @@ Skipping is permitted only when the report has **fewer than 3 Priority Issues** 
 
 ### Recommended Actions
 
-After receiving answers, list prioritized commands from {{available_commands}} matching the user's priorities, scope, and off-limits constraints, mapping each Priority Issue with specific focus context, skipping zero-issue commands, and ending with `{{command_prefix}}impeccable polish` if any fixes were recommended. Close with:
+After answers, list prioritized commands from {{available_commands}} matching the user's priorities, scope, and off-limits constraints, mapping each Priority Issue with focus context, skipping zero-issue commands, and ending with `{{command_prefix}}impeccable polish` if fixes were recommended. Close with:
 
 > You can ask me to run these one at a time, all at once, or in any order you prefer.
 >

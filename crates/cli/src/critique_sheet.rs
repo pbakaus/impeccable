@@ -46,9 +46,13 @@ const DESKTOP_W: u32 = 1440;
 const DESKTOP_H: u32 = 900;
 const PHONE_W: u32 = 390;
 const PHONE_H: u32 = 844;
-const MAX_STAGE_WIDTH: usize = 1080;
+const MAX_STAGE_WIDTH: usize = 960;
+const STAGE_JPEG_QUALITY: u8 = 84;
 const MAX_CROP_WIDTH: usize = 520;
 const MAX_DEFECTS_PER_VIEWPORT: usize = 36;
+
+const ICON_DESKTOP: &str = r#"<svg class="cs-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></svg>"#;
+const ICON_PHONE: &str = r#"<svg class="cs-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18h2"/></svg>"#;
 
 /// Vendored source-of-truth Kinpaku design tokens (`DESIGN.md` / `impeccable.style`).
 const KINPAKU_TOKENS_CSS: &str = include_str!("../../../ui/component-review/vendor/kinpaku-tokens.css");
@@ -165,17 +169,73 @@ pub fn crop_image(img: &Image, x: f64, y: f64, w: f64, h: f64, pad: usize) -> Im
 }
 
 fn encode_data_url(img: &Image, max_w: usize) -> Result<String, String> {
-    let scaled = if img.width > max_w && img.width > 0 {
+    let resized;
+    let src = if img.width > max_w && img.width > 0 {
         let scale = max_w as f64 / img.width as f64;
-        raster::resize(img, max_w as f64, (img.height as f64 * scale).max(1.0))
+        resized = raster::resize(img, max_w as f64, (img.height as f64 * scale).max(1.0));
+        &resized
     } else {
-        img.clone()
+        img
     };
-    let png = png_io::encode_png(&scaled, &[])?;
+    if src.width * src.height <= 30_000 {
+        let png = png_io::encode_png(src, &[])?;
+        Ok(format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        ))
+    } else {
+        let jpg = png_io::encode_jpeg(src, 90)?;
+        Ok(format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(jpg)
+        ))
+    }
+}
+
+fn encode_stage_jpeg(img: &Image, max_w: usize, quality: u8) -> Result<String, String> {
+    let resized;
+    let src = if img.width > max_w && img.width > 0 {
+        let scale = max_w as f64 / img.width as f64;
+        resized = raster::resize(img, max_w as f64, (img.height as f64 * scale).max(1.0));
+        &resized
+    } else {
+        img
+    };
+    let jpg = png_io::encode_jpeg(src, quality)?;
     Ok(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(png)
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(jpg)
     ))
+}
+
+fn build_stage_lenses(stage_base: &Image, stage_w: usize) -> Result<[String; 6], String> {
+    std::thread::scope(|s| {
+        let h_orig = s.spawn(|| encode_stage_jpeg(stage_base, stage_w, STAGE_JPEG_QUALITY));
+        let h_squint =
+            s.spawn(|| encode_stage_jpeg(&views::squint(stage_base), stage_w, STAGE_JPEG_QUALITY));
+        let h_notan =
+            s.spawn(|| encode_stage_jpeg(&views::notan(stage_base), stage_w, STAGE_JPEG_QUALITY));
+        let h_weight =
+            s.spawn(|| encode_stage_jpeg(&views::weight(stage_base), stage_w, STAGE_JPEG_QUALITY));
+        let h_deut = s.spawn(|| {
+            encode_stage_jpeg(&views::deuteranopia(stage_base), stage_w, STAGE_JPEG_QUALITY)
+        });
+        let h_older = s.spawn(|| {
+            encode_stage_jpeg(&views::older_eyes(stage_base), stage_w, STAGE_JPEG_QUALITY)
+        });
+
+        let join = |h: std::thread::ScopedJoinHandle<'_, Result<String, String>>| -> Result<String, String> {
+            h.join().map_err(|_| "lens thread panicked".to_string())?
+        };
+        Ok([
+            join(h_orig)?,
+            join(h_squint)?,
+            join(h_notan)?,
+            join(h_weight)?,
+            join(h_deut)?,
+            join(h_older)?,
+        ])
+    })
 }
 
 fn decode_evidence_screenshot(ev: &Evidence) -> Result<Option<(Image, f64)>, String> {
@@ -467,12 +527,14 @@ fn capture_viewport_stage(
         fold_img
     };
 
-    let stage_original_b64 = encode_data_url(&stage_base, stage_w)?;
-    let stage_squint_b64 = encode_data_url(&views::squint(&stage_base), stage_w)?;
-    let stage_notan_b64 = encode_data_url(&views::notan(&stage_base), stage_w)?;
-    let stage_weight_b64 = encode_data_url(&views::weight(&stage_base), stage_w)?;
-    let stage_deuteranopia_b64 = encode_data_url(&views::deuteranopia(&stage_base), stage_w)?;
-    let stage_older_eyes_b64 = encode_data_url(&views::older_eyes(&stage_base), stage_w)?;
+    let [
+        stage_original_b64,
+        stage_squint_b64,
+        stage_notan_b64,
+        stage_weight_b64,
+        stage_deuteranopia_b64,
+        stage_older_eyes_b64,
+    ] = build_stage_lenses(&stage_base, stage_w)?;
 
     let mut defects = build_defects_from_evidence(
         vp_name,
@@ -493,7 +555,7 @@ fn capture_viewport_stage(
         if let Some((ref a_img, a_ox)) = after_shot {
             let a_fold_h = a_img.height.min(vp_h as usize).max(1);
             let a_fold = crop_image(a_img, 0.0, 0.0, a_img.width as f64, a_fold_h as f64, 0);
-            after_stage_b64 = Some(encode_data_url(&a_fold, stage_w)?);
+            after_stage_b64 = Some(encode_stage_jpeg(&a_fold, stage_w, STAGE_JPEG_QUALITY)?);
 
             let mut after_by_key: HashMap<(String, String), &Finding> = HashMap::new();
             for af in &after_findings {
@@ -646,10 +708,11 @@ fn render_html_sheet(
 
     let ai_tell_count = defects.iter().filter(|d| d.category == "ai-tell").count();
     let quality_count = defects.iter().filter(|d| d.category != "ai-tell").count();
+    let phone_count = defects.iter().filter(|d| d.viewport == "phone").count();
     let resolved_count = defects.iter().filter(|d| d.after_resolved == Some(true)).count();
     let remaining_count = defects.iter().filter(|d| d.after_resolved == Some(false)).count();
 
-    // Masthead health score + trend block
+    // Masthead health score + trend block (plain paper facts, no boxed chips)
     let masthead_score_html = if let Some(snap) = snapshot {
         let score_val = snap
             .total_score
@@ -682,10 +745,13 @@ fn render_html_sheet(
     {band_html}
   </div>
   <div class="cs-counts" aria-label="Issue counts by severity">
-    <span class="cs-count-chip {p0_cls}">P0 <strong>{p0}</strong></span>
-    <span class="cs-count-chip">P1 <strong>{p1}</strong></span>
-    <span class="cs-count-chip">P2 <strong>{p2}</strong></span>
-    <span class="cs-count-chip">P3 <strong>{p3}</strong></span>
+    <span class="cs-count-item {p0_cls}">P0 <strong>{p0}</strong></span>
+    <span class="cs-count-sep" aria-hidden="true">·</span>
+    <span class="cs-count-item">P1 <strong>{p1}</strong></span>
+    <span class="cs-count-sep" aria-hidden="true">·</span>
+    <span class="cs-count-item">P2 <strong>{p2}</strong></span>
+    <span class="cs-count-sep" aria-hidden="true">·</span>
+    <span class="cs-count-item">P3 <strong>{p3}</strong></span>
   </div>
   {trend_html}
 </div>"#,
@@ -704,8 +770,9 @@ fn render_html_sheet(
     <span class="cs-score-den">findings</span>
   </div>
   <div class="cs-counts">
-    <span class="cs-count-chip"><i class="cs-dot is-gold"></i> AI tells <strong>{ai_tell_count}</strong></span>
-    <span class="cs-count-chip"><i class="cs-dot is-patina"></i> Quality <strong>{quality_count}</strong></span>
+    <span class="cs-count-item"><span class="cs-mark-gold" aria-hidden="true"></span> AI tells <strong>{ai_tell_count}</strong></span>
+    <span class="cs-count-sep" aria-hidden="true">·</span>
+    <span class="cs-count-item">Quality <strong>{quality_count}</strong></span>
   </div>
 </div>"#,
             total = defects.len()
@@ -715,14 +782,14 @@ fn render_html_sheet(
     // Honest mode banner when run without a saved `/impeccable critique` snapshot
     let mode_banner_html = if snapshot.is_none() {
         r#"<div class="cs-notice" role="note">
-  <span class="ks-tag is-quiet">Deterministic scan</span>
+  <span class="cs-notice-label">Deterministic scan</span>
   <p>This sheet holds automated detector evidence and perception lenses only. Run <code>/impeccable critique</code> to include Nielsen's 10 heuristics, design specificity verdict, priority issues, and persona red flags.</p>
 </div>"#
             .to_string()
     } else if let Some(note) = capture_note {
         format!(
             r#"<div class="cs-notice" role="note">
-  <span class="ks-tag is-quiet">Capture note</span>
+  <span class="cs-notice-label">Capture note</span>
   <p>{}</p>
 </div>"#,
             esc_html(note)
@@ -766,7 +833,7 @@ fn render_html_sheet(
             } else if d.severity == "P0" {
                 "cs-pin is-p0"
             } else {
-                "cs-pin is-patina"
+                "cs-pin is-ink"
             };
             target_buf.push_str(&format!(
                 "<button type=\"button\" class=\"{pin_cls}\" data-pin-id=\"{id}\" style=\"left:{left_pct:.2}%;top:{top_pct:.2}%\" aria-label=\"Finding {id}: {title}\" title=\"#{id} {title}\">{id}</button>",
@@ -776,9 +843,11 @@ fn render_html_sheet(
         }
 
         let phone_btn = if phone.is_some() {
-            r#"<button type="button" data-vp="phone" aria-pressed="false">Phone 390</button>"#
+            format!(
+                r#"<button type="button" data-vp="phone" aria-pressed="false" title="Phone (390px)">{ICON_PHONE}<span>Phone</span></button>"#
+            )
         } else {
-            ""
+            String::new()
         };
         let phone_stage_html = if let Some(p_cap) = phone {
             format!(
@@ -807,9 +876,11 @@ fn render_html_sheet(
         let after_control_html = if has_after && d_cap.after_stage_b64.is_some() {
             format!(
                 r#"<div class="cs-after-bar">
-  <span class="cs-eyebrow">Before / After proof</span>
-  <span class="cs-after-stat"><strong>{resolved_count}</strong> resolved · <strong>{remaining_count}</strong> remaining</span>
-  <button type="button" class="cs-btn-cap" id="btn-flip-after" aria-pressed="false">Show After <kbd class="cs-kbd">Space</kbd></button>
+  <div class="cs-after-summary">
+    <span class="cs-eyebrow">Before / After</span>
+    <span class="cs-after-stat"><strong>{resolved_count}</strong> resolved · <strong>{remaining_count}</strong> remaining</span>
+  </div>
+  <button type="button" class="cs-btn-secondary" id="btn-flip-after" aria-pressed="false">Show After <kbd class="cs-kbd">Space</kbd></button>
 </div>"#
             )
         } else {
@@ -819,13 +890,10 @@ fn render_html_sheet(
         format!(
             r#"<section class="cs-section" id="sec-stage" aria-labelledby="h-stage">
   <div class="cs-section-head">
-    <div>
-      <span class="cs-eyebrow">Visual stage</span>
-      <h2 id="h-stage">Rendered page and perception lenses</h2>
-    </div>
+    <h2 id="h-stage">Visual stage</h2>
     <div class="cs-controls">
-      <div class="cs-seg" role="group" aria-label="Viewport">
-        <button type="button" class="is-active" data-vp="desktop" aria-pressed="true">Desktop 1440</button>
+      <div class="cs-strip" role="group" aria-label="Viewport">
+        <button type="button" class="is-active" data-vp="desktop" aria-pressed="true" title="Desktop (1440px)">{ICON_DESKTOP}<span>Desktop</span></button>
         {phone_btn}
       </div>
       <label class="cs-switch-wrap">
@@ -835,13 +903,13 @@ fn render_html_sheet(
     </div>
   </div>
   <div class="cs-lens-bar">
-    <div class="cs-seg" role="group" aria-label="Perception lens">
-      <button type="button" class="is-active" data-lens="original" aria-pressed="true">Original</button>
-      <button type="button" data-lens="squint" aria-pressed="false">Squint</button>
-      <button type="button" data-lens="notan" aria-pressed="false">Notan</button>
-      <button type="button" data-lens="weight" aria-pressed="false">Weight</button>
-      <button type="button" data-lens="deuteranopia" aria-pressed="false">Colour-blind</button>
-      <button type="button" data-lens="older" aria-pressed="false">Older eyes</button>
+    <div class="cs-tabs" role="tablist" aria-label="Perception lens">
+      <button type="button" role="tab" class="cs-tab is-active" data-lens="original" aria-selected="true">Original</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="squint" aria-selected="false">Squint</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="notan" aria-selected="false">Notan</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="weight" aria-selected="false">Weight</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="deuteranopia" aria-selected="false">Colour-blind</button>
+      <button type="button" role="tab" class="cs-tab" data-lens="older" aria-selected="false">Older eyes</button>
     </div>
     <p class="cs-lens-caption" id="lens-caption">Original capture with numbered detector pins.</p>
   </div>
@@ -897,10 +965,7 @@ fn render_html_sheet(
             critique_sections_html.push_str(&format!(
                 r#"<section class="cs-section" id="sec-health" aria-labelledby="h-health">
   <div class="cs-section-head">
-    <div>
-      <span class="cs-eyebrow">Design health score</span>
-      <h2 id="h-health">Nielsen's 10 usability heuristics</h2>
-    </div>
+    <h2 id="h-health">Nielsen's 10 usability heuristics</h2>
     <span class="cs-mono cs-total-pill">{total_str} · {band}</span>
   </div>
   <div class="cs-table-wrap">
@@ -926,7 +991,7 @@ fn render_html_sheet(
                 rendered_slugs.insert(sec.slug.as_str());
                 critique_sections_html.push_str(&format!(
                     r#"<section class="cs-section" id="sec-{slug}">
-  <span class="cs-eyebrow">{heading}</span>
+  <h2 class="cs-prose-heading">{heading}</h2>
   <div class="cs-prose">{body}</div>
 </section>"#,
                     slug = esc_html(&sec.slug),
@@ -936,10 +1001,10 @@ fn render_html_sheet(
             }
         }
 
-        // 3. Priority Issues (with inline matched 1:1 defect crops + jump-offs!)
+        // 3. Priority Issues (flat on paper with severity left column + framed 1:1 crop)
         if !snap.priority_issues.is_empty() {
             rendered_slugs.insert("priority-issues");
-            let mut cards = String::new();
+            let mut rows = String::new();
             for (idx, issue) in snap.priority_issues.iter().enumerate() {
                 let matched = match_priority_to_defect(issue, defects);
                 let id_badge = issue
@@ -965,7 +1030,7 @@ fn render_html_sheet(
                     .as_deref()
                     .map(|cmd| {
                         format!(
-                            "<button type=\"button\" class=\"cs-btn-quiet\" data-copy=\"{}\">Copy {}</button>",
+                            "<button type=\"button\" class=\"cs-action-link\" data-copy=\"{}\">Copy {}</button>",
                             esc_html(cmd),
                             esc_html(cmd),
                         )
@@ -975,7 +1040,7 @@ fn render_html_sheet(
                     .filter(|d| placed_pin_ids.contains(&d.id))
                     .map(|d| {
                         format!(
-                            "<button type=\"button\" class=\"cs-btn-quiet\" data-jump-pin=\"{}\" data-jump-vp=\"{}\">Show pin #{}</button>",
+                            "<button type=\"button\" class=\"cs-action-link\" data-jump-pin=\"{}\" data-jump-vp=\"{}\">Show pin #{}</button>",
                             d.id,
                             esc_html(&d.viewport),
                             d.id
@@ -988,7 +1053,7 @@ fn render_html_sheet(
                     format!(
                         r#"<figure class="cs-issue-crop">
   <img src="{src}" alt="1:1 crop of {sel}">
-  <figcaption><span class="cs-sel">{sel}</span><span>{ev}</span></figcaption>
+  <figcaption><code class="cs-sel">{sel}</code><span>{ev}</span></figcaption>
 </figure>"#,
                         sel = esc_html(&d.selector),
                         ev = esc_html(&d.evidence),
@@ -1016,17 +1081,17 @@ fn render_html_sheet(
                     String::new()
                 };
 
-                cards.push_str(&format!(
-                    r#"<article class="cs-issue-card" data-sev="{sev}" id="priority-{idx}">
-  <div class="cs-issue-body">
-    <div class="cs-issue-meta">
-      <span class="{sev_cls}">{sev}</span>
-      {id_badge}
-      <h3>{title}</h3>
-    </div>
+                rows.push_str(&format!(
+                    r#"<article class="cs-finding" data-sev="{sev}" id="priority-{idx}">
+  <div class="cs-finding-sev">
+    <span class="{sev_cls}">{sev}</span>
+    {id_badge}
+  </div>
+  <div class="cs-finding-body">
+    <h3>{title}</h3>
     <div class="cs-prose">{why_html}{fix_html}</div>
     <div class="cs-actions">
-      <button type="button" class="cs-btn-secondary" data-copy="{prompt}">Copy fix prompt</button>
+      <button type="button" class="cs-action-link is-strong" data-copy="{prompt}">Copy fix prompt</button>
       {cmd_btn}
       {pin_btn}
     </div>
@@ -1043,34 +1108,32 @@ fn render_html_sheet(
             critique_sections_html.push_str(&format!(
                 r#"<section class="cs-section" id="sec-priority" aria-labelledby="h-priority">
   <div class="cs-section-head">
-    <div>
-      <span class="cs-eyebrow">Priority issues</span>
-      <h2 id="h-priority">Highest-impact design problems</h2>
-    </div>
+    <h2 id="h-priority">Priority issues</h2>
     <span class="cs-mono cs-muted">{count} issues</span>
   </div>
-  <div class="cs-issue-stack">{cards}</div>
+  <div class="cs-finding-list">{rows}</div>
 </section>"#,
                 count = snap.priority_issues.len()
             ));
         }
 
-        // 4. Persona Red Flags
+        // 4. Persona Red Flags (ruled rows on plain paper, no boxes)
         if !snap.persona_flags.is_empty() {
             rendered_slugs.insert("persona-red-flags");
-            let mut pcards = String::new();
+            let mut prows = String::new();
             for p in &snap.persona_flags {
-                pcards.push_str(&format!(
-                    "<article class=\"cs-persona-card\"><h3>{}</h3><p>{}</p></article>",
+                prows.push_str(&format!(
+                    "<li class=\"cs-persona-row\"><h3>{}</h3><p>{}</p></li>",
                     esc_html(&p.persona),
                     render_inline_md(&p.summary),
                 ));
             }
             critique_sections_html.push_str(&format!(
                 r#"<section class="cs-section" id="sec-personas" aria-labelledby="h-personas">
-  <span class="cs-eyebrow">Persona red flags</span>
-  <h2 id="h-personas">Where real users get stuck</h2>
-  <div class="cs-persona-grid">{pcards}</div>
+  <div class="cs-section-head">
+    <h2 id="h-personas">Persona red flags</h2>
+  </div>
+  <ul class="cs-persona-list">{prows}</ul>
 </section>"#
             ));
         }
@@ -1083,7 +1146,7 @@ fn render_html_sheet(
             }
             critique_sections_html.push_str(&format!(
                 r#"<section class="cs-section" id="sec-{slug}">
-  <span class="cs-eyebrow">{heading}</span>
+  <h2 class="cs-prose-heading">{heading}</h2>
   <div class="cs-prose">{body}</div>
 </section>"#,
                 slug = esc_html(&sec.slug),
@@ -1093,8 +1156,8 @@ fn render_html_sheet(
         }
     }
 
-    // Visual Evidence & Detector Crops grid (show top 12 immediately; expand rest on demand)
-    let mut defect_cards_html = String::new();
+    // Visual Evidence & Detector Crops (open paper grid, clean headers with monochrome viewport icons)
+    let mut defect_items_html = String::new();
     let initial_visible_defects = 12usize;
     for (d_idx, d) in defects.iter().enumerate() {
         let extra_attr = if d_idx >= initial_visible_defects {
@@ -1102,17 +1165,35 @@ fn render_html_sheet(
         } else {
             ""
         };
-        let cat_tag = if d.category == "ai-tell" {
-            r#"<span class="ks-tag">AI tell</span>"#
+        let ai_mark = if d.category == "ai-tell" {
+            r#"<span class="cs-mark-gold" title="AI tell" aria-hidden="true"></span><span class="cs-sr">AI tell: </span>"#
         } else {
-            r#"<span class="ks-tag is-quiet">Quality</span>"#
+            ""
+        };
+        let sev_meta = if d.severity == "P0" {
+            r#"<span class="cs-sev cs-sev-p0">P0</span>"#
+        } else if d.severity == "P1" {
+            r#"<span class="cs-sev cs-sev-p1">P1</span>"#
+        } else {
+            ""
+        };
+        let vp_icon = if d.viewport == "phone" {
+            format!(r#"<span class="cs-vp-icon" title="Phone (390px)" aria-label="Phone 390px">{ICON_PHONE}</span>"#)
+        } else {
+            format!(r#"<span class="cs-vp-icon" title="Desktop (1440px)" aria-label="Desktop 1440px">{ICON_DESKTOP}</span>"#)
+        };
+        let pin_idx_html = if placed_pin_ids.contains(&d.id) {
+            format!("<span class=\"cs-mono cs-defect-idx\">#{}</span>", d.id)
+        } else {
+            String::new()
         };
         let ignore_cmd = format!(
             "impeccable ignores add-rule {} {}",
             shell_single_quote(&d.rule),
             shell_single_quote(&d.ignore_value)
         );
-        let crops_html = if has_after && d.crop_b64.is_some() && d.after_crop_b64.is_some() {
+        let has_crop_pair = has_after && d.crop_b64.is_some() && d.after_crop_b64.is_some();
+        let crops_html = if has_crop_pair {
             let status_badge = match d.after_resolved {
                 Some(true) => r#"<span class="cs-status-resolved">Resolved</span>"#,
                 Some(false) => r#"<span class="cs-status-open">Still open</span>"#,
@@ -1120,8 +1201,8 @@ fn render_html_sheet(
             };
             format!(
                 r#"<div class="cs-crop-pair">
-  <figure><span class="cs-eyebrow">Before</span><img src="{before}" alt="Before crop for {sel}"></figure>
-  <figure><span class="cs-eyebrow">After {status_badge}</span><img src="{after}" alt="After crop for {sel}"></figure>
+  <figure><span class="cs-crop-label">Before</span><img src="{before}" alt="Before crop for {sel}"></figure>
+  <figure><span class="cs-crop-label">After {status_badge}</span><img src="{after}" alt="After crop for {sel}"></figure>
 </div>"#,
                 before = d.crop_b64.as_deref().unwrap_or(""),
                 after = d.after_crop_b64.as_deref().unwrap_or(""),
@@ -1137,7 +1218,7 @@ fn render_html_sheet(
         };
         let pin_jump = if placed_pin_ids.contains(&d.id) {
             format!(
-                "<button type=\"button\" class=\"cs-btn-quiet\" data-jump-pin=\"{}\" data-jump-vp=\"{}\">Show pin #{}</button>",
+                "<button type=\"button\" class=\"cs-action-link\" data-jump-pin=\"{}\" data-jump-vp=\"{}\">Pin #{}</button>",
                 d.id,
                 esc_html(&d.viewport),
                 d.id
@@ -1145,28 +1226,29 @@ fn render_html_sheet(
         } else {
             String::new()
         };
-        let after_note = d
-            .after_evidence
-            .as_deref()
-            .map(|e| format!("<p class=\"cs-after-note\">{}</p>", esc_html(e)))
-            .unwrap_or_default();
+        // Avoid duplicating "Resolved" text when the After crop already displays it.
+        let after_note = if has_crop_pair && d.after_resolved == Some(true) {
+            String::new()
+        } else {
+            d.after_evidence
+                .as_deref()
+                .map(|e| format!("<p class=\"cs-after-note\">{}</p>", esc_html(e)))
+                .unwrap_or_default()
+        };
 
-        defect_cards_html.push_str(&format!(
-            r#"<article class="cs-defect-card" id="defect-{id}" data-cat="{cat}" data-vp="{vp}" data-sev="{sev}"{extra_attr}>
+        defect_items_html.push_str(&format!(
+            r#"<article class="cs-defect" id="defect-{id}" data-cat="{cat}" data-vp="{vp}" data-sev="{sev}"{extra_attr}>
   <div class="cs-defect-head">
-    <span class="cs-mono cs-defect-idx">#{id}</span>
-    {cat_tag}
-    <span class="cs-sev cs-sev-quiet">{sev}</span>
-    <span class="cs-mono cs-vp-tag">{vp}</span>
-    <h3>{title}</h3>
+    <h3 class="cs-defect-title">{ai_mark}<span>{title}</span></h3>
+    <div class="cs-defect-meta">{sev_meta}{vp_icon}{pin_idx_html}</div>
   </div>
-  <div class="cs-sel-row"><code class="cs-sel">{sel}</code><span class="cs-mono cs-rule-id">{rule}</span></div>
+  <div class="cs-sel-row"><code class="cs-sel">{sel}</code></div>
   <p class="cs-evidence">{ev}</p>
   {after_note}
   {crops_html}
   <div class="cs-actions">
-    <button type="button" class="cs-btn-secondary" data-copy="{prompt}">Copy fix prompt</button>
-    <button type="button" class="cs-btn-quiet" data-copy="{ignore}">Ignore rule</button>
+    <button type="button" class="cs-action-link is-strong" data-copy="{prompt}">Copy fix</button>
+    <button type="button" class="cs-action-link" data-copy="{ignore}">Ignore</button>
     {pin_jump}
   </div>
 </article>"#,
@@ -1176,7 +1258,6 @@ fn render_html_sheet(
             sev = esc_html(&d.severity),
             title = esc_html(&d.title),
             sel = esc_html(&d.selector),
-            rule = esc_html(&d.rule),
             ev = esc_html(&d.evidence),
             prompt = esc_html(&d.fix_prompt),
             ignore = esc_html(&ignore_cmd),
@@ -1196,27 +1277,23 @@ fn render_html_sheet(
         format!(
             r#"<section class="cs-section" id="sec-evidence" aria-labelledby="h-evidence">
   <div class="cs-section-head">
-    <div>
-      <span class="cs-eyebrow">Deterministic visual evidence</span>
-      <h2 id="h-evidence">1:1 defect crops and jump-offs</h2>
-    </div>
-    <div class="cs-seg" role="group" aria-label="Filter findings">
-      <button type="button" class="is-active" data-filter="all" aria-pressed="true">All ({total})</button>
-      <button type="button" data-filter="ai-tell" aria-pressed="false">AI tells ({ai_tell_count})</button>
-      <button type="button" data-filter="quality" aria-pressed="false">Quality ({quality_count})</button>
-      <button type="button" data-filter="phone" aria-pressed="false">Phone</button>
+    <h2 id="h-evidence">1:1 defect crops</h2>
+    <div class="cs-chips" role="group" aria-label="Filter findings">
+      <button type="button" class="cs-chip is-active" data-filter="all" aria-pressed="true"><span>All</span><span class="cs-chip-num">{total}</span></button>
+      <button type="button" class="cs-chip" data-filter="ai-tell" aria-pressed="false"><span>AI tells</span><span class="cs-chip-num">{ai_tell_count}</span></button>
+      <button type="button" class="cs-chip" data-filter="quality" aria-pressed="false"><span>Quality</span><span class="cs-chip-num">{quality_count}</span></button>
+      <button type="button" class="cs-chip" data-filter="phone" aria-pressed="false">{ICON_PHONE}<span>Phone</span><span class="cs-chip-num">{phone_count}</span></button>
     </div>
   </div>
-  <div class="cs-defect-grid" id="defect-grid">{defect_cards_html}</div>
+  <div class="cs-defect-grid" id="defect-grid">{defect_items_html}</div>
   {show_more_html}
 </section>"#,
             total = defects.len(),
         )
-    } else if desktop.is_some() {
+    } else if desktop.is_some() && snapshot.is_none() {
         r#"<section class="cs-section" id="sec-evidence" aria-labelledby="h-evidence">
-  <span class="cs-eyebrow">Deterministic visual evidence</span>
   <h2 id="h-evidence">Detector findings</h2>
-  <p class="cs-muted">Zero automated detector findings at 1440×900 and 390×844. The detector checks mechanical rules and AI tells; rely on the design critique above for layout, IA, and craft.</p>
+  <p class="cs-muted">Zero automated findings at desktop and phone viewports.</p>
 </section>"#
             .to_string()
     } else {
@@ -1249,7 +1326,7 @@ fn render_html_sheet(
     if snapshot.is_some_and(|s| !s.priority_issues.is_empty()) {
         nav_links.push(("<a href=\"#sec-priority\">Priority issues</a>").to_string());
     }
-    if desktop.is_some() {
+    if desktop.is_some() && (!defects.is_empty() || snapshot.is_none()) {
         nav_links.push(("<a href=\"#sec-evidence\">Defect crops</a>").to_string());
     }
     if snapshot.is_some_and(|s| !s.persona_flags.is_empty()) {
@@ -1317,14 +1394,13 @@ fn render_html_sheet(
 {KINPAKU_TOKENS_CSS}
 
 :root {{
-  --ks-font: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-  --ks-font-wordmark: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", var(--ks-font);
-  --ks-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
-  --ks-cap-lift: inset 0 1px 0 oklch(100% 0 0 / 0.9), 0 1px 0 oklch(13% 0 0 / 0.14), 0 2px 3px oklch(13% 0 0 / 0.08);
-  --ks-cap-press: inset 0 1px 2px oklch(13% 0 0 / 0.14);
-  --ks-track-recess: inset 0 1px 3px oklch(13% 0 0 / 0.16), inset 0 -1px 0 oklch(100% 0 0 / 0.7);
-  --ks-led: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px oklch(84% 0.19 80 / 0.6);
-  --ks-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ks-font: "Albert Sans", "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --ks-font-wordmark: "Alumni Sans", "Avenir Next Condensed", "Arial Narrow", var(--ks-font);
+  --ks-mono: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --cs-rule-strong: oklch(13% 0 0 / 0.14);
+  --cs-shadow-frame: 0 0 0 1px var(--ks-rule), 0 1px 2px oklch(18% 0.06 235 / 0.06);
+  --cs-shadow-cap: inset 0 1px 0 oklch(100% 0 0 / 0.85), 0 0 0 0.5px oklch(18% 0.06 235 / 0.14), 0 1px 2px oklch(18% 0.06 235 / 0.12);
+  --cs-ease: cubic-bezier(0.16, 1, 0.3, 1);
 }}
 
 *, *::before, *::after {{ box-sizing: border-box; }}
@@ -1335,30 +1411,32 @@ body {{
   color: var(--ks-text);
   font-family: var(--ks-font);
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }}
-:focus-visible {{ outline: 2px solid var(--ks-patina); outline-offset: 2px; }}
+:focus-visible {{ outline: 1.5px solid var(--ks-ink); outline-offset: 2px; }}
 h1, h2, h3, h4 {{ text-wrap: balance; }}
 p, li, figcaption {{ text-wrap: pretty; }}
+.cs-sr {{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }}
+.cs-ico {{ width: 15px; height: 15px; flex: none; display: block; }}
 
-.cs-shell {{ max-width: 1200px; margin: 0 auto; padding: 24px 28px 72px; }}
+.cs-shell {{ max-width: 1160px; margin: 0 auto; padding: 32px 32px 80px; }}
 
-/* Brand masthead — Paper and Instruments */
+/* Masthead: plain paper operating surface */
 .cs-masthead {{
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
-  gap: 20px 28px;
-  padding-bottom: 20px;
+  gap: 24px 32px;
+  padding-bottom: 24px;
   border-bottom: 1px solid var(--ks-rule);
 }}
 .cs-masthead > div {{ min-width: 0; }}
-.cs-brand-row {{ display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }}
-.cs-mark {{ width: 20px; height: 20px; color: var(--ks-ink); flex: none; }}
+.cs-brand-row {{ display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }}
+.cs-mark {{ width: 18px; height: 18px; color: var(--ks-ink); flex: none; }}
 .cs-wordmark {{
   font-family: var(--ks-font-wordmark);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -1389,60 +1467,59 @@ p, li, figcaption {{ text-wrap: pretty; }}
   display: inline-block;
   font-family: var(--ks-mono);
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
+  font-weight: 500;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--ks-text-muted);
 }}
 
-/* Score & severity block */
+/* Score & inline severity facts (unboxed, plain paper) */
 .cs-score-block {{
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
+  gap: 6px;
   min-width: 220px;
 }}
 .cs-score-main {{ display: flex; align-items: baseline; gap: 6px; }}
 .cs-score-num {{
-  font-family: "Alumni Sans", var(--ks-font-wordmark);
+  font-family: var(--ks-font-wordmark);
   font-size: 48px;
   font-weight: 300;
-  line-height: 0.95;
+  line-height: 0.92;
   color: var(--ks-ink);
   font-variant-numeric: tabular-nums;
 }}
 .cs-score-den {{ font-family: var(--ks-mono); font-size: 14px; color: var(--ks-text-muted); }}
 .cs-band {{
   margin-left: 6px;
-  padding: 2px 8px;
-  border-radius: 3px;
-  background: var(--ks-paper-deep);
-  font-family: var(--ks-mono);
-  font-size: 11px;
+  font-family: var(--ks-font);
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--ks-ink);
 }}
-.cs-counts {{ display: flex; flex-wrap: wrap; gap: 6px; }}
-.cs-count-chip {{
-  display: inline-flex;
+.cs-counts {{
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 3px;
-  background: var(--ks-paper-deep);
+  gap: 6px;
   font-family: var(--ks-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ks-text-muted);
 }}
-.cs-count-chip strong {{ color: var(--ks-ink); font-weight: 600; }}
-.cs-count-chip.is-p0 strong {{ color: var(--ks-vermilion); }}
+.cs-count-item {{ display: inline-flex; align-items: center; gap: 5px; }}
+.cs-count-item strong {{ color: var(--ks-ink); font-weight: 600; }}
+.cs-count-item.is-p0 strong {{ color: var(--ks-vermilion); }}
+.cs-count-sep {{ color: var(--ks-text-faint); }}
 .cs-trend {{ display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ks-text-muted); }}
-.cs-dot {{ width: 6px; height: 6px; border-radius: 50%; display: inline-block; }}
-.cs-dot.is-gold {{ background: var(--ks-kinpaku); box-shadow: var(--ks-led); }}
-.cs-dot.is-patina {{ background: var(--ks-patina); }}
+.cs-mark-gold {{
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 2px;
+  background: var(--ks-kinpaku);
+}}
 
 /* Section jump nav */
 .cs-nav {{
@@ -1454,111 +1531,106 @@ p, li, figcaption {{ text-wrap: pretty; }}
   padding: 12px 0;
   border-bottom: 1px solid var(--ks-rule);
 }}
-.cs-nav-links {{ display: flex; flex-wrap: wrap; gap: 4px 16px; }}
+.cs-nav-links {{ display: flex; flex-wrap: wrap; gap: 4px 20px; }}
 .cs-nav-links a {{
-  color: var(--ks-ink);
+  color: var(--ks-text-muted);
   text-decoration: none;
   font-size: 13px;
   font-weight: 500;
   padding: 6px 0;
   border-bottom: 2px solid transparent;
-  transition: border-color 120ms var(--ks-ease), color 120ms var(--ks-ease);
+  transition: border-color 120ms var(--cs-ease), color 120ms var(--cs-ease);
 }}
-.cs-nav-links a:hover {{ border-bottom-color: var(--ks-kinpaku); }}
+.cs-nav-links a:hover {{ color: var(--ks-ink); border-bottom-color: var(--ks-kinpaku); }}
 
-/* Quiet notice banner */
+/* Quiet notice */
 .cs-notice {{
   display: flex;
   align-items: baseline;
   gap: 12px;
-  margin-top: 20px;
-  padding: 12px 14px;
-  border-radius: 8px;
+  margin-top: 24px;
+  padding: 12px 16px;
+  border-radius: 12px;
   background: var(--ks-paper-deep);
   border: 1px solid var(--ks-rule);
 }}
+.cs-notice-label {{
+  flex: none;
+  font-family: var(--ks-font);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ks-ink);
+}}
 .cs-notice p {{ margin: 0; font-size: 13px; color: var(--ks-text); max-width: 68ch; }}
 
-/* Sections */
-.cs-section {{ padding: 28px 0; border-bottom: 1px solid var(--ks-rule); }}
+/* Sections: generous rhythm on plain paper */
+.cs-section {{ padding: 40px 0; border-bottom: 1px solid var(--ks-rule); }}
 .cs-section:last-of-type {{ border-bottom: 0; }}
 .cs-section-head {{
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 12px 20px;
-  margin-bottom: 16px;
+  gap: 12px 24px;
+  margin-bottom: 20px;
 }}
 .cs-section h2 {{
   margin: 4px 0 0;
   font-family: var(--ks-font);
-  font-size: 19px;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.012em;
+  line-height: 1.3;
   color: var(--ks-ink);
 }}
-.cs-controls {{ display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }}
+.cs-prose-heading {{ margin: 0 0 12px; font-size: 18px; font-weight: 600; color: var(--ks-ink); }}
+.cs-controls {{ display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }}
 
-/* Kinpaku paper hardware: Segmented control */
-.cs-seg {{
+/* Viewport strip: clean modern low-relief segmented control (no LED dots) */
+.cs-strip {{
   display: inline-flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 2px;
   padding: 3px;
-  border-radius: 4px;
-  background: var(--ks-gray);
-  box-shadow: var(--ks-track-recess);
+  border-radius: 8px;
+  background: var(--ks-paper-deep);
+  border: 1px solid var(--ks-rule);
 }}
-.cs-seg button {{
-  position: relative;
-  min-height: 30px;
-  padding: 4px 10px 4px 18px;
+.cs-strip button {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 2px;
+  border-radius: 6px;
   background: transparent;
   color: var(--ks-text-muted);
   font-family: var(--ks-font);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms var(--ks-ease), color 120ms var(--ks-ease), box-shadow 120ms var(--ks-ease);
+  transition: background-color 120ms var(--cs-ease), color 120ms var(--cs-ease), box-shadow 120ms var(--cs-ease);
 }}
-.cs-seg button::before {{
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 7px;
-  transform: translateY(-50%);
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--ks-gray-2);
-  box-shadow: inset 0 1px 1px oklch(13% 0 0 / 0.18);
-}}
-.cs-seg button:hover {{ color: var(--ks-ink); }}
-.cs-seg button.is-active {{
+.cs-strip button:hover {{ color: var(--ks-ink); }}
+.cs-strip button.is-active {{
   background: var(--ks-paper-raised);
   color: var(--ks-ink);
-  box-shadow: var(--ks-cap-lift);
+  box-shadow: var(--cs-shadow-cap);
 }}
-.cs-seg button.is-active::before {{
-  background: var(--ks-kinpaku);
-  box-shadow: var(--ks-led);
-}}
-.cs-seg button:active {{ box-shadow: var(--ks-cap-press); }}
 
-/* Kinpaku switch */
+/* The one switch: low relief well and raised cap */
 .cs-switch-wrap {{ display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }}
-.cs-switch-label {{ font-size: 12px; font-weight: 500; color: var(--ks-text-muted); }}
+.cs-switch-label {{ font-size: 13px; font-weight: 500; color: var(--ks-text-muted); }}
 .cs-switch {{
   position: relative;
-  width: 34px;
-  height: 20px;
+  width: 40px;
+  height: 22px;
+  padding: 0;
   border: 0;
   border-radius: 999px;
-  background: var(--ks-gray-2);
-  box-shadow: var(--ks-track-recess);
+  background: var(--ks-gray);
+  box-shadow: inset 0 1px 2px oklch(13% 0 0 / 0.10), inset 0 0 0 0.5px var(--ks-rule);
   cursor: pointer;
 }}
 .cs-switch::before {{
@@ -1566,111 +1638,152 @@ p, li, figcaption {{ text-wrap: pretty; }}
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--ks-paper-raised);
-  box-shadow: var(--ks-cap-lift);
-  transition: transform 180ms var(--ks-ease);
+  box-shadow: var(--cs-shadow-cap);
+  transition: transform 200ms var(--cs-ease);
 }}
 .cs-switch::after {{
   content: "";
   position: absolute;
   top: 8px;
   left: 8px;
-  width: 4px;
-  height: 4px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--ks-gray-2);
-  transition: transform 180ms var(--ks-ease), background-color 120ms var(--ks-ease);
+  transition: transform 200ms var(--cs-ease), background-color 120ms var(--cs-ease);
 }}
 .cs-switch[aria-checked="true"]::before,
-.cs-switch[aria-checked="true"]::after {{ transform: translateX(14px); }}
-.cs-switch[aria-checked="true"]::after {{ background: var(--ks-kinpaku); box-shadow: var(--ks-led); }}
+.cs-switch[aria-checked="true"]::after {{ transform: translateX(18px); }}
+.cs-switch[aria-checked="true"]::after {{ background: var(--ks-kinpaku); }}
 
-/* Tags & severity */
-.ks-tag {{
+/* Perception lens tabs: plain labels over one quiet hairline, gold current bar */
+.cs-lens-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--ks-rule);
+}}
+.cs-tabs {{
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}}
+.cs-tabs::-webkit-scrollbar {{ display: none; }}
+.cs-tab {{
+  flex: none;
+  white-space: nowrap;
+  min-height: 36px;
+  padding: 0 12px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ks-text-muted);
+  font-family: var(--ks-font);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms var(--cs-ease), border-color 120ms var(--cs-ease);
+}}
+.cs-tab:hover {{ color: var(--ks-ink); }}
+.cs-tab.is-active {{
+  color: var(--ks-ink);
+  font-weight: 600;
+  border-bottom-color: var(--ks-kinpaku);
+}}
+.cs-lens-caption {{ margin: 0 0 8px; font-size: 13px; color: var(--ks-text-muted); }}
+
+/* Filter pill chips: pressed inverts to ink with gold count */
+.cs-chips {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+.cs-chip {{
   display: inline-flex;
   align-items: center;
-  min-height: 18px;
-  padding: 0 6px;
-  border-radius: 3px;
-  background: var(--ks-kinpaku);
-  color: var(--ks-on-gold);
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--cs-rule-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ks-text);
+  font-family: var(--ks-font);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms var(--cs-ease), color 120ms var(--cs-ease), border-color 120ms var(--cs-ease);
+}}
+.cs-chip:hover {{ background: var(--ks-paper-deep); color: var(--ks-ink); }}
+.cs-chip-num {{
   font-family: var(--ks-mono);
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--ks-text-muted);
 }}
-.ks-tag.is-quiet {{ background: var(--ks-gray); color: var(--ks-text-muted); }}
+.cs-chip.is-active {{
+  background: var(--ks-ink);
+  border-color: var(--ks-ink);
+  color: var(--ks-paper-raised);
+}}
+.cs-chip.is-active .cs-chip-num {{ color: var(--ks-kinpaku); }}
+
+/* Severity marks: P0 solid vermilion, P1 soft ground, P2/P3 quiet */
 .cs-sev {{
   display: inline-flex;
   align-items: center;
-  min-height: 20px;
+  justify-content: center;
+  min-width: 28px;
+  height: 20px;
   padding: 0 6px;
-  border-radius: 3px;
+  border-radius: 4px;
   font-family: var(--ks-mono);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
 }}
-.cs-sev-p0 {{ background: oklch(52% 0.16 35 / 0.12); color: var(--ks-vermilion); }}
-.cs-sev-p1 {{ background: var(--ks-kinpaku); color: var(--ks-on-gold); }}
-.cs-sev-p2 {{ background: var(--ks-paper-deep); color: var(--ks-patina-deep); border: 1px solid var(--ks-rule); }}
-.cs-sev-p3 {{ background: var(--ks-gray); color: var(--ks-text-muted); }}
-.cs-sev-quiet {{ background: var(--ks-paper-deep); color: var(--ks-ink); }}
-.cs-defect-idx {{ font-size: 12px; font-weight: 600; color: var(--ks-text-muted); }}
+.cs-sev-p0 {{ background: var(--ks-vermilion); color: var(--ks-paper-raised); }}
+.cs-sev-p1 {{ background: oklch(52% 0.16 35 / 0.11); color: var(--ks-vermilion); }}
+.cs-sev-p2 {{ background: var(--ks-paper-deep); color: var(--ks-text); }}
+.cs-sev-p3 {{ background: transparent; border: 1px solid var(--cs-rule-strong); color: var(--ks-text-muted); }}
 
-/* Buttons */
-.cs-actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }}
-.cs-btn-primary, .cs-btn-secondary, .cs-btn-quiet {{
+/* Keys: flat in the text plane; one gold key per page */
+.cs-btn-primary, .cs-btn-secondary {{
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
-  font-family: var(--ks-font);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 120ms var(--ks-ease), color 120ms var(--ks-ease);
-}}
-.cs-btn-primary {{
-  background: var(--ks-kinpaku);
-  color: var(--ks-on-gold);
-  box-shadow: inset 0 1px 0 oklch(100% 0 0 / 0.35);
-}}
-.cs-btn-primary:hover {{ background: var(--ks-kinpaku-vivid); }}
-.cs-btn-secondary {{ background: var(--ks-paper-deep); color: var(--ks-ink); }}
-.cs-btn-secondary:hover {{ background: var(--ks-gray); }}
-.cs-btn-quiet {{ background: transparent; color: var(--ks-text-muted); font-weight: 500; }}
-.cs-btn-quiet:hover {{ background: var(--ks-paper-deep); color: var(--ks-ink); }}
-.cs-btn-cap {{
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
   min-height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--ks-rule);
-  border-radius: 6px;
-  background: var(--ks-paper-raised);
-  color: var(--ks-ink);
+  padding: 0 14px;
+  border-radius: 8px;
   font-family: var(--ks-font);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: var(--ks-cap-lift);
-  transition: background-color 120ms var(--ks-ease), box-shadow 120ms var(--ks-ease);
+  transition: background-color 120ms var(--cs-ease), color 120ms var(--cs-ease), border-color 120ms var(--cs-ease);
 }}
-.cs-btn-cap:hover {{ background: var(--ks-paper); }}
-.cs-btn-cap:active {{ box-shadow: var(--ks-cap-press); }}
+.cs-btn-primary {{
+  border: 0;
+  background: var(--ks-kinpaku);
+  color: var(--ks-on-gold);
+}}
+.cs-btn-primary:hover {{ background: var(--ks-kinpaku-vivid); }}
+.cs-btn-secondary {{
+  border: 1px solid var(--cs-rule-strong);
+  background: var(--ks-paper-raised);
+  color: var(--ks-ink);
+}}
+.cs-btn-secondary:hover {{ background: var(--ks-paper-deep); }}
 .cs-kbd {{
   padding: 1px 5px;
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--ks-paper-deep);
   border: 1px solid var(--ks-rule);
   font-family: var(--ks-mono);
@@ -1678,39 +1791,56 @@ p, li, figcaption {{ text-wrap: pretty; }}
   font-weight: 500;
   color: var(--ks-text-muted);
 }}
-.cs-more-row {{ margin-top: 16px; display: flex; justify-content: center; }}
-.cs-btn-primary.is-copied, .cs-btn-secondary.is-copied, .cs-btn-quiet.is-copied {{
+
+/* Quiet inline actions: no button chrome cluttering dense lists */
+.cs-actions {{ display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 10px; }}
+.cs-action-link {{
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 4px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ks-text-muted);
+  font-family: var(--ks-font);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms var(--cs-ease), background-color 120ms var(--cs-ease);
+}}
+.cs-action-link.is-strong {{ color: var(--ks-ink); font-weight: 600; }}
+.cs-action-link:hover {{ color: var(--ks-ink); background: var(--ks-paper-deep); }}
+.cs-more-row {{ margin-top: 24px; display: flex; justify-content: center; }}
+.cs-btn-primary.is-copied, .cs-btn-secondary.is-copied, .cs-action-link.is-copied {{
   color: var(--ks-patina-deep);
 }}
 
-/* Stage */
-.cs-lens-bar {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }}
-.cs-lens-caption {{ margin: 0; font-size: 13px; color: var(--ks-text-muted); }}
+/* Visual stage: the capture is the framed object */
 .cs-after-bar {{
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 12px;
+  margin-bottom: 14px;
   padding: 10px 14px;
   border-radius: 8px;
   background: var(--ks-paper-deep);
 }}
+.cs-after-summary {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }}
 .cs-after-stat {{ font-size: 13px; color: var(--ks-text); }}
-.cs-stage-well {{
-  padding: 0;
-  background: transparent;
-}}
+.cs-stage-well {{ padding: 0; background: transparent; }}
 .cs-stage-frame {{
   position: relative;
   width: 100%;
-  border: 1px solid var(--ks-rule);
-  border-radius: 4px;
+  border-radius: 8px;
   overflow: hidden;
   background: var(--ks-paper-raised);
+  box-shadow: var(--cs-shadow-frame);
 }}
-.cs-stage-frame.is-phone {{ max-width: 410px; margin: 0 auto; }}
+.cs-stage-frame.is-phone {{ max-width: 400px; margin: 0 auto; }}
 .cs-stage-frame img {{ display: block; width: 100%; height: auto; }}
 .cs-pins {{ position: absolute; inset: 0; pointer-events: none; }}
 .cs-pins.is-hidden {{ display: none; }}
@@ -1727,41 +1857,42 @@ p, li, figcaption {{ text-wrap: pretty; }}
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 2px 6px oklch(13% 0 0 / 0.28);
-  transition: transform 120ms var(--ks-ease);
+  box-shadow: 0 2px 6px oklch(18% 0.06 235 / 0.28);
+  transition: transform 120ms var(--cs-ease);
 }}
 .cs-pin.is-gold {{ background: var(--ks-kinpaku); color: var(--ks-on-gold); }}
-.cs-pin.is-patina {{ background: var(--ks-patina-deep); color: var(--ks-paper-raised); }}
+.cs-pin.is-ink {{ background: var(--ks-ink); color: var(--ks-paper-raised); }}
 .cs-pin.is-p0 {{ background: var(--ks-vermilion); color: var(--ks-paper-raised); }}
 .cs-pin:hover, .cs-pin.is-pulse {{ transform: translate(-50%, -50%) scale(1.22); z-index: 4; }}
 
-/* Heuristics & tables */
+/* Heuristics & tables: plain paper, one rule under column heads */
 .cs-total-pill {{ font-size: 13px; font-weight: 600; color: var(--ks-ink); }}
 .cs-table-wrap {{ width: 100%; overflow-x: auto; }}
 .cs-table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
 .cs-table th {{
   text-align: left;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--ks-edge);
+  padding: 8px 10px 10px 0;
+  border-bottom: 1px solid var(--cs-rule-strong);
   font-family: var(--ks-mono);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--ks-text-muted);
 }}
 .cs-table td {{
-  padding: 10px;
+  padding: 11px 12px 11px 0;
   border-bottom: 1px solid var(--ks-rule);
   vertical-align: top;
 }}
+.cs-table tbody tr:last-child td {{ border-bottom: 0; }}
 .cs-col-num {{ width: 32px; color: var(--ks-text-muted); }}
-.cs-col-name {{ width: 230px; font-weight: 600; color: var(--ks-ink); }}
+.cs-col-name {{ width: 230px; font-weight: 500; color: var(--ks-ink); }}
 .cs-col-score {{ width: 110px; white-space: nowrap; }}
 .cs-pips {{ display: inline-flex; align-items: center; gap: 3px; }}
 .cs-pips i {{
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--ks-gray-2);
   display: inline-block;
@@ -1773,106 +1904,158 @@ p, li, figcaption {{ text-wrap: pretty; }}
 /* Prose */
 .cs-prose {{ max-width: 68ch; }}
 .cs-prose p {{ margin: 10px 0 0; }}
-.cs-prose p:first-child {{ margin-top: 6px; }}
+.cs-prose p:first-child {{ margin-top: 4px; }}
 .cs-prose code {{
   padding: 1px 5px;
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--ks-paper-deep);
   font-family: var(--ks-mono);
   font-size: 12px;
-  color: var(--ks-patina-deep);
+  color: var(--ks-ink);
 }}
 .cs-prose a {{ color: var(--ks-ink); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--ks-link-on-paper-line); }}
 .cs-prose a:hover {{ text-decoration-color: var(--ks-kinpaku); }}
 .cs-list, .cs-olist {{ margin: 10px 0 0; padding-left: 20px; max-width: 68ch; }}
 .cs-list li, .cs-olist li {{ margin: 6px 0; }}
 .cs-quote {{ margin: 10px 0; padding: 8px 14px; border-left: 2px solid var(--ks-gold-line); color: var(--ks-text-muted); }}
-.cs-pre {{ margin: 10px 0; padding: 12px; border-radius: 6px; background: var(--ks-paper-deep); overflow-x: auto; font-family: var(--ks-mono); font-size: 12px; }}
+.cs-pre {{ margin: 10px 0; padding: 12px; border-radius: 8px; background: var(--ks-paper-deep); overflow-x: auto; font-family: var(--ks-mono); font-size: 12px; }}
 .cs-subhead {{ margin: 16px 0 4px; font-size: 15px; font-weight: 600; color: var(--ks-ink); }}
-.cs-field-label {{ color: var(--ks-ink); }}
+.cs-field-label {{ color: var(--ks-ink); font-weight: 600; }}
 .cs-muted {{ color: var(--ks-text-muted); font-size: 13px; }}
 
-/* Priority issue cards */
-.cs-issue-stack {{ display: flex; flex-direction: column; gap: 14px; }}
-.cs-issue-card {{
+/* Priority issues: flat ruled rows with severity column */
+.cs-finding-list {{ display: flex; flex-direction: column; }}
+.cs-finding {{
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 320px);
-  gap: 18px;
-  padding: 18px;
-  border-radius: 10px;
-  background: var(--ks-paper-raised);
-  border: 1px solid var(--ks-rule);
+  grid-template-columns: 44px minmax(0, 1fr) minmax(0, 300px);
+  gap: 16px 24px;
+  padding: 20px 0;
+  border-top: 1px solid var(--ks-rule);
 }}
-.cs-issue-card:not(:has(.cs-issue-crop)) {{ grid-template-columns: minmax(0, 1fr); }}
-.cs-issue-meta {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }}
-.cs-issue-meta h3 {{ margin: 0; font-size: 16px; font-weight: 600; color: var(--ks-ink); }}
-.cs-fid {{ font-size: 12px; color: var(--ks-text-muted); }}
-.cs-issue-crop {{
-  margin: 0;
-  align-self: start;
+.cs-finding:first-child {{ border-top: 0; padding-top: 4px; }}
+.cs-finding:not(:has(.cs-issue-crop)) {{ grid-template-columns: 44px minmax(0, 1fr); }}
+.cs-finding-sev {{ display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-top: 2px; }}
+.cs-fid {{ font-size: 11px; color: var(--ks-text-muted); }}
+.cs-finding-body {{ min-width: 0; }}
+.cs-finding-body h3 {{ margin: 0 0 6px; font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--ks-ink); }}
+.cs-issue-crop {{ margin: 0; align-self: start; }}
+.cs-issue-crop img {{
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  box-shadow: var(--cs-shadow-frame);
 }}
-.cs-issue-crop img {{ display: block; width: 100%; height: auto; border-radius: 3px; border: 1px solid var(--ks-rule); }}
-.cs-issue-crop figcaption {{ margin-top: 8px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--ks-text-muted); }}
+.cs-issue-crop figcaption {{ margin-top: 8px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--ks-text-muted); }}
 
-/* Persona grid */
-.cs-persona-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 12px; }}
-.cs-persona-card {{
-  padding: 16px;
-  border-radius: 10px;
-  background: var(--ks-paper-raised);
-  border: 1px solid var(--ks-rule);
+/* Persona red flags: ruled rows on plain paper */
+.cs-persona-list {{ list-style: none; margin: 0; padding: 0; }}
+.cs-persona-row {{
+  display: grid;
+  grid-template-columns: minmax(150px, 220px) minmax(0, 1fr);
+  gap: 8px 24px;
+  padding: 14px 0;
+  border-top: 1px solid var(--ks-rule);
 }}
-.cs-persona-card h3 {{ margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--ks-ink); }}
-.cs-persona-card p {{ margin: 0; font-size: 13px; color: var(--ks-text); }}
+.cs-persona-row:first-child {{ border-top: 0; padding-top: 4px; }}
+.cs-persona-row h3 {{ margin: 0; font-size: 14px; font-weight: 600; color: var(--ks-ink); }}
+.cs-persona-row p {{ margin: 0; font-size: 14px; color: var(--ks-text); max-width: 68ch; }}
 
-/* Visual defect crops grid */
-.cs-defect-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }}
-.cs-defect-card {{
-  padding: 16px;
-  border-radius: 10px;
-  background: var(--ks-paper-raised);
-  border: 1px solid var(--ks-rule);
+/* Visual defect crops: open paper grid, symmetric hairline rhythm, framed crops lead */
+.cs-defect-grid {{
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 0 36px;
+}}
+.cs-defect {{
+  padding: 20px 0;
+  border-top: 1px solid var(--ks-rule);
   min-width: 0;
-  transition: border-color 140ms var(--ks-ease);
+  transition: background-color 180ms var(--cs-ease);
 }}
-.cs-defect-card.is-highlight {{ border-color: var(--ks-patina-deep); }}
-.cs-defect-head {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }}
-.cs-defect-head h3 {{ margin: 0; font-size: 14px; font-weight: 600; color: var(--ks-ink); }}
-.cs-pin-badge {{
+.cs-defect.is-highlight {{
+  background: var(--ks-paper-deep);
+  border-radius: 8px;
+  padding: 16px;
+}}
+.cs-defect-head {{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+}}
+.cs-defect-title {{
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 999px;
-  font-family: var(--ks-mono);
-  font-size: 11px;
-  font-weight: 700;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ks-ink);
+  min-width: 0;
 }}
-.cs-pin-badge.is-gold {{ background: var(--ks-kinpaku); color: var(--ks-on-gold); }}
-.cs-pin-badge.is-patina {{ background: var(--ks-patina-deep); color: var(--ks-paper-raised); }}
-.cs-vp-tag {{ font-size: 11px; color: var(--ks-text-muted); text-transform: uppercase; }}
-.cs-sel-row {{ display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; margin-bottom: 6px; }}
-.cs-sel {{ font-family: var(--ks-mono); font-size: 12px; color: var(--ks-patina-deep); overflow-wrap: anywhere; }}
-.cs-rule-id {{ font-size: 11px; color: var(--ks-text-muted); }}
-.cs-evidence {{ margin: 0 0 10px; font-size: 13px; color: var(--ks-text); overflow-wrap: anywhere; }}
-.cs-after-note {{ margin: 0 0 10px; font-size: 12px; color: var(--ks-patina-deep); font-weight: 500; }}
+.cs-defect-meta {{
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  color: var(--ks-text-muted);
+}}
+.cs-vp-icon {{ display: inline-flex; align-items: center; color: var(--ks-text-muted); }}
+.cs-defect-idx {{ font-size: 12px; color: var(--ks-text-muted); }}
+.cs-sel-row {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 6px; }}
+.cs-sel {{
+  font-family: var(--ks-mono);
+  font-size: 12px;
+  color: var(--ks-text-muted);
+  overflow-wrap: anywhere;
+}}
+.cs-rule-id {{ font-size: 11px; color: var(--ks-text-faint); }}
+.cs-evidence {{ margin: 0 0 12px; font-size: 13px; color: var(--ks-text); overflow-wrap: anywhere; }}
+.cs-after-note {{ margin: 0 0 12px; font-size: 12px; color: var(--ks-patina-deep); font-weight: 500; }}
 .cs-crop-single {{ margin: 0; }}
-.cs-crop-single img {{ display: block; max-width: 100%; max-height: 220px; width: auto; height: auto; border-radius: 3px; border: 1px solid var(--ks-rule); }}
-.cs-crop-pair {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }}
+.cs-crop-single img {{
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  box-shadow: var(--cs-shadow-frame);
+}}
+.cs-crop-pair {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
 .cs-crop-pair figure {{ margin: 0; }}
-.cs-crop-pair img {{ display: block; width: 100%; height: auto; margin-top: 6px; border-radius: 3px; border: 1px solid var(--ks-rule); }}
-.cs-status-resolved {{ color: var(--ks-patina-deep); margin-left: 4px; }}
-.cs-status-open {{ color: var(--ks-vermilion); margin-left: 4px; }}
+.cs-crop-label {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ks-text-muted);
+}}
+.cs-crop-pair img {{
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 6px;
+  border-radius: 8px;
+  box-shadow: var(--cs-shadow-frame);
+}}
+.cs-status-resolved {{ color: var(--ks-patina-deep); font-weight: 600; }}
+.cs-status-open {{ color: var(--ks-vermilion); font-weight: 600; }}
 
-@media (max-width: 860px) {{
-  .cs-shell {{ padding: 16px 16px 56px; }}
+@media (max-width: 800px) {{
+  .cs-shell {{ padding: 20px 16px 56px; }}
   .cs-masthead {{ grid-template-columns: minmax(0, 1fr); }}
   .cs-score-block {{ align-items: flex-start; }}
-  .cs-issue-card {{ grid-template-columns: minmax(0, 1fr); }}
+  .cs-finding {{ grid-template-columns: minmax(0, 1fr); }}
+  .cs-finding:not(:has(.cs-issue-crop)) {{ grid-template-columns: minmax(0, 1fr); }}
+  .cs-finding-sev {{ flex-direction: row; align-items: center; }}
+  .cs-persona-row {{ grid-template-columns: minmax(0, 1fr); }}
   .cs-defect-grid {{ grid-template-columns: minmax(0, 1fr); }}
-  .cs-btn-primary, .cs-btn-secondary, .cs-btn-quiet, .cs-btn-cap {{ min-height: 44px; }}
+  .cs-btn-primary, .cs-btn-secondary, .cs-tab, .cs-chip, .cs-strip button, .cs-action-link {{ min-height: 44px; }}
 }}
 @media (prefers-reduced-motion: reduce) {{
   *, *::before, *::after {{ transition: none !important; scroll-behavior: auto !important; }}
@@ -1963,7 +2146,7 @@ p, li, figcaption {{ text-wrap: pretty; }}
     document.querySelectorAll('[data-lens]').forEach((b) => {{
       const on = b.dataset.lens === lens;
       b.classList.toggle('is-active', on);
-      b.setAttribute('aria-pressed', String(on));
+      b.setAttribute('aria-selected', String(on));
     }});
     // Keep perception lenses clean by hiding pins automatically outside Original.
     const showPins = lens === 'original';
@@ -2027,7 +2210,7 @@ p, li, figcaption {{ text-wrap: pretty; }}
   }}
 
   const expandAllDefects = () => {{
-    document.querySelectorAll('.cs-defect-card[data-overflow="true"]').forEach((c) => {{
+    document.querySelectorAll('.cs-defect[data-overflow="true"]').forEach((c) => {{
       c.removeAttribute('data-overflow');
       c.hidden = false;
     }});
@@ -2074,7 +2257,7 @@ p, li, figcaption {{ text-wrap: pretty; }}
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-pressed', String(on));
       }});
-      document.querySelectorAll('.cs-defect-card').forEach((card) => {{
+      document.querySelectorAll('.cs-defect').forEach((card) => {{
         const show =
           f === 'all' ||
           (f === 'ai-tell' && card.dataset.cat === 'ai-tell') ||
@@ -2265,9 +2448,10 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
                     }
                     Err(e) => {
                         if snapshot.is_some() {
-                            capture_note = Some(format!(
-                                "Browser capture skipped ({e}); full design critique report rendered below."
-                            ));
+                            capture_note = Some(
+                                "Rendered from the saved critique report; browser capture could not complete."
+                                    .to_string(),
+                            );
                         } else {
                             let _ = writeln!(io.stderr, "{e}");
                             return 1;
@@ -2277,9 +2461,10 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
             }
             Err(e) => {
                 if snapshot.is_some() {
-                    capture_note = Some(format!(
-                        "Headless browser unavailable ({e}); full design critique report rendered below."
-                    ));
+                    capture_note = Some(
+                        "Rendered from the saved critique report; no headless browser was available."
+                            .to_string(),
+                    );
                 } else {
                     let _ = writeln!(io.stderr, "Browser launch failed: {e}");
                     return 1;
@@ -2288,7 +2473,7 @@ pub fn run(rest: &[String], io: &mut Io) -> i32 {
         }
     } else if snapshot.is_some() {
         capture_note = Some(
-            "No viewable URL or HTML file was passed (--url); full design critique report rendered without browser captures."
+            "Rendered from the saved critique report without browser captures."
                 .to_string(),
         );
     }
@@ -2589,7 +2774,7 @@ Method: dual-agent (A: design · B: detector)
         assert!(parsed["after"]["resolved"].as_u64().unwrap_or(0) >= 2);
 
         let rendered = std::fs::read_to_string(&out_html).unwrap();
-        assert!(rendered.contains("data:image/png;base64,"));
+        assert!(rendered.contains("data:image/jpeg;base64,"));
         assert!(rendered.contains("Show After"));
         assert!(rendered.contains("Resolved"));
         assert!(rendered.contains("Low contrast tiny caption text fails WCAG AA"));
