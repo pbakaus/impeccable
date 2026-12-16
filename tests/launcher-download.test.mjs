@@ -127,6 +127,12 @@ async function exercise(t, scenario, planted = []) {
     fs.writeFileSync(path.join(root, `${name}.cmd`),
       `@echo off\r\necho ran>"${path.join(root, `planted-${name}.txt`)}"\r\n${name === 'impeccable' ? 'echo impeccable-engine 0.0.0-test\r\n' : ''}`);
   }
+  if (WINDOWS && scenario === 'shadowed-certutil') {
+    // #2236: MSYS2 puts NSS's certutil ahead of System32 on PATH. It hashes
+    // nothing, so the launcher must call Windows' own by its full path.
+    fs.writeFileSync(path.join(tools, 'certutil.cmd'),
+      `@echo off\r\necho ran>"${path.join(root, 'shadow-certutil.txt')}"\r\necho Utility to manipulate NSS certificate databases\r\nexit /b 1\r\n`);
+  }
   if (!WINDOWS && scenario === 'github-outage') {
     fs.writeFileSync(path.join(tools, 'curl'), "#!/bin/sh\nprintf '%s' '504 https://release-assets.githubusercontent.com/asset'\nexit 22\n", { mode: 0o755 });
   }
@@ -170,7 +176,7 @@ async function exercise(t, scenario, planted = []) {
     const fault = path.join(tools, 'fault.cmd');
     const hashFault = ['hash-failure', 'removed-during-hash'].includes(scenario);
     const operation = hashFault
-      ? 'certutil -hashfile "%~1" SHA256 >"%~2" 2>nul'
+      ? '"%SystemRoot%\\System32\\certutil.exe" -hashfile "%~1" SHA256 >"%~2" 2>nul'
       : 'move /y "%part%" "%cached%" >nul 2>nul';
     let script;
     if (hashFault) {
@@ -223,7 +229,7 @@ async function exercise(t, scenario, planted = []) {
   // Keep system tools, but exclude user/npm PATH candidates and all launcher
   // overrides so the test cannot accidentally execute an installed engine.
   const env = {
-    PATH: WINDOWS ? `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}` : `${tools}:/usr/bin:/bin`,
+    PATH: WINDOWS ? `${scenario === 'shadowed-certutil' ? `${tools};` : ''}${process.env.SystemRoot}\\System32;${process.env.SystemRoot}` : `${tools}:/usr/bin:/bin`,
     HOME: home, USERPROFILE: home, TEMP: root, TMP: root,
     IMPECCABLE_HOME: cache,
     IMPECCABLE_DOWNLOAD_BASE: `http://127.0.0.1:${server.address().port}`,
@@ -263,7 +269,7 @@ async function exercise(t, scenario, planted = []) {
     || ['cached-unstamped', 'cached-empty-stamp', 'cached-foreign-stamp', 'cached-digest-only-stamp', 'cached-stamp-trusted'].includes(scenario);
   assert.equal(requests.length, noDownload ? 0 : scenario.startsWith('outage-') ? 3 : 1,
     'cache failures, a missing digest and a verified cache make no request; other scenarios download once');
-  return { ...result, survivors, files: fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).sort() : [], requests, cacheDir };
+  return { ...result, survivors, files: fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).sort() : [], requests, cacheDir, root };
 }
 
 for (const scenario of ['cache-directory-failure', 'cache-write-failure', 'download-failure', 'transport-failure']) {
@@ -309,6 +315,13 @@ test('cmd launcher runs nothing from the working directory', { skip: WINDOWS ? f
     }
   }
   assert.deepEqual(failures, []);
+});
+
+test('cmd launcher hashes with Windows certutil when another one is first on PATH', { skip: WINDOWS ? false : 'Windows-only cmd launcher' }, async t => {
+  const result = await exercise(t, 'shadowed-certutil');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /verified-engine/);
+  assert.ok(!fs.existsSync(path.join(result.root, 'shadow-certutil.txt')), 'the certutil on PATH ran');
 });
 
 test('launcher reads a CRLF manifest whose last line has no newline', async t => {
