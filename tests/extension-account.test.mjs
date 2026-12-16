@@ -1124,20 +1124,22 @@ describe('account worker', () => {
   });
 
   // A sign-in from the extension opens the Pro welcome page; that page's button (welcome.js) opens the side panel on its tab.
-  it('opens the Pro welcome page on the server’s website after the first sign-in only, and the side panel when that page alone asks', async () => {
+  it('opens the Pro welcome page on the server’s app host after the first sign-in only, and the side panel when that page alone asks', async () => {
     await loaded;
     startServer(() => json(404, {}));
     chrome.identity.launchWebAuthFlow = async ({ url }) => `${REDIRECT}?${new URLSearchParams({ code: 'code-0123456789', state: new URL(url).searchParams.get('state'), iss: ISSUER })}`;
     const tabs = opened.length;
     for (let n = 0; n < 2; n += 1) assert.equal((await ask({ account: 'sign-in' }, fromPanel)).signedIn, true);
-    assert.deepEqual([opened.slice(tabs).map((tab) => tab.url), session.connected], [['https://impeccable.reviews/pro/welcome'], true], 'and the side panel says it is connected');
-    const page = { id: 'ext', frameId: 0, url: 'https://impeccable.reviews/pro/welcome', tab: { id: 12, windowId: 3 } };
+    assert.deepEqual([opened.slice(tabs).map((tab) => tab.url), session.connected], [['https://app.impeccable.style/pro/welcome'], true], 'and the side panel says it is connected');
+    const page = { id: 'ext', frameId: 0, url: 'https://app.impeccable.style/pro/welcome', tab: { id: 12, windowId: 3 } };
+    const legacy = { ...page, url: 'https://impeccable.reviews/pro/welcome', tab: { id: 13, windowId: 3 } };
     const before = panels.length;
-    for (const sender of [{ ...page, url: 'https://impeccable.reviews/pricing' }, { ...page, url: 'https://evil.example/pro/welcome' }, { ...page, id: 'other' }, page]) {
+    for (const sender of [{ ...page, url: 'https://app.impeccable.style/pricing' }, { ...page, url: 'https://app.impeccable-staging.style/pro/welcome' }, { ...page, url: 'https://evil.example/pro/welcome' }, { ...page, id: 'other' }, page, legacy]) {
       for (const listener of listeners) listener({ panel: 'open' }, sender, () => undefined);
     }
-    assert.deepEqual(offered.at(-1), { tabId: 12, path: 'walks/panel/panel.html', enabled: true });
-    assert.deepEqual(panels.slice(before), [{ tabId: 12 }]);
+    assert.deepEqual(offered.at(-2), { tabId: 12, path: 'walks/panel/panel.html', enabled: true });
+    assert.deepEqual(offered.at(-1), { tabId: 13, path: 'walks/panel/panel.html', enabled: true });
+    assert.deepEqual(panels.slice(before), [{ tabId: 12 }, { tabId: 13 }]);
   });
 
   it('opens the Pro welcome page once when an account signed in without Pro gets it', async () => {
@@ -1155,7 +1157,7 @@ describe('account worker', () => {
     pro = true;
     for (let n = 0; n < 2; n += 1) assert.equal((await ask({ account: 'status' }, fromPanel)).pro, true);
     await settle();
-    assert.deepEqual(opened.slice(tabs).map((tab) => tab.url), ['https://impeccable.reviews/pro/welcome']);
+    assert.deepEqual(opened.slice(tabs).map((tab) => tab.url), ['https://app.impeccable.style/pro/welcome']);
   });
 
   // Greptile on #2014: an inconclusive /me (5xx) while the reviewer stays signed in must keep noApp so the panel

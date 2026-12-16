@@ -13,7 +13,7 @@ import { openTabPanel } from '../walks/toolbar.js';
 import { answersFrom, askJourney, askingJourney, continuesFrom, planned, withdrawJourney } from '../walks/control.js';
 import { current, ready } from '../walks/store.js';
 import { faceOf, isLive } from '../walks/view.js';
-import { PRODUCTION, issuerAllowed, randomText } from './flow.js';
+import { PRODUCTION, dialogOrigin, issuerAllowed, randomText } from './flow.js';
 import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
 import { ALARM, answersFor, checkIns, continuesFor } from './waiting.js';
 import { liveState, serveLive } from './live/worker.js';
@@ -267,16 +267,16 @@ function siteOf(at) {
 /** The socket's origin for a walk the account server `at` starts: its website's, over a socket. */
 const socketOf = (at) => siteOf(at)?.replace(/^http/, 'ws') ?? null;
 
-/** After the first sign-in with Impeccable Pro, its welcome page, on the website of the server signed in to; once (`welcomeSeen`). */
+/** After the first sign-in with Impeccable Pro, its welcome page, on the app host paired with the server signed in to; once (`welcomeSeen`). */
 async function welcome(answer) {
-  const site = answer.signedIn === true && answer.pro !== false ? siteOf(issuer) : null;
-  if (!site || (await chrome.storage.local.get('welcomeSeen').catch(() => ({}))).welcomeSeen) return answer;
+  const app = answer.signedIn === true && answer.pro !== false && siteOf(issuer) ? dialogOrigin(issuer) : null;
+  if (!app || (await chrome.storage.local.get('welcomeSeen').catch(() => ({}))).welcomeSeen) return answer;
   await chrome.storage.local.set({ welcomeSeen: true }).catch(() => undefined);
-  void chrome.tabs.create({ url: `${site}/pro/welcome`, active: true }).catch(() => undefined);
+  void chrome.tabs.create({ url: `${app}/pro/welcome`, active: true }).catch(() => undefined);
   return answer;
 }
-/** The welcome page's button (welcome.js) opens the panel as our outing page's does: on the website signed in to alone. */
-const isWelcomePage = (url) => { try { const at = new URL(url); return at.origin === siteOf(issuer) && /^\/pro\/welcome\/?$/.test(at.pathname); } catch { return false; } };
+/** The welcome page's button (welcome.js) opens the panel as our outing page's does: on the server's app host (or legacy site) alone. */
+const isWelcomePage = (url) => { try { const at = new URL(url); return (at.origin === dialogOrigin(issuer) || at.origin === siteOf(issuer)) && /^\/pro\/welcome\/?$/.test(at.pathname); } catch { return false; } };
 opensPanel(isWelcomePage);
 
 /** The presets' ids, as popup/words.js lists them (that file is the popup's alone): the server holds each one's card. */

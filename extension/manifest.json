@@ -87,8 +87,11 @@
     {
       "matches": [
         "https://impeccable.reviews/pro/welcome*",
+        "https://app.impeccable.style/pro/welcome*",
         "https://impeccable-staging.style/pro/welcome*",
-        "http://localhost/pro/welcome*"
+        "https://app.impeccable-staging.style/pro/welcome*",
+        "http://localhost/pro/welcome*",
+        "http://app.localhost/pro/welcome*"
       ],
       "js": [
         "account/welcome.js"
