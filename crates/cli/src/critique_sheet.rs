@@ -1059,14 +1059,28 @@ fn render_html_sheet(
                     })
                     .unwrap_or_default();
 
+                let (pri_sel_btn, pri_sel_panel) = if let Some(d) = matched {
+                    let sel_esc = esc_html(&d.selector);
+                    (
+                        format!(
+                            "<button type=\"button\" class=\"cs-action-link\" data-toggle-sel=\"pri-sel-{idx}\" aria-expanded=\"false\" aria-controls=\"pri-sel-{idx}\">Selector</button>"
+                        ),
+                        format!(
+                            "<div class=\"cs-sel-reveal\" id=\"pri-sel-{idx}\" hidden><code class=\"cs-sel\">{sel_esc}</code><button type=\"button\" class=\"cs-action-link\" data-copy=\"{sel_esc}\">Copy</button></div>"
+                        ),
+                    )
+                } else {
+                    (String::new(), String::new())
+                };
+
                 let crop_aside = if let Some(d) = matched.filter(|d| d.crop_b64.is_some()) {
                     let src = d.crop_b64.as_deref().unwrap_or("");
                     format!(
                         r#"<figure class="cs-issue-crop">
-  <img src="{src}" alt="1:1 crop of {sel}">
-  <figcaption><code class="cs-sel">{sel}</code><span>{ev}</span></figcaption>
+  <img src="{src}" alt="1:1 crop for {title}">
+  <figcaption>{ev}</figcaption>
 </figure>"#,
-                        sel = esc_html(&d.selector),
+                        title = esc_html(&issue.title),
                         ev = esc_html(&d.evidence),
                     )
                 } else {
@@ -1105,7 +1119,9 @@ fn render_html_sheet(
       <button type="button" class="cs-action-link is-strong" data-copy="{prompt}">Copy fix prompt</button>
       {cmd_btn}
       {pin_btn}
+      {pri_sel_btn}
     </div>
+    {pri_sel_panel}
   </div>
   {crop_aside}
 </article>"#,
@@ -1253,7 +1269,6 @@ fn render_html_sheet(
     <h3 class="cs-defect-title">{ai_mark}<span>{title}</span></h3>
     <div class="cs-defect-meta">{sev_meta}{vp_icon}{pin_idx_html}</div>
   </div>
-  <div class="cs-sel-row"><code class="cs-sel">{sel}</code></div>
   <p class="cs-evidence">{ev}</p>
   {after_note}
   {crops_html}
@@ -1261,7 +1276,9 @@ fn render_html_sheet(
     <button type="button" class="cs-action-link is-strong" data-copy="{prompt}">Copy fix</button>
     <button type="button" class="cs-action-link" data-copy="{ignore}">Ignore</button>
     {pin_jump}
+    <button type="button" class="cs-action-link" data-toggle-sel="def-sel-{id}" aria-expanded="false" aria-controls="def-sel-{id}">Selector</button>
   </div>
+  <div class="cs-sel-reveal" id="def-sel-{id}" hidden><code class="cs-sel">{sel}</code><button type="button" class="cs-action-link" data-copy="{sel}">Copy</button></div>
 </article>"#,
             id = d.id,
             cat = esc_html(&d.category),
@@ -2016,14 +2033,24 @@ p, li, figcaption {{ text-wrap: pretty; }}
 }}
 .cs-vp-icon {{ display: inline-flex; align-items: center; color: var(--ks-text-muted); }}
 .cs-defect-idx {{ font-size: 12px; color: var(--ks-text-muted); }}
-.cs-sel-row {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 6px; }}
+.cs-sel-reveal {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--ks-paper-deep);
+  border: 1px solid var(--ks-rule);
+}}
+.cs-sel-reveal[hidden] {{ display: none; }}
 .cs-sel {{
   font-family: var(--ks-mono);
   font-size: 12px;
-  color: var(--ks-text-muted);
+  color: var(--ks-ink);
   overflow-wrap: anywhere;
 }}
-.cs-rule-id {{ font-size: 11px; color: var(--ks-text-faint); }}
 .cs-evidence {{ margin: 0 0 12px; font-size: 13px; color: var(--ks-text); overflow-wrap: anywhere; }}
 .cs-after-note {{ margin: 0 0 12px; font-size: 12px; color: var(--ks-patina-deep); font-weight: 500; }}
 .cs-crop-single {{ margin: 0; }}
@@ -2292,6 +2319,18 @@ p, li, figcaption {{ text-wrap: pretty; }}
           (f === 'phone' && card.dataset.vp === 'phone');
         card.hidden = !show;
       }});
+    }});
+  }});
+
+  // On-demand CSS selector disclosure
+  document.querySelectorAll('[data-toggle-sel]').forEach((btn) => {{
+    btn.addEventListener('click', () => {{
+      const panel = document.getElementById(btn.dataset.toggleSel || '');
+      if (!panel) return;
+      const opening = panel.hidden;
+      panel.hidden = !opening;
+      btn.setAttribute('aria-expanded', String(opening));
+      btn.textContent = opening ? 'Hide selector' : 'Selector';
     }});
   }});
 
