@@ -2671,7 +2671,9 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   neither, and exits non-zero. Nor while Loop's own updater is mid-update
   (`.Impeccable Loop.update/helper.lock` or `awaiting` beside the app, touched in the
   last 180 s): checked before downloading, again before quitting, and once more after
-  Loop has quit (when no new update can start), it exits non-zero
+  Loop has quit, it exits non-zero. After that last check the run takes
+  `helper.lock` itself (`mkdir`, as Loop's helper does, which exits when it can't) and
+  holds it through the swap, so the two never move the bundle at once; it exits non-zero
   with `Loop is finishing an update of its own right now, so it was left as it is. Wait
   a minute, then run this again.`
 - **The agents' server (REN-2507):** every agent's `impeccable` entry is the local server,

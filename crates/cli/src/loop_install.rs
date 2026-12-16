@@ -292,11 +292,6 @@ fn quit_running_with(app: &Path, wait: Duration, signal: i32) -> Result<bool> {
     }
 }
 
-/// Put `staged` in place of `app`. Replacing, the new bundle is first moved next to the old one (same folder, so
-/// the exchange never moves a bundle to another parent), then the two are exchanged in one atomic step: at every
-/// moment `app` is either the whole old bundle or the whole new one. The old bundle, left under the incoming
-/// name, is removed; one a crash leaves there is swept with the stage folders on the next run. A volume that
-/// can't exchange falls back to [`swap_two_step`].
 /// Whether `pid` runs `exe` right now (its kernel-recorded executable path, canonicalized like `exe`).
 #[cfg(target_os = "macos")]
 fn runs(pid: i32, exe: &Path) -> bool {
@@ -314,6 +309,11 @@ fn runs(_: i32, _: &Path) -> bool {
     true
 }
 
+/// Put `staged` in place of `app`. Replacing, the new bundle is first moved next to the old one (same folder, so
+/// the exchange never moves a bundle to another parent), then the two are exchanged in one atomic step: at every
+/// moment `app` is either the whole old bundle or the whole new one. The old bundle, left under the incoming
+/// name, is removed; one a crash leaves there is swept with the stage folders on the next run. A volume that
+/// can't exchange falls back to [`swap_two_step`].
 fn swap(staged: &Path, app: &Path, backup: &Path, replacing: bool) -> Result<()> {
     if !replacing {
         return swap_two_step(staged, app, backup, false);
@@ -1092,6 +1092,39 @@ fn self_update_settling(apps: &Path) -> bool {
     })
 }
 
+/// Loop's own updater lock, held by this run from after Loop has quit until the swap is done.
+struct SelfUpdateLock(PathBuf);
+
+impl Drop for SelfUpdateLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+/// Takes `helper.lock` the way Loop's update helper does (`mkdir`, which fails when it exists), so the two exclude
+/// each other: a helper that comes after exits without touching anything, and one already holding it stops this run.
+/// No update folder means no helper can run (its `mkdir` needs the folder). A lock older than 180 s belongs to a
+/// helper that died, and is taken over, as Loop itself does.
+fn claim_self_update(apps: &Path) -> Result<Option<SelfUpdateLock>> {
+    let folder = apps.join(".Impeccable Loop.update");
+    if !fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
+        return Ok(None);
+    }
+    let lock = folder.join("helper.lock");
+    for attempt in 0..2 {
+        match fs::create_dir(&lock) {
+            Ok(()) => return Ok(Some(SelfUpdateLock(lock))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 && !self_update_settling(apps) => {
+                let _ = fs::remove_dir(&lock);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(SELF_UPDATING.into()),
+            Err(e) => return Err(format!("Couldn't check for Loop's own update in {}: {e}", folder.display())),
+        }
+    }
+    Err(SELF_UPDATING.into())
+}
+
 /// Whether this account may create and rename entries in `dir`.
 fn writable(dir: &Path) -> bool {
     #[cfg(unix)]
@@ -1432,12 +1465,13 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     if plist(&staged, "CFBundleShortVersionString")? != version.to_string() {
         return Err("Loop bundle version does not match its release.".into());
     }
+    let mut updater_lock = None;
     if replacing {
         // Again just before quitting: the download took a while, and Loop's updater may have started meanwhile.
         if self_update_settling(&apps) {
             return Err(SELF_UPDATING.into());
         }
-        let quit = quit_running(&app, QUIT_WAIT).map_err(|e| {
+        quit_running(&app, QUIT_WAIT).map_err(|e| {
             if e == RUNNING {
                 let cmd = impeccable_account::cli_command(
                     &io.env,
@@ -1448,16 +1482,17 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
                 e
             }
         })?;
-        // Only a running Loop starts its updater, and a quit Loop can't start another, so a check now is final. A
-        // helper Loop spawned just before quitting takes a moment to take its lock, hence the pause.
-        if quit {
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        // A helper Loop spawned just before it quit may not have taken its lock yet. Taking that lock here settles who
+        // goes: whichever `mkdir` comes second backs off, so the swap below never races Loop's own.
         if self_update_settling(&apps) {
             return Err(SELF_UPDATING.into());
         }
+        updater_lock = claim_self_update(&apps)?;
     }
+    #[cfg(test)]
+    tests::BEFORE_SWAP.with(|hook| hook.take().map(|f| f()));
     swap(&staged, &app, &backup, replacing)?;
+    drop(updater_lock);
     if crate::loop_connect::blocked(&helper(&app)) {
         return Err(format!(
             "Loop {version} is installed, but macOS is still blocking it, so your agents won't wake."

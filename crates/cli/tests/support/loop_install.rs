@@ -1,5 +1,10 @@
 use super::*;
 
+thread_local! {
+    /// Run by `run_inner` just before its swap, on the test's own thread: stands in for whatever else acts right then.
+    pub(super) static BEFORE_SWAP: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 #[test]
 fn connect_answer_requires_input_but_defaults_enter_to_yes() {
     assert!(!connect_answer(0, ""), "EOF is not an answer");
@@ -613,39 +618,111 @@ mod mac {
     }
 
     #[test]
-    fn an_updater_loop_started_as_it_quit_wins_and_the_run_stops() {
-        // A running Loop may spawn its own updater just as it is asked to quit. Checked once Loop has exited (when no
-        // new one can start), the run stops and leaves the bundle to that updater.
+    fn an_updater_loop_started_as_it_quit_and_this_run_never_overlap() {
+        // A running Loop may spawn its own updater just as it is asked to quit. Both take Loop's helper.lock with
+        // mkdir once Loop has gone, so they never overlap: either the updater holds it first and the run stops,
+        // leaving the bundle to it, or the run holds it until its swap is done, and an updater that takes it after
+        // that finds a whole new app (its own swap then replaces a finished bundle, one after the other).
+        for _ in 0..3 {
+            let source = Stage::new(&std::env::temp_dir()).unwrap();
+            let home = Stage::new(&std::env::temp_dir()).unwrap();
+            let old = fixture("1.0.0", &source.0);
+            let apps = home.0.join("Applications");
+            fs::create_dir(&apps).unwrap();
+            fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
+            let folder = apps.join(".Impeccable Loop.update");
+            fs::create_dir(&folder).unwrap();
+            let mut process = run_bundle(&apps);
+            let lock = folder.join("helper.lock");
+            let updater = {
+                let (lock, app) = (lock.clone(), apps.join(APP));
+                // The updater takes its lock the moment Loop exits (this thread reaps it, so it knows at once).
+                thread::spawn(move || {
+                    while process.try_wait().unwrap().is_none() {
+                        thread::yield_now();
+                    }
+                    fs::create_dir(&lock)
+                        .is_ok()
+                        .then(|| plist(&app, "CFBundleShortVersionString").unwrap())
+                })
+            };
+            let bytes = fixture("1.1.0", &source.0);
+            let pins = format!("{}{}", pin("1.0.0", &old), pin("1.1.0", &bytes));
+            let (base, server) = serve(bytes, "1.1.0");
+            let result = run_inner(&args("update"), &io(&home.0, &base), &pins, "macos");
+            server.join().unwrap();
+            let updater_saw = updater.join().unwrap();
+            let version = plist(&apps.join(APP), "CFBundleShortVersionString").unwrap();
+            match result {
+                Err(e) => {
+                    assert_eq!(e, SELF_UPDATING);
+                    assert_eq!(version, "1.0.0");
+                    assert_eq!(updater_saw.as_deref(), Some("1.0.0"), "the updater held the lock, before any swap");
+                }
+                Ok(_) => {
+                    assert_eq!(version, "1.1.0");
+                    // The updater either backed off while the run held the lock, or took it once the swap was done.
+                    assert!(matches!(updater_saw.as_deref(), None | Some("1.1.0")), "{updater_saw:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_helper_arriving_after_the_last_check_finds_the_lock_taken() {
+        // Loop's helper starts with `mkdir helper.lock || exit 1`. One that gets there between this run's last check
+        // and its swap must find the lock already taken, so it leaves the bundle to this run.
         let source = Stage::new(&std::env::temp_dir()).unwrap();
         let home = Stage::new(&std::env::temp_dir()).unwrap();
         let old = fixture("1.0.0", &source.0);
         let apps = home.0.join("Applications");
         fs::create_dir(&apps).unwrap();
         fs::rename(source.0.join(APP), apps.join(APP)).unwrap();
-        let mut process = run_bundle(&apps);
-        let lock = apps.join(".Impeccable Loop.update/helper.lock");
-        let updater = {
-            let (lock, app) = (lock.clone(), apps.join(APP));
-            // The updater takes its lock the moment Loop is gone from the process list the installer reads (the test's
-            // own child lingers as a zombie until reaped, so the list, not the pid, says it has quit).
-            thread::spawn(move || {
-                while !running_pids(&app).unwrap().is_empty() {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                fs::create_dir_all(&lock).unwrap();
-            })
-        };
+        let folder = apps.join(".Impeccable Loop.update");
+        fs::create_dir(&folder).unwrap();
+        let lock = folder.join("helper.lock");
+        let helper_got_in = std::rc::Rc::new(std::cell::Cell::new(None));
+        {
+            let (lock, got_in) = (lock.clone(), helper_got_in.clone());
+            BEFORE_SWAP.with(|hook| hook.set(Some(Box::new(move || got_in.set(Some(fs::create_dir(&lock).is_ok()))))));
+        }
         let bytes = fixture("1.1.0", &source.0);
         let pins = format!("{}{}", pin("1.0.0", &old), pin("1.1.0", &bytes));
         let (base, server) = serve(bytes, "1.1.0");
         let result = run_inner(&args("update"), &io(&home.0, &base), &pins, "macos");
         server.join().unwrap();
-        process.wait().unwrap();
-        updater.join().unwrap();
-        let err = result.unwrap_err();
-        assert_eq!(err, SELF_UPDATING);
-        assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "1.0.0");
+        result.unwrap();
+        assert_eq!(helper_got_in.get(), Some(false), "the helper's mkdir failed while the run held the lock");
+        assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "1.1.0");
+        assert!(!lock.exists(), "the run lets go of the lock once it has swapped");
+    }
+
+    #[test]
+    fn this_run_takes_loops_updater_lock_as_loops_helper_would() {
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let apps = home.0.join("Applications");
+        fs::create_dir(&apps).unwrap();
+        // No update folder: no helper can run, nothing is created.
+        assert!(claim_self_update(&apps).unwrap().is_none());
+        assert!(!apps.join(".Impeccable Loop.update").exists());
+        let folder = apps.join(".Impeccable Loop.update");
+        fs::create_dir(&folder).unwrap();
+        let lock = folder.join("helper.lock");
+        // Free: taken, a helper's mkdir now fails, and dropping it lets go.
+        let held = claim_self_update(&apps).unwrap().unwrap();
+        assert!(fs::create_dir(&lock).is_err(), "a helper starting now backs off");
+        drop(held);
+        assert!(!lock.exists());
+        // Held by a live helper: this run stops and leaves it.
+        fs::create_dir(&lock).unwrap();
+        assert_eq!(claim_self_update(&apps).err().as_deref(), Some(SELF_UPDATING));
         assert!(lock.exists());
+        // Left by a helper that died over 180 s ago: taken over, as Loop itself does.
+        assert!(Command::new("/usr/bin/touch").args(["-t", "202001010000"]).arg(&lock).status().unwrap().success());
+        let held = claim_self_update(&apps).unwrap().unwrap();
+        assert!(lock.exists());
+        drop(held);
+        assert!(!lock.exists());
     }
 
     #[test]
