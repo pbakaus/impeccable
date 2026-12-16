@@ -24,7 +24,7 @@ Resolve one stable target, run two independent assessments, synthesize a design 
 
 ### Assessment Orchestration
 
-**Native platforms** (`ios` / `android` / `adaptive`): Assessment B does not apply (`impeccable detect` and the overlay read web markup only). Run Assessment A alone and skip both sub-agent gates below, including the Codex permission question; this is the complete native method (no degraded banner). Never run `impeccable detect` on native source.
+**Native platforms** (`ios` / `android` / `adaptive`): Assessment B does not apply (web markup only). Run Assessment A alone and skip both sub-agent gates below, the Codex permission question included; this is the complete native method (no degraded banner). Never run `impeccable detect` on native source.
 
 Delegate Assessment A and Assessment B to separate sub-agents that never see each other's output, and withhold findings from the user until synthesis.
 
@@ -145,7 +145,7 @@ List the 3 to 5 highest-impact problems ordered by importance, tagged with **P0-
 - **Suggested command:** From {{available_commands}}.
 
 #### Persona Red Flags
-> *Use Assessment A's personas from [critique-rubric.md](critique-rubric.md) plus 1–2 project personas from PRODUCT.md `## Users` and `## Brand Commitments` when present.*
+> *Use Assessment A's personas from [critique-rubric.md](critique-rubric.md) plus 1–2 from PRODUCT.md `## Users` and `## Brand Commitments` when PRODUCT.md has a `## Users` section.*
 
 Walk each persona through the primary action and name the exact elements and interactions that fail them rather than generic persona traits.
 
@@ -185,7 +185,7 @@ Save the report to `.impeccable/critique/` so `{{command_prefix}}impeccable poli
    {"target":"<user phrasing>","title":"<page title, or empty>","url":"<http(s) URL you viewed, or empty>","pr":"<PR number checked out, or empty>","heuristics":[{"n":<1-10>,"score":<0-4>}],"total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>}
    {{scripts_path}}/impeccable critique-storage write '<resolved target>' <body-file> --meta <meta-file>
    ```
-   Use observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score`, and count `p*_count` from All Findings. Leave the saved file open on disk (`polish` closes it; local files record a content fingerprint). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or Pro history line (including detect's `savedTo`) verbatim; `REPORTS OFF:` skips trend reading.
+   Use observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score`, and count `p*_count` from All Findings. Leave the saved file open (`polish` closes it; for local files the helper records an exact content fingerprint). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or Pro history line (including detect's `savedTo`) verbatim; `REPORTS OFF:` skips trend reading.
 3. Delete both temp files regardless of outcome (report `temp-file cleanup failed: <reason>` if deletion fails, without blocking).
 4. **Read the trend** for context:
    ```bash
