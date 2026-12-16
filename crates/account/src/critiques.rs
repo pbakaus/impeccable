@@ -437,7 +437,7 @@ pub(crate) fn send(
         };
         // Under the lock turning critiques off waits for, so a save never starts after it returns.
         if !enabled(io)
-            || !crate::uploads::allowed(io, kind, None)
+            || !crate::uploads::allowed_for_state(io, kind, None, &session.state)
             || (kind == crate::uploads::Kind::Critiques
                 && cached_uploads_offered(account) == Some(false))
         {
@@ -878,6 +878,7 @@ mod preference_tests {
             token_endpoint: format!("{issuer}/oauth/token"),
             revocation_endpoint: None,
             login: 42,
+            subject: Some("user-1".into()),
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -977,6 +978,7 @@ mod preference_tests {
             token_endpoint: format!("{issuer}/oauth/token"),
             revocation_endpoint: None,
             login: 42,
+            subject: Some("user-1".into()),
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -1057,7 +1059,7 @@ pub fn frame_request<R>(
     let _admission = crate::store::Store::critique_lock_for(&account.home, Duration::ZERO).ok()?;
     // Under the lock `uploads off screenshots` also takes: a switch turned off while this job waited stops it here.
     if !enabled(io)
-        || !crate::uploads::allowed(io, crate::uploads::Kind::Screenshots, None)
+        || !crate::uploads::allowed_for_state(io, crate::uploads::Kind::Screenshots, None, &session.state)
         || cached_uploads_offered(account) == Some(false)
     {
         return None;

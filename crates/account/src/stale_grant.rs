@@ -171,6 +171,7 @@ mod tests {
             token_endpoint: format!("{}/oauth/token", account.issuer),
             revocation_endpoint: None,
             login,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,

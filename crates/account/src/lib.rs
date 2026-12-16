@@ -156,6 +156,7 @@ pub fn login_with_loop(
             token_endpoint: meta.token_endpoint.clone(),
             revocation_endpoint: meta.revocation_endpoint.clone(),
             login: generation,
+            subject: tokens.subject.clone(),
             signed_out_at: previous.as_ref().map(|s| s.signed_out_at).unwrap_or(0),
             file_until_signed: chosen.file_until_signed,
             pending_file_cleanup: false,
@@ -169,12 +170,19 @@ pub fn login_with_loop(
         };
         store.save(&lock, &state, &secret)?;
         setup::grant(&account, generation, tokens.setup);
-        // Nothing Pro from an earlier sign-in carries over to this one. Only
-        // once the new sign-in is saved: a failed save leaves the previous
-        // sign-in current, with its Pro state intact. Still under the lock.
+        // Nothing Pro from an earlier sign-in carries over to this one. Upload
+        // consent clears whenever the account subject changes or is unknown, so
+        // an account switch never inherits prior consent while a same-person
+        // re-login preserves local declines and pending refusals. Still under
+        // the lifecycle lock.
         pro::reset_holding(&lock, &account);
         plan_hint::clear(&account);
         design_file::clear(&account);
+        let prev_subject = previous
+            .as_ref()
+            .filter(|s| s.signed_in)
+            .and_then(|s| s.subject.as_deref());
+        uploads::clear_unless_same_subject(&account, prev_subject, state.subject.as_deref());
         (replaced, heir, generation)
     };
     callback.signed_in();
@@ -918,6 +926,7 @@ mod plain_run_tests {
             token_endpoint: format!("{issuer}/oauth/token"),
             revocation_endpoint: Some(format!("{issuer}/oauth/revoke")),
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -987,6 +996,7 @@ mod plain_run_tests {
             token_endpoint: format!("{}/oauth/token", account.issuer),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -1060,6 +1070,7 @@ mod plain_run_tests {
             token_endpoint: format!("{issuer}/oauth/token"),
             revocation_endpoint: Some(format!("{issuer}/oauth/revoke")),
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,

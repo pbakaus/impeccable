@@ -567,6 +567,7 @@ pub struct Tokens {
     pub setup: bool,
     pub taste: bool,
     pub scopes: Option<Vec<String>>,
+    pub subject: Option<String>,
     pub access_token: String,
     pub refresh_token: String,
     pub expires_in: u64,
@@ -606,10 +607,32 @@ fn tokens(v: serde_json::Value, fallback: &[String]) -> Result<Tokens, ApiError>
                     ))
                 }
             };
+            let subject = match v.get("sub") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(raw)) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty()
+                        || trimmed.len() > 128
+                        || trimmed != raw
+                        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+                    {
+                        return Err(ApiError::Network(
+                            "the account service sent a malformed subject".into(),
+                        ));
+                    }
+                    Some(trimmed.to_string())
+                }
+                Some(_) => {
+                    return Err(ApiError::Network(
+                        "the account service sent a malformed subject".into(),
+                    ))
+                }
+            };
             Ok(Tokens {
                 setup: scopes.iter().any(|s| s == "setup:write"),
                 taste: scopes.iter().any(|s| s == TASTE_READ_SCOPE),
                 scopes: Some(scopes),
+                subject,
                 access_token,
                 refresh_token,
                 expires_in,

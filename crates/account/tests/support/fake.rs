@@ -19,6 +19,10 @@ pub struct Knobs {
     pub entitled: bool,
     pub access_ttl: u64,
     pub omit_token_scope: bool,
+    /// When set, `POST /oauth/token` emits this `"sub"` value (default: `"user-1"`).
+    pub sub: Option<String>,
+    /// When true, `POST /oauth/token` omits `"sub"` entirely (simulates older servers).
+    pub omit_token_sub: bool,
     /// Design health switched on: `scopes_supported` lists `health:write`
     /// and the two `/cli/v1/health` routes answer (404 otherwise).
     pub health: bool,
@@ -1000,9 +1004,15 @@ fn token(
     {
         return json(400, serde_json::json!({ "error": "invalid_target" }));
     }
-    let (ttl, omit_scope, drops) = {
+    let (ttl, omit_scope, drops, sub, omit_sub) = {
         let k = knobs.lock().unwrap();
-        (k.access_ttl, k.omit_token_scope, k.refresh_drops.clone())
+        (
+            k.access_ttl,
+            k.omit_token_scope,
+            k.refresh_drops.clone(),
+            k.sub.clone(),
+            k.omit_token_sub,
+        )
     };
     let mut r = record.lock().unwrap();
     let grant = match form.get("grant_type").map(String::as_str) {
@@ -1055,6 +1065,9 @@ fn token(
     r.access.insert(access.clone());
     r.live_refresh.insert(refresh.clone());
     let mut answer = serde_json::json!({ "access_token": access, "token_type": "Bearer", "expires_in": ttl, "refresh_token": refresh, "scope": r.grant_scopes.get(&grant).cloned().unwrap_or_default() });
+    if !omit_sub {
+        answer["sub"] = serde_json::json!(sub.as_deref().unwrap_or("user-1"));
+    }
     if omit_scope {
         answer.as_object_mut().unwrap().remove("scope");
     }
