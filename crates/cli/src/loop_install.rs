@@ -1095,6 +1095,22 @@ fn self_update_settling(apps: &Path) -> bool {
 /// Loop's own updater lock, held by this run from after Loop has quit until the swap is done.
 struct SelfUpdateLock(PathBuf);
 
+impl SelfUpdateLock {
+    /// After a swap, take the whole update folder away rather than only the lock: a helper Loop spawned before it
+    /// quit, whose `mkdir` comes later still, then fails because the folder is gone, instead of moving its staged
+    /// build over the app just installed. Loop makes the folder again for its next update (at worst downloading
+    /// again). A crash between the two steps leaves the renamed folder, swept by the next run.
+    fn retire(self) {
+        if let Some(folder) = self.0.parent() {
+            let aside = folder.with_file_name(format!(".impeccable-loop-retired-update-{}", std::process::id()));
+            if fs::rename(folder, &aside).is_ok() {
+                let _ = fs::remove_dir_all(&aside);
+            }
+        }
+        // Drop then lets go of the lock where the rename failed, and finds nothing where it worked.
+    }
+}
+
 impl Drop for SelfUpdateLock {
     fn drop(&mut self) {
         let _ = fs::remove_dir(&self.0);
@@ -1103,12 +1119,24 @@ impl Drop for SelfUpdateLock {
 
 /// Takes `helper.lock` the way Loop's update helper does (`mkdir`, which fails when it exists), so the two exclude
 /// each other: a helper that comes after exits without touching anything, and one already holding it stops this run.
-/// No update folder means no helper can run (its `mkdir` needs the folder). A lock older than 180 s belongs to a
-/// helper that died, and is taken over, as Loop itself does.
+/// No update folder means no helper can run (its `mkdir` needs the folder). A folder that isn't this account's alone
+/// (a real directory, its owner, no group or other write) is one Loop ignores too, so it is skipped. A lock older
+/// than 180 s belongs to a helper that died, and is taken over, as Loop itself does.
 fn claim_self_update(apps: &Path) -> Result<Option<SelfUpdateLock>> {
     let folder = apps.join(".Impeccable Loop.update");
-    if !fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
+    let Ok(meta) = fs::symlink_metadata(&folder) else {
         return Ok(None);
+    };
+    if !meta.is_dir() {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid has no preconditions.
+        if meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o022 != 0 {
+            return Ok(None);
+        }
     }
     let lock = folder.join("helper.lock");
     for attempt in 0..2 {
@@ -1278,7 +1306,9 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with(".impeccable-loop-incoming-") && name.ends_with(".app") {
+            if (name.starts_with(".impeccable-loop-incoming-") && name.ends_with(".app"))
+                || name.starts_with(".impeccable-loop-retired-update-")
+            {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
@@ -1492,7 +1522,9 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     #[cfg(test)]
     tests::BEFORE_SWAP.with(|hook| hook.take().map(|f| f()));
     swap(&staged, &app, &backup, replacing)?;
-    drop(updater_lock);
+    if let Some(lock) = updater_lock {
+        lock.retire();
+    }
     if crate::loop_connect::blocked(&helper(&app)) {
         return Err(format!(
             "Loop {version} is installed, but macOS is still blocking it, so your agents won't wake."

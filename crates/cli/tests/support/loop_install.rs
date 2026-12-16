@@ -621,8 +621,8 @@ mod mac {
     fn an_updater_loop_started_as_it_quit_and_this_run_never_overlap() {
         // A running Loop may spawn its own updater just as it is asked to quit. Both take Loop's helper.lock with
         // mkdir once Loop has gone, so they never overlap: either the updater holds it first and the run stops,
-        // leaving the bundle to it, or the run holds it until its swap is done, and an updater that takes it after
-        // that finds a whole new app (its own swap then replaces a finished bundle, one after the other).
+        // leaving the bundle to it, or the run holds it through its swap and then takes the update folder away, so a
+        // later updater's mkdir fails too and it never moves its staged build over the app just installed.
         for _ in 0..3 {
             let source = Stage::new(&std::env::temp_dir()).unwrap();
             let home = Stage::new(&std::env::temp_dir()).unwrap();
@@ -661,8 +661,8 @@ mod mac {
                 }
                 Ok(_) => {
                     assert_eq!(version, "1.1.0");
-                    // The updater either backed off while the run held the lock, or took it once the swap was done.
-                    assert!(matches!(updater_saw.as_deref(), None | Some("1.1.0")), "{updater_saw:?}");
+                    assert_eq!(updater_saw, None, "the updater backed off, during the swap or after it");
+                    assert!(!folder.exists());
                 }
             }
         }
@@ -694,7 +694,14 @@ mod mac {
         result.unwrap();
         assert_eq!(helper_got_in.get(), Some(false), "the helper's mkdir failed while the run held the lock");
         assert_eq!(plist(&apps.join(APP), "CFBundleShortVersionString").unwrap(), "1.1.0");
-        assert!(!lock.exists(), "the run lets go of the lock once it has swapped");
+        assert!(!folder.exists(), "the run takes the update folder away once it has swapped");
+        assert!(fs::create_dir(&lock).is_err(), "so a helper arriving later still backs off");
+        assert!(fs::read_dir(&apps).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("retired")));
+        // One a crash left under its retired name is swept by the next run.
+        let leftover = apps.join(".impeccable-loop-retired-update-1");
+        fs::create_dir_all(leftover.join("staged")).unwrap();
+        run_inner(&args("update"), &io(&home.0, NO_SERVER), &pin("1.1.0", b"x"), "macos").unwrap();
+        assert!(!leftover.exists());
     }
 
     #[test]
@@ -723,6 +730,19 @@ mod mac {
         assert!(lock.exists());
         drop(held);
         assert!(!lock.exists());
+        // A folder Loop would ignore (group or other may write it, as with another account's): skipped, untouched.
+        let mut perms = fs::metadata(&folder).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o777);
+        fs::set_permissions(&folder, perms).unwrap();
+        assert!(claim_self_update(&apps).unwrap().is_none());
+        assert!(!lock.exists());
+        // So is a symlink in the folder's place.
+        fs::remove_dir(&folder).unwrap();
+        let elsewhere = home.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
+        assert!(claim_self_update(&apps).unwrap().is_none());
+        assert!(!elsewhere.join("helper.lock").exists());
     }
 
     #[test]
