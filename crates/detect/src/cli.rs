@@ -24,6 +24,10 @@ use crate::file_system::{
 use crate::github_annotations::{
     format_github_annotations, is_advisory, GITHUB_JSON_CONFLICT, GITHUB_LIST_RULES_CONFLICT,
 };
+use crate::gitlab::{
+    format_gitlab, GITLAB_GITHUB_CONFLICT, GITLAB_JSON_CONFLICT, GITLAB_LIST_RULES_CONFLICT,
+    GITLAB_SARIF_CONFLICT,
+};
 use crate::jsp;
 use crate::list_rules::{
     collect_catalog_rules, format_list_rules_ids, format_list_rules_json, format_list_rules_text,
@@ -49,9 +53,11 @@ Options:
                       targets
   --quiet             In text mode, only print the final findings count
   --github            Write GitHub Actions annotations for each
-                      finding. Not with --json, --sarif or --list-rules
+                      finding. Not with --json, --sarif, --gitlab or --list-rules
   --sarif             Write a SARIF 2.1.0 log for code scanning.
-                      Not with --json, --github or --list-rules
+                      Not with --json, --github, --gitlab or --list-rules
+  --gitlab            Write a GitLab Code Quality report.
+                      Not with --json, --github, --sarif or --list-rules
   --list-rules        Print the detector rule catalog and exit. --json
                       for JSON, --quiet for ids only. Takes no targets
   --scope <name>      Only report rules in the given design domain
@@ -108,6 +114,8 @@ Output streams:
   --github writes Actions annotations to stdout (no human findings).
   --sarif writes a SARIF 2.1.0 log to stdout (no human findings). A clean
   scan still writes one, so code scanning can close alerts.
+  --gitlab writes a GitLab Code Quality report to stdout (no human findings).
+  A clean scan still writes [], so a merge request can resolve old findings.
   --list-rules writes the catalog to stdout (no scan).
   --fix writes unified diffs (or JSON with --json) to stdout and the fix
   summary to stderr.
@@ -164,6 +172,7 @@ Examples:
   impeccable detect --json --changed
   impeccable detect --github src/
   impeccable detect --sarif src/
+  impeccable detect --gitlab src/
   impeccable detect --list-rules
   impeccable detect --report-unused-ignores src/
   impeccable detect --no-config src/
@@ -383,6 +392,7 @@ struct Ctx<'a> {
     quiet_mode: bool,
     github_mode: bool,
     sarif_mode: bool,
+    gitlab_mode: bool,
     base: ScanOptions,
     cache: DesignSystemCache,
     stdin_tty: bool,
@@ -793,6 +803,7 @@ fn detect_cli(
     let quiet_mode = has(&args, "--quiet");
     let github_mode = has(&args, "--github");
     let sarif_mode = has(&args, "--sarif");
+    let gitlab_mode = has(&args, "--gitlab");
     let help_mode = has(&args, "--help");
     let no_advisory = has(&args, "--no-advisory");
     let changed_mode = has(&args, "--changed");
@@ -967,6 +978,7 @@ fn detect_cli(
             "--list-rules",
             "--github",
             "--sarif",
+            "--gitlab",
             "--changed",
             "--fix",
             "--write",
@@ -1084,7 +1096,7 @@ fn detect_cli(
         if cdp.is_some() {
             other.push("--cdp");
         }
-        for flag in ["--list-rules", "--github", "--sarif", "--changed"] {
+        for flag in ["--list-rules", "--github", "--sarif", "--gitlab", "--changed"] {
             if has(&args, flag) {
                 other.push(flag);
             }
@@ -1105,6 +1117,10 @@ fn detect_cli(
         }
         if sarif_mode {
             io.err(SARIF_LIST_RULES_CONFLICT);
+            return Err(Exit(1));
+        }
+        if gitlab_mode {
+            io.err(GITLAB_LIST_RULES_CONFLICT);
             return Err(Exit(1));
         }
         if cdp.is_some() || !targets.is_empty() || changed_mode {
@@ -1131,6 +1147,18 @@ fn detect_cli(
     }
     if github_mode && json_mode {
         io.err(GITHUB_JSON_CONFLICT);
+        return Err(Exit(1));
+    }
+    if gitlab_mode && json_mode {
+        io.err(GITLAB_JSON_CONFLICT);
+        return Err(Exit(1));
+    }
+    if gitlab_mode && github_mode {
+        io.err(GITLAB_GITHUB_CONFLICT);
+        return Err(Exit(1));
+    }
+    if gitlab_mode && sarif_mode {
+        io.err(GITLAB_SARIF_CONFLICT);
         return Err(Exit(1));
     }
     if report_unused_ignores && !inline_ignores_enabled {
@@ -1178,6 +1206,7 @@ fn detect_cli(
         quiet_mode,
         github_mode,
         sarif_mode,
+        gitlab_mode,
         base,
         cache: DesignSystemCache::new(),
         stdin_tty,
@@ -1216,7 +1245,7 @@ fn detect_cli(
                     // notes say which checks did not run (a hidden window skips
                     // the pixel reads), so they go to stderr there and stdout
                     // stays the JSON.
-                    if ctx.json_mode || ctx.github_mode || ctx.sarif_mode {
+                    if ctx.json_mode || ctx.github_mode || ctx.sarif_mode || ctx.gitlab_mode {
                         ctx.io.err(&format!("{note}\n"));
                     } else if !ctx.design_notes.contains(&note) {
                         ctx.design_notes.push(note);
@@ -1229,7 +1258,7 @@ fn detect_cli(
             }
         }
     } else if changed.as_ref().is_some_and(|files| files.is_empty()) {
-        if !json_mode && !quiet_mode && !github_mode {
+        if !json_mode && !quiet_mode && !github_mode && !gitlab_mode {
             ctx.io.err("No changed UI files to scan.\n");
         }
     } else if !stdin_tty && targets.is_empty() && changed.is_none() {
@@ -1274,7 +1303,7 @@ fn detect_cli(
             s.close();
         }
         result?;
-        if !json_mode && !quiet_mode && !github_mode && !sarif_mode && ctx.regex_only_files > 0 {
+        if !json_mode && !quiet_mode && !github_mode && !sarif_mode && !gitlab_mode && ctx.regex_only_files > 0 {
             let note = regex_only_note(ctx.regex_only_files, &ctx.regex_only_exts, &ctx.dev_server_ports);
             ctx.io.err(&note);
         }
@@ -1407,6 +1436,13 @@ fn detect_cli(
             }
         } else if sarif_mode {
             emit_sarif(&mut ctx, &all, &scopes, no_advisory);
+        } else if gitlab_mode {
+            // GitLab collects `artifacts:reports` from a failed job too, and
+            // a report missing an unscanned target's findings would show
+            // them as fixed. A partial scan writes no report.
+            if !ctx.had_operational_failure {
+                emit_gitlab(&mut ctx, &all);
+            }
         } else if quiet_mode {
             ctx.io.err(&format!(
                 "{}\n",
@@ -1437,6 +1473,13 @@ fn detect_cli(
         }
     } else if sarif_mode {
         emit_sarif(&mut ctx, &all, &scopes, no_advisory);
+    } else if gitlab_mode {
+        // A clean report resolves a merge request's open findings, so a scan
+        // that did not run prints nothing rather than `[]` (#1713), as a
+        // partial scan with findings does above.
+        if !ctx.had_operational_failure {
+            emit_gitlab(&mut ctx, &all);
+        }
     } else if !github_mode && !quiet_mode {
         print_design_notes(&mut ctx, false);
     }
@@ -1454,6 +1497,13 @@ fn emit_sarif(ctx: &mut Ctx, findings: &[Finding], scopes: &[String], no_advisor
         env!("CARGO_PKG_VERSION"),
         !ctx.had_operational_failure,
     );
+    ctx.io.out(&format!("{text}\n"));
+}
+
+/// `--gitlab` writes a report on every completed scan, including a clean one
+/// (`[]`); a clean scan that did not run writes nothing.
+fn emit_gitlab(ctx: &mut Ctx, findings: &[Finding]) {
+    let text = format_gitlab(findings, &ctx.cwd, ctx.io.env("CI_PROJECT_DIR"));
     ctx.io.out(&format!("{text}\n"));
 }
 
@@ -1618,7 +1668,7 @@ fn scan_targets(
             continue;
         };
         if stat.is_dir() {
-            if !ctx.json_mode && !ctx.quiet_mode && !ctx.github_mode && !ctx.sarif_mode {
+            if !ctx.json_mode && !ctx.quiet_mode && !ctx.github_mode && !ctx.sarif_mode && !ctx.gitlab_mode {
                 if let Some(fw) = detect_framework_config(&resolved) {
                     ctx.dev_server_ports.insert(fw.port);
                     let probe = is_port_listening(fw.port, Some(fw.fingerprint));
@@ -1674,7 +1724,7 @@ fn scan_targets(
                 ctx.report_local_scan_failure(&dir, &message);
             }
             // Asked only when a scan will take a while: a few dozen files scan in seconds (Paul, 16 Nov: 52 files asked).
-            if (files.len() > LARGE_SCAN_FILES || html_count > LARGE_SCAN_HTML) && ctx.stdin_tty && !ctx.json_mode && !ctx.quiet_mode && !ctx.github_mode && !ctx.sarif_mode {
+            if (files.len() > LARGE_SCAN_FILES || html_count > LARGE_SCAN_HTML) && ctx.stdin_tty && !ctx.json_mode && !ctx.quiet_mode && !ctx.github_mode && !ctx.sarif_mode && !ctx.gitlab_mode {
                 // "in ." read as "in .." before its full stop: the working folder is named in words.
                 let place = if target == "." || target == "./" { "this folder".to_string() } else { target.to_string() };
                 ctx.io.err(&format!(

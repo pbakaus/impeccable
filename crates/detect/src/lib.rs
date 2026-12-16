@@ -20,6 +20,7 @@ pub mod element_measure;
 pub mod engines;
 pub mod file_system;
 pub mod github_annotations;
+pub mod gitlab;
 pub mod ignores;
 pub mod jsp;
 pub mod list_rules;
