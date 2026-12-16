@@ -885,3 +885,96 @@ fn presence_records_ok_and_auth_answers_at_stdio() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+// Catches `loop.attach` with `from` reaching `Claims::named` and sending a `Req::Claim` to the server.
+#[cfg(unix)]
+#[test]
+fn loop_attach_with_active_claims_never_claims_or_sends_name_upstream() {
+    struct ClaimingUpstream {
+        home: PathBuf,
+        door: Arc<Door>,
+        upstream_calls: Mutex<Vec<Value>>,
+    }
+    impl Upstream for ClaimingUpstream {
+        fn call(&self, request: &Value) -> Result<Value, Failure> {
+            let method = request["method"].as_str().unwrap_or("");
+            if method == "tools/call" {
+                self.upstream_calls.lock().unwrap().push(request.clone());
+            }
+            let result = match method {
+                "initialize" => json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "serverInfo": { "name": "impeccable", "version": "1" } }),
+                "tools/list" => json!({ "tools": [{ "name": "loop.post", "inputSchema": { "type": "object" } }] }),
+                _ => json!({ "content": [{ "type": "text", "text": "ok" }] }),
+            };
+            Ok(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+        }
+        fn sign_in(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn claims(&self, _here: Option<(&HashMap<String, String>, &std::path::Path)>) -> Option<Arc<claims::Claims>> {
+            let place = claims::Place {
+                harness: "claude",
+                session: "0b5c6f4e-2c1d-4a8e-9f3b-7d6e5c4b3a22".into(),
+                project: String::new(),
+                branch: None,
+                folder: None,
+                installation: Some("installation-handle-0002".into()),
+                home: self.home.clone(),
+                proof: self.home.join("loop/claims/p.json"),
+                rebind: self.home.join("claims/r.json"),
+                name: None,
+            };
+            Some(Arc::new(claims::Claims::start(self.door.clone(), move || Some(place))?))
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("impeccable-attach-claims-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let door = Arc::new(Door(Mutex::new(Vec::new())));
+    let up = Arc::new(ClaimingUpstream {
+        home: root.clone(),
+        door: door.clone(),
+        upstream_calls: Mutex::new(Vec::new()),
+    });
+    let mut env = HashMap::new();
+    env.insert("HOME".into(), root.display().to_string());
+    let input = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "claude-code" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "loop.attach",
+            "arguments": { "from": "local-only-agent", "hosts": ["staging.example.com"] }
+        } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "loop.attach",
+            "arguments": { "urls": ["http://localhost:5173"] }
+        } }),
+    ]
+    .iter()
+    .map(|v| format!("{v}\n"))
+    .collect::<String>();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    serve_session(std::io::Cursor::new(input), &mut out, &mut err, up.clone(), None, Some((&env, root.as_path())));
+    let replies: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies[1]["result"]["isError"], json!(false));
+    assert_eq!(replies[2]["result"]["isError"], json!(false));
+    assert_eq!(replies[2]["result"]["structuredContent"]["counts"]["hosts"], json!(1));
+    assert_eq!(replies[2]["result"]["structuredContent"]["counts"]["urls"], json!(1));
+    assert!(
+        door.0.lock().unwrap().is_empty(),
+        "loop.attach must never initiate inbox claims: {:?}",
+        *door.0.lock().unwrap()
+    );
+    assert!(
+        up.upstream_calls.lock().unwrap().is_empty(),
+        "loop.attach must never call upstream: {:?}",
+        *up.upstream_calls.lock().unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

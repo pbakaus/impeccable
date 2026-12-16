@@ -328,3 +328,71 @@ fn loop_attach_rejects_traversal_empty_payloads_and_symlinks() {
 
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn loop_attach_reports_full_field_overflow_and_times_out_on_held_lock() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+
+    let home = temp_dir("limits");
+    let loop_root = home.join("Library/Application Support/Impeccable Reviews/Loop");
+
+    // 1. Merging a 33rd unique entry into a full 32-entry field returns an explicit error instead of silently dropping it.
+    let initial: Vec<String> = (0..attach::MAX_ENTRIES_PER_FIELD)
+        .map(|i| format!("h{i}.example.com"))
+        .collect();
+    let ok = attach::handle(
+        &json!({ "id": 1, "params": { "name": "loop.attach", "arguments": { "from": "limit-agent", "hosts": initial } } }),
+        Some(&loop_root),
+        None,
+        None,
+        Some(&home),
+    );
+    assert_eq!(ok["result"]["isError"], json!(false));
+
+    let overflow = attach::handle(
+        &json!({ "id": 2, "params": { "name": "loop.attach", "arguments": { "from": "limit-agent", "hosts": ["overflow.example.com"] } } }),
+        Some(&loop_root),
+        None,
+        None,
+        Some(&home),
+    );
+    assert_eq!(overflow["result"]["isError"], json!(true));
+    assert!(
+        overflow["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Too many entries"),
+        "expected limit error, got {overflow}"
+    );
+
+    // 2. A held peer lock fails cleanly after the bounded timeout rather than deadlocking the MCP reply loop.
+    let file_name = attach::Key::Label("limit-agent".into()).file_name().unwrap();
+    let lock_path = loop_root.join("attachments").join(format!(".{file_name}.lock"));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .open(&lock_path)
+        .unwrap();
+    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    let timed_out = attach::handle(
+        &json!({ "id": 3, "params": { "name": "loop.attach", "arguments": { "from": "limit-agent", "urls": ["http://localhost:5173"] } } }),
+        Some(&loop_root),
+        None,
+        None,
+        Some(&home),
+    );
+    assert_eq!(timed_out["result"]["isError"], json!(true));
+    assert!(
+        timed_out["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Timed out"),
+        "expected lock timeout error, got {timed_out}"
+    );
+    drop(held);
+
+    let _ = std::fs::remove_dir_all(&home);
+}

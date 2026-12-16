@@ -250,6 +250,7 @@ pub fn serve_limited(
 ) {
     let mut agent: Option<String> = None;
     let mut named_from: Option<String> = None;
+    let mut attach_from: Option<String> = None;
     // Loop requires a harness with non-blocking wake (or explicit IMPECCABLE_LOOP_WAKE=1 alongside `impeccable loop listen`).
     // Any other client keeps Impeccable's other tools and is listed none of Loop's.
     let mut loop_client: Option<String> = None;
@@ -425,6 +426,42 @@ pub fn serve_limited(
                             continue;
                         }
                     }
+                    // Local-only `loop.attach`: intercepted BEFORE `named_by` / `presence.named` / `inbox.named`
+                    // so passing `from` never initiates an inbox claim or sends any name or path to the server.
+                    let attach_tool = method == "tools/call"
+                        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(attach::is_attach_tool);
+                    if attach_tool {
+                        if let Some(explicit) = request
+                            .pointer("/params/arguments/from")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            attach_from = Some(explicit.to_string());
+                        }
+                        if request.get("id").is_some() {
+                            let loop_root = here
+                                .and_then(|(env, _)| claims::loop_root(env))
+                                .or_else(|| {
+                                    let home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'))?;
+                                    Some(std::path::Path::new(&home).join("Library/Application Support/Impeccable Reviews/Loop"))
+                                });
+                            let session = here.and_then(|(env, _)| claims::current_session(env));
+                            let default_from = named_from
+                                .as_deref()
+                                .or(attach_from.as_deref())
+                                .or(agent.as_deref());
+                            let reply = attach::handle(
+                                &request,
+                                loop_root.as_deref(),
+                                session.as_ref().map(|(h, s)| (*h, s.as_str())),
+                                default_from,
+                                cwd.as_deref(),
+                            );
+                            frame(out, &reply);
+                        }
+                        continue;
+                    }
                     // The name the session gives itself, before a missing one is filled with the harness's.
                     if let Some(from) = named_by(&request) {
                         named_from = Some(from.clone());
@@ -434,28 +471,6 @@ pub fn serve_limited(
                         if let Some(c) = &inbox {
                             c.named(&from);
                         }
-                    }
-                    let attach_tool = method == "tools/call"
-                        && request.pointer("/params/name").and_then(Value::as_str).is_some_and(attach::is_attach_tool);
-                    if let (true, Some(_id)) = (attach_tool, request.get("id")) {
-                        // Local-only `loop.attach`: never forwarded upstream and never triggers an inbox claim.
-                        let loop_root = here
-                            .and_then(|(env, _)| claims::loop_root(env))
-                            .or_else(|| {
-                                let home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'))?;
-                                Some(std::path::Path::new(&home).join("Library/Application Support/Impeccable Reviews/Loop"))
-                            });
-                        let session = here.and_then(|(env, _)| claims::current_session(env));
-                        let default_from = named_from.as_deref().or(agent.as_deref());
-                        let reply = attach::handle(
-                            &request,
-                            loop_root.as_deref(),
-                            session.as_ref().map(|(h, s)| (*h, s.as_str())),
-                            default_from,
-                            cwd.as_deref(),
-                        );
-                        frame(out, &reply);
-                        continue;
                     }
                     let ticket = inbox.as_ref().filter(|_| is_loop_call(&request)).map(|c| c.called());
                     // A post joins the inbox only if its instance holds the claim as it lands, and an answer's

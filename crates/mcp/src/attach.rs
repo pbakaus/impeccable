@@ -104,19 +104,23 @@ impl Record {
         self.files.is_empty() && self.urls.is_empty() && self.hosts.is_empty() && self.apps.is_empty()
     }
 
-    fn merge(&self, incoming: &Record, updated_at: i64) -> Record {
-        Record {
+    fn merge(&self, incoming: &Record, updated_at: i64) -> Result<Record, String> {
+        let files = merge_field("files", &self.files, &incoming.files)?;
+        let urls = merge_field("urls", &self.urls, &incoming.urls)?;
+        let hosts = merge_field("hosts", &self.hosts, &incoming.hosts)?;
+        let apps = merge_field("apps", &self.apps, &incoming.apps)?;
+        Ok(Record {
             version: CURRENT_VERSION,
             updated_at,
             harness: incoming.harness.clone().or_else(|| self.harness.clone()),
             session: incoming.session.clone().or_else(|| self.session.clone()),
             from: incoming.from.clone().or_else(|| self.from.clone()),
             cwd: incoming.cwd.clone().or_else(|| self.cwd.clone()),
-            files: clean_list(self.files.iter().chain(&incoming.files).cloned()),
-            urls: clean_list(self.urls.iter().chain(&incoming.urls).cloned()),
-            hosts: clean_list(self.hosts.iter().chain(&incoming.hosts).cloned()),
-            apps: clean_list(self.apps.iter().chain(&incoming.apps).cloned()),
-        }
+            files,
+            urls,
+            hosts,
+            apps,
+        })
     }
 
     fn to_json(&self) -> Value {
@@ -242,19 +246,34 @@ pub fn handle(
             .map(PathBuf::from)
             .or_else(|| cwd.map(Path::to_path_buf));
 
-        let files = resolve_files(
+        let files = match resolve_files(
             string_list(args.get("files")).into_iter().chain(string_list(args.get("file"))),
             resolved_cwd.as_deref(),
-        );
-        let urls = clean_list(
+        ) {
+            Ok(v) => v,
+            Err(msg) => return tool_error(&id, &msg),
+        };
+        let urls = match clean_field(
+            "urls",
             string_list(args.get("urls")).into_iter().chain(string_list(args.get("url"))),
-        );
-        let hosts = clean_list(
+        ) {
+            Ok(v) => v,
+            Err(msg) => return tool_error(&id, &msg),
+        };
+        let hosts = match clean_field(
+            "hosts",
             string_list(args.get("hosts")).into_iter().chain(string_list(args.get("host"))),
-        );
-        let apps = clean_list(
+        ) {
+            Ok(v) => v,
+            Err(msg) => return tool_error(&id, &msg),
+        };
+        let apps = match clean_field(
+            "apps",
             string_list(args.get("apps")).into_iter().chain(string_list(args.get("app"))),
-        );
+        ) {
+            Ok(v) => v,
+            Err(msg) => return tool_error(&id, &msg),
+        };
 
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -369,6 +388,34 @@ fn string_list(v: Option<&Value>) -> Vec<String> {
     }
 }
 
+fn clean_field(name: &str, raw: impl Iterator<Item = String>) -> Result<Vec<String>, String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for entry in raw {
+        let trimmed = entry.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().count() > MAX_ENTRY_LEN
+            || trimmed.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let s = trimmed.to_string();
+        if seen.insert(s.clone()) {
+            if out.len() >= MAX_ENTRIES_PER_FIELD {
+                return Err(format!(
+                    "Too many entries in {name} (limit {MAX_ENTRIES_PER_FIELD}); pass replace: true or clear: true."
+                ));
+            }
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+fn merge_field(name: &str, existing: &[String], incoming: &[String]) -> Result<Vec<String>, String> {
+    clean_field(name, existing.iter().chain(incoming.iter()).cloned())
+}
+
 fn clean_list(raw: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -391,7 +438,7 @@ fn clean_list(raw: impl Iterator<Item = String>) -> Vec<String> {
     out
 }
 
-fn resolve_files(raw: impl Iterator<Item = String>, cwd: Option<&Path>) -> Vec<String> {
+fn resolve_files(raw: impl Iterator<Item = String>, cwd: Option<&Path>) -> Result<Vec<String>, String> {
     let resolved = raw.filter_map(|entry| {
         let trimmed = entry.trim();
         if trimmed.is_empty()
@@ -425,7 +472,7 @@ fn resolve_files(raw: impl Iterator<Item = String>, cwd: Option<&Path>) -> Vec<S
         }
         normalized.to_str().map(str::to_string)
     });
-    clean_list(resolved)
+    clean_field("files", resolved)
 }
 
 #[cfg(unix)]
@@ -498,11 +545,24 @@ mod unix {
         if !is_private_file(&meta) {
             return Err("Loop's attachment lock is not a private owner-only file.".into());
         }
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            return Err("Could not acquire Loop's attachment lock.".into());
+        // Bounded non-blocking flock wait so a paused peer can never wedge the MCP reply loop.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                return Ok(KeyLock(file));
+            }
+            let err = std::io::Error::last_os_error();
+            let would_block = err.raw_os_error() == Some(libc::EWOULDBLOCK)
+                || err.raw_os_error() == Some(libc::EAGAIN);
+            if !would_block {
+                return Err("Could not acquire Loop's attachment lock.".into());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("Timed out waiting for Loop's local attachment lock.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        Ok(KeyLock(file))
     }
 
     fn read_existing(path: &Path) -> Option<Record> {
@@ -551,7 +611,7 @@ mod unix {
         let merged = if replace {
             incoming.clone()
         } else if let Some(existing) = read_existing(&target) {
-            existing.merge(incoming, now_ms)
+            existing.merge(incoming, now_ms)?
         } else {
             incoming.clone()
         };
