@@ -1589,7 +1589,7 @@ p, li, figcaption {{ text-wrap: pretty; }}
   font-weight: 600;
   color: var(--ks-ink);
 }}
-.cs-notice p {{ margin: 0; font-size: 13px; color: var(--ks-text); max-width: 68ch; }}
+.cs-notice p {{ margin: 0; font-size: 13px; color: var(--ks-text); max-width: 58ch; }}
 
 /* Sections: generous rhythm on plain paper */
 .cs-section {{ padding: 40px 0; border-bottom: 1px solid var(--ks-rule); }}
@@ -1865,7 +1865,6 @@ p, li, figcaption {{ text-wrap: pretty; }}
   width: 100%;
   border-radius: 8px;
   overflow: hidden;
-  background: var(--ks-paper-raised);
   box-shadow: var(--cs-shadow-frame);
 }}
 .cs-stage-frame.is-phone {{ max-width: 400px; margin: 0 auto; }}
@@ -1930,7 +1929,7 @@ p, li, figcaption {{ text-wrap: pretty; }}
 .cs-na {{ font-family: var(--ks-mono); font-size: 12px; color: var(--ks-text-muted); }}
 
 /* Prose */
-.cs-prose {{ max-width: 68ch; }}
+.cs-prose {{ max-width: 58ch; }}
 .cs-prose p {{ margin: 10px 0 0; }}
 .cs-prose p:first-child {{ margin-top: 4px; }}
 .cs-prose code {{
@@ -1943,7 +1942,7 @@ p, li, figcaption {{ text-wrap: pretty; }}
 }}
 .cs-prose a {{ color: var(--ks-ink); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--ks-link-on-paper-line); }}
 .cs-prose a:hover {{ text-decoration-color: var(--ks-kinpaku); }}
-.cs-list, .cs-olist {{ margin: 10px 0 0; padding-left: 20px; max-width: 68ch; }}
+.cs-list, .cs-olist {{ margin: 10px 0 0; padding-left: 20px; max-width: 58ch; }}
 .cs-list li, .cs-olist li {{ margin: 6px 0; }}
 .cs-quote {{ margin: 10px 0; padding: 8px 14px; border-left: 2px solid var(--ks-gold-line); color: var(--ks-text-muted); }}
 .cs-pre {{ margin: 10px 0; padding: 12px; border-radius: 8px; background: var(--ks-paper-deep); overflow-x: auto; font-family: var(--ks-mono); font-size: 12px; }}
@@ -1987,7 +1986,7 @@ p, li, figcaption {{ text-wrap: pretty; }}
 }}
 .cs-persona-row:first-child {{ border-top: 0; padding-top: 4px; }}
 .cs-persona-row h3 {{ margin: 0; font-size: 14px; font-weight: 600; color: var(--ks-ink); }}
-.cs-persona-row p {{ margin: 0; font-size: 14px; color: var(--ks-text); max-width: 68ch; }}
+.cs-persona-row p {{ margin: 0; font-size: 14px; color: var(--ks-text); max-width: 58ch; }}
 
 /* Visual defect crops: open paper grid, symmetric hairline rhythm, framed crops lead */
 .cs-defect-grid {{

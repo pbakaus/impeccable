@@ -494,9 +494,9 @@ fn extract_severity_and_id(raw: &str) -> (Option<String>, String, String) {
         if let Some(close) = after_open.find(']') {
             let tag = after_open[..close].trim();
             let rest = after_open[close + 1..].trim().trim_start_matches(':').trim();
-            let mut finding_id = None;
+            let mut finding_ids: Vec<String> = Vec::new();
             let mut sev = None;
-            for part in tag.split(['·', '|', '/', ' ', '-']) {
+            for part in tag.split(['·', '|', '/', ' ', '-', '+', ',']) {
                 let p = part.trim();
                 if p.is_empty() {
                     continue;
@@ -505,10 +505,15 @@ fn extract_severity_and_id(raw: &str) -> (Option<String>, String, String) {
                 if matches!(up.as_str(), "P0" | "P1" | "P2" | "P3") {
                     sev = Some(up);
                 } else if up.starts_with('F') && up[1..].chars().all(|c| c.is_ascii_digit()) && up.len() > 1 {
-                    finding_id = Some(up);
+                    finding_ids.push(up);
                 }
             }
             if let Some(s) = sev {
+                let finding_id = if finding_ids.is_empty() {
+                    None
+                } else {
+                    Some(finding_ids.join("+"))
+                };
                 return (finding_id, s, rest.to_string());
             }
         }
@@ -584,15 +589,26 @@ fn parse_priority_issues(md: &str) -> Vec<PriorityIssue> {
         return issues;
     }
 
-    // Format B: `- **[P1] Title.** body ... **Fix:** ...` or grouped sub-bullets.
+    // Format B: `- **[P1] Title.**`, `**[F1 · P1] Title.**`, or `1. **[P1] Title.**` with sub-bullets.
+    fn strip_numbered_prefix(s: &str) -> Option<&str> {
+        let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 && s[digits..].starts_with(". ") {
+            Some(s[digits + 2..].trim_start())
+        } else {
+            None
+        }
+    }
     let mut bullet_groups: Vec<Vec<&str>> = Vec::new();
     for line in md.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let is_top_issue = (trimmed.starts_with("- **[") || trimmed.starts_with("* **["))
-            && !line.starts_with("  ");
+        let is_top_issue = !line.starts_with("  ")
+            && (trimmed.starts_with("- **[")
+                || trimmed.starts_with("* **[")
+                || trimmed.starts_with("**[")
+                || strip_numbered_prefix(trimmed).is_some_and(|rest| rest.starts_with("**[")));
         if is_top_issue {
             bullet_groups.push(vec![line]);
         } else if let Some(last) = bullet_groups.last_mut() {
@@ -604,6 +620,7 @@ fn parse_priority_issues(md: &str) -> Vec<PriorityIssue> {
         let after_bullet = first
             .strip_prefix("- ")
             .or_else(|| first.strip_prefix("* "))
+            .or_else(|| strip_numbered_prefix(first))
             .unwrap_or(first);
         let (bold_head, rest_first) = if let Some(after_open) = after_bullet.strip_prefix("**") {
             if let Some(close) = after_open.find("**") {
@@ -671,21 +688,65 @@ fn parse_priority_issues(md: &str) -> Vec<PriorityIssue> {
 }
 
 fn parse_persona_flags(md: &str) -> Vec<PersonaFlag> {
-    let mut out = Vec::new();
+    let mut out: Vec<PersonaFlag> = Vec::new();
+    let mut current_persona: Option<String> = None;
+    let mut current_bullets: Vec<String> = Vec::new();
+
+    let flush = |persona: &mut Option<String>, bullets: &mut Vec<String>, out: &mut Vec<PersonaFlag>| {
+        if let Some(p) = persona.take() {
+            if !bullets.is_empty() {
+                out.push(PersonaFlag {
+                    persona: p,
+                    summary: bullets.join(" · "),
+                });
+            }
+            bullets.clear();
+        }
+    };
+
     for line in md.lines() {
-        let t = line.trim().trim_start_matches("- ").trim_start_matches("* ").trim();
-        let Some(after) = t.strip_prefix("**") else {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             continue;
-        };
-        let Some(end) = after.find("**") else {
+        }
+        // `### Persona Name` block heading
+        if let Some(h) = trimmed.strip_prefix("### ") {
+            flush(&mut current_persona, &mut current_bullets, &mut out);
+            let p = strip_bold(h).trim().trim_end_matches(':').trim().to_string();
+            if !p.is_empty() {
+                current_persona = Some(p);
+            }
             continue;
-        };
-        let persona = after[..end].trim().trim_end_matches(':').trim().to_string();
-        let summary = after[end + 2..].trim().trim_start_matches(':').trim().to_string();
-        if !persona.is_empty() && !summary.is_empty() {
-            out.push(PersonaFlag { persona, summary });
+        }
+        let is_bullet = trimmed.starts_with("- ") || trimmed.starts_with("* ");
+        let t = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .unwrap_or(trimmed)
+            .trim();
+        if let Some(after) = t.strip_prefix("**") {
+            if let Some(end) = after.find("**") {
+                let persona = after[..end].trim().trim_end_matches(':').trim().to_string();
+                let summary = after[end + 2..].trim().trim_start_matches(':').trim().to_string();
+                if !persona.is_empty() {
+                    if !summary.is_empty() {
+                        flush(&mut current_persona, &mut current_bullets, &mut out);
+                        out.push(PersonaFlag { persona, summary });
+                        continue;
+                    } else if !is_bullet {
+                        // Standalone `**Jordan (first-timer)**` header followed by bullets
+                        flush(&mut current_persona, &mut current_bullets, &mut out);
+                        current_persona = Some(persona);
+                        continue;
+                    }
+                }
+            }
+        }
+        if current_persona.is_some() && !t.is_empty() {
+            current_bullets.push(t.to_string());
         }
     }
+    flush(&mut current_persona, &mut current_bullets, &mut out);
     out
 }
 
@@ -1098,5 +1159,61 @@ max_score: 40
         assert_eq!(s.priority_issues[0].title, "Navigation contrast drops below 3:1");
         assert!(s.priority_issues[0].why.contains("unreadable"));
         assert!(s.priority_issues[0].fix.contains("Darken nav text"));
+    }
+
+    #[test]
+    fn parses_bold_paragraph_priority_issues_and_multiline_persona_flags() {
+        let md = r#"---
+target: index.html
+total_score: 25
+max_score: 36
+---
+
+## Priority Issues
+
+**[F1 · P1] The install sequence is out of order.**
+- **Why it matters:** Step 1 installs before values are shown.
+- **Fix:** Reorder to show values first.
+- **Suggested command:** /impeccable clarify
+
+**[F5 + F6 · P2] Disclaimers speak in the brief's voice.**
+- **Why it matters:** "Not decided" signals vendor risk.
+- **Fix:** Use "Not stated on this page."
+- **Suggested command:** `/impeccable clarify`
+
+1. **[P0] Primary CTA fails contrast on dark paper.**
+- **Why it matters:** 2.1:1 text cannot be read.
+- **Fix:** Raise contrast above 4.5:1.
+
+## Persona Red Flags
+
+**Jordan (first-timer)**
+- Step 3 boxes look fillable and are not (F7).
+- Nothing says where to paste the query (F4).
+
+**Riley (stress tester)**
+- Follows steps 1–3 literally and ends unconfigured (F1).
+"#;
+        let s = parse_snapshot_str(md, "bold.md");
+        assert_eq!(s.priority_issues.len(), 3);
+        assert_eq!(s.priority_issues[0].finding_id.as_deref(), Some("F1"));
+        assert_eq!(s.priority_issues[0].severity, "P1");
+        assert_eq!(s.priority_issues[0].title, "The install sequence is out of order");
+        assert_eq!(s.priority_issues[0].suggested_command.as_deref(), Some("/impeccable clarify"));
+
+        assert_eq!(s.priority_issues[1].finding_id.as_deref(), Some("F5+F6"));
+        assert_eq!(s.priority_issues[1].severity, "P2");
+        assert_eq!(s.priority_issues[1].suggested_command.as_deref(), Some("/impeccable clarify"));
+
+        assert_eq!(s.priority_issues[2].finding_id, None);
+        assert_eq!(s.priority_issues[2].severity, "P0");
+        assert_eq!(s.priority_issues[2].title, "Primary CTA fails contrast on dark paper");
+
+        assert_eq!(s.persona_flags.len(), 2);
+        assert_eq!(s.persona_flags[0].persona, "Jordan (first-timer)");
+        assert!(s.persona_flags[0].summary.contains("Step 3 boxes"));
+        assert!(s.persona_flags[0].summary.contains("where to paste"));
+        assert_eq!(s.persona_flags[1].persona, "Riley (stress tester)");
+        assert!(s.persona_flags[1].summary.contains("unconfigured"));
     }
 }
