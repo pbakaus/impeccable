@@ -5456,6 +5456,14 @@ describe('walk glow', () => {
     const [plain, signIn] = [view('paused'), view('paused', { held: 'sign-in' })].map((one) => badgeState(one));
     assert.notEqual(signIn.resume, plain.resume);
     assert.equal(signIn.go, plain.go);
+    assert.equal(signIn.signIn, true);
+    assert.equal(plain.signIn, undefined);
+    assert.match(signIn.title, /sign-in/i);
+    assert.match(signIn.sub, /I’ve signed in/);
+    const at = await page();
+    at.api.set({ ...signIn, fit: { w: 1200, h: 800 } });
+    assert.equal(at.host().dataset.signin, 'yes');
+    assert.equal(at.host().style.top, '18px');
   });
 });
 

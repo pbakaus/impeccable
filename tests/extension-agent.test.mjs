@@ -266,7 +266,7 @@ describe('agent session', () => {
     tabGroups: { async update() {}, async get() { return { title: 'Impeccable · Claude Code' }; } },
     windows: {
       onRemoved: event('window-removed'),
-      async get() { return { focused: true, state: 'normal', width: 800, height: 600 }; },
+      async get() { return { focused: true, state: 'normal', left: 100, top: 80, width: 1400, height: 900 }; },
       async getLastFocused() { return { id: 7 }; },
       async create(opts) { const id = ++nextWinId; shown.popups.push({ id, ...opts }); return { id }; },
       async remove(id) { shown.popupsClosed.push(id); for (const fn of listeners['window-removed']) fn(id); },
@@ -967,6 +967,10 @@ describe('agent session', () => {
       const popup = shown.popups.at(-1);
       assert.equal(popup.type, 'popup');
       assert.equal(popup.focused, true);
+      assert.equal(popup.width, 440);
+      assert.equal(popup.height, 460);
+      assert.equal(popup.left, 580, 'approval popup centers horizontally on parent window');
+      assert.equal(popup.top, 300, 'approval popup centers vertically on parent window');
       assert.equal(popup.url, 'chrome-extension://ext/walks/panel/panel.html?prompt=site');
       assert.equal(shown.badge, '?');
       assert.equal(shown.badgeBg, '#d97706');

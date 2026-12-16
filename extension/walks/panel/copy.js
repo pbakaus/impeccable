@@ -428,6 +428,8 @@ export const COPY = {
   badge: {
     here: (name) => `${name || 'Your persona'} is here`,
     paused: (name) => `${name || 'Your persona'} is paused`,
+    signIn: (name) => `${name || 'Your persona'} paused for sign-in`,
+    signInSub: 'Sign in on this page, then click I’ve signed in',
     yours: 'Your turn',
     step: (n) => (n > 0 ? `Step ${n}` : 'Starting'),
     stop: 'Stop',
