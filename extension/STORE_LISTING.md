@@ -1,6 +1,6 @@
 # Chrome Web Store listing
 
-Text for the Developer Dashboard, version 1.5.4, one section per field. Paste what is inside each block.
+Text for the Developer Dashboard, version 1.5.5, one section per field. Paste what is inside each block.
 Keep it in step with `extension/manifest.json` and the code named beside each permission.
 
 > Draft: the repository owner reviews this text before any of it is pasted.
@@ -60,6 +60,12 @@ Open source: https://github.com/pbakaus/impeccable
 
 No rule count: the registry has 62 rules, but some can't fire in the extension, such as the four that need a
 project's DESIGN.md.
+
+### What's new (version notes for 1.5.5)
+
+```text
+Quieter in the background when you are not signed in: stops repeating background checks on startup or while idle, and backs off cleanly when a session expires. Includes all Journeys and Live improvements from 1.5.4.
+```
 
 ### What's new (version notes for 1.5.4)
 
