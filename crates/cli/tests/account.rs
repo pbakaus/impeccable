@@ -347,7 +347,7 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
     );
     assert!(err.contains(
         "Connected: Impeccable CLI.\n\
-         Not connected yet: MCP tools, Loop (Beta), GitHub pull requests.\n\
+         Not connected yet: MCP tools, Loop, GitHub pull requests.\n\
          Next: Add to GitHub:\n\
          https://github.com/apps/impeccable-critique/installations/new\n"
     ), "{err}");
@@ -375,7 +375,7 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
     let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(v["next"]["id"], "add-github");
 
-    // Plain `status` shows active paid/trial plan tiers and Loop (Beta), while `--json` stays raw.
+    // Plain `status` shows active paid/trial plan tiers and names Loop, while `--json` stays raw.
     for (plan_json, want_line) in [
         (r#"{ "tier": "pro", "trialEndsAt": null }"#, "Plan: Pro.\n"),
         (r#"{ "tier": "pro", "trialEndsAt": "2026-12-28T00:00:00.000Z" }"#, "Plan: Pro trial (ends 2026-12-28).\n"),
@@ -387,7 +387,7 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
         assert!(plain.status.success());
         let plain_text = String::from_utf8_lossy(&plain.stdout);
         assert!(plain_text.contains(want_line), "expected {want_line:?} in:\n{plain_text}");
-        assert!(plain_text.contains("Loop (Beta)"), "expected Loop (Beta) in:\n{plain_text}");
+        assert!(plain_text.contains("Loop") && !plain_text.contains("Beta"), "expected Loop without a Beta label in:\n{plain_text}");
         let raw = impeccable(&env, &["status", "--json"]).current_dir(&repo).output().unwrap();
         assert!(raw.status.success());
         let parsed: serde_json::Value = serde_json::from_slice(&raw.stdout).unwrap();
