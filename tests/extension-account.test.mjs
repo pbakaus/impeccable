@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 import { CLIENT_ID, PRODUCTION, authorizeUrl, challengeFor, issuerAllowed, readCallback, readMetadata } from '../extension/account/flow.js';
-import { OFFER_DEADLINE_MS, createSession, idbStore } from '../extension/account/session.js';
+import { ME_BACKOFF_FIRST_MS, ME_BACKOFF_MAX_MS, OFFER_DEADLINE_MS, createSession, idbStore } from '../extension/account/session.js';
 
 const ISSUER = PRODUCTION;
 const REDIRECT = 'https://ext.chromiumapp.org/callback';
@@ -16,7 +16,12 @@ const META = {
   // A server that offers sign-in, as staging does; the off and missing cases are tested on their own.
   impeccable_sign_in_open: true,
 };
-const json = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
+const json = (status, body, headers = {}) => ({
+  status,
+  ok: status >= 200 && status < 300,
+  headers: { get: (name) => headers[String(name).toLowerCase()] ?? null },
+  json: async () => body,
+});
 
 describe('account sign-in flow', () => {
   it('asks for a code with an S256 challenge of its verifier, for the extension resource', async () => {
@@ -99,9 +104,10 @@ const metaOf = (at) => ({ ...META, issuer: at, authorization_endpoint: `${at.rep
 // `offered`: the server's `impeccable_sign_in_open`, 'missing' to leave the field out, or 'retired' for only the CLIs'
 // install pitch (`impeccable_sign_in_offered: true`, REN-3177); `stalls`: its metadata
 // never answers.
-function harness({ grant = null, me = 401, offered = true, stalls = false, launched, issuers = [ISSUER], gated = true, codeRefused = false, scopes } = {}) {
+function harness({ grant = null, metaStatus = 200, offered = true, extSignIn, stalls = false, launched, issuers = [ISSUER], gated = true, codeRefused = false, scopes } = {}) {
   const sent = [];
   const disk = new Map(grant ? [[grant.issuer, grant]] : []);
+  const backoffDisk = new Map();
   const gates = [];
   // The token server's books: refresh tokens it takes (one just used it takes again, as the real one does for a
   // while), and those it was told to end.
@@ -115,10 +121,14 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
   const server = {};
   for (const at of issuers) {
     const { impeccable_sign_in_open: _, ...rest } = metaOf(at);
-    const meta = { ...(offered === 'retired' ? { ...rest, impeccable_sign_in_offered: true } : offered === 'missing' ? rest : { ...rest, impeccable_sign_in_open: offered }), ...(scopes ? { scopes_supported: scopes } : {}) };
+    const meta = {
+      ...(offered === 'retired' ? { ...rest, impeccable_sign_in_offered: true } : offered === 'missing' ? rest : { ...rest, impeccable_sign_in_open: offered }),
+      ...(typeof extSignIn === 'boolean' ? { impeccable_extension_sign_in: extSignIn } : {}),
+      ...(scopes ? { scopes_supported: scopes } : {}),
+    };
     const issue = () => { issued += 1; live.add(`refresh-${at}-${issued}`); return json(200, { token_type: 'Bearer', access_token: `access-${at}-${issued}`, refresh_token: `refresh-${at}-${issued}`, expires_in: 900 }); };
     Object.assign(server, {
-      [`${at}/.well-known/oauth-authorization-server`]: () => (stalls ? new Promise(() => {}) : json(200, meta)),
+      [`${at}/.well-known/oauth-authorization-server`]: () => (stalls ? new Promise(() => {}) : json(metaStatus, meta)),
       [meta.token_endpoint]: (init) => {
         const body = new URLSearchParams(String(init.body));
         if (body.get('grant_type') === 'refresh_token' && !live.has(body.get('refresh_token'))) return json(400, { error: 'invalid_grant' });
@@ -130,8 +140,6 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
         const token = new URLSearchParams(String(init.body)).get('token'); live.delete(token); ended.push(token); return json(200, {});
       },
       [`${at}/extension/v1/me`]: (init) => (init.headers?.authorization ? json(200, { email: 'mira@example.com', name: 'Mira', pro: true }) : json(401, {})),
-      // The availability probe, marked so the server's logs tell its 401 from a real one.
-      [`${at}/extension/v1/me?probe=1`]: () => json(me, {}),
       [`${at}/extension/v1/setup`]: () => json(200, { places: [{ kind: 'loop', state: 'on' }] }),
       [`${at}/extension/v1/personas?can=hears`]: () => json(200, { personas: [] }),
       [`${at}/extension/v1/live/variants`]: () => json(liveAsked++ === 0 ? 401 : 200, {}),
@@ -139,6 +147,7 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
   }
   const state = { use: issuers[0], now: 0 };
   const store = { get: async (key) => disk.get(key) ?? null, set: async (key, value) => { disk.set(key, value); }, clear: async (key) => { disk.delete(key); } };
+  const backoff = { get: async (key) => backoffDisk.get(key) ?? null, set: async (key, value) => { backoffDisk.set(key, value); }, clear: async (key) => { backoffDisk.delete(key); } };
   const answer = launched ?? (async (url) => `${REDIRECT}?code=code-0123456789&state=${new URL(url).searchParams.get('state')}&iss=${encodeURIComponent(state.use)}`);
   // A worker: `dies` names the step (a request's address, or `launch`) at which Chrome ends it. A request it dies on
   // reaches the server; its answer never comes back.
@@ -150,7 +159,7 @@ function harness({ grant = null, me = 401, offered = true, stalls = false, launc
       const answered = server[url](init);
       return dies(url) ? never : answered;
     };
-    return createSession({ fetch, store, issuer: () => state.use, redirectUri: REDIRECT, now: () => state.now, launch: (url) => (dies('launch') ? never : answer(url)) });
+    return createSession({ fetch, store, backoff, issuer: () => state.use, redirectUri: REDIRECT, now: () => state.now, launch: (url) => (dies('launch') ? never : answer(url)) });
   };
   const open = () => { for (const go of gates.splice(0)) go(); };
   return { session: boot(), boot, sent, disk, open, state, live, ended, revoking, server };
@@ -175,24 +184,73 @@ const fakeIndexedDB = (records, disk = {}) => {
 };
 
 describe('account session', () => {
-  // Sign-in is offered only when the door takes sign-ins (a 401 with no token) and the server says it is offering it:
-  // before launch, a missing field or any other answer reads as off, so nothing published invites anyone to sign in.
-  // No answer is not known (null), never yes: the caller asks again.
-  for (const [label, answer, offered, available] of [
-    ['a 401 and the offer on', 401, true, true],
-    ['a 401 with the offer off', 401, false, false],
-    ['a 401 and no word on the offer', 401, 'missing', false],
-    ['a 401 and only the CLIs\' install pitch on', 401, 'retired', false],
-    ['a 404 with the offer on', 404, true, false],
-    ['a 503 with the offer on', 503, true, null],
-    ['no answer', null, true, null],
+  // Sign-in availability comes from OAuth metadata (`impeccable_extension_sign_in`, falling back to
+  // `impeccable_sign_in_open`) with zero unauthenticated `/extension/v1/me` probes.
+  for (const [label, metaStatus, offered, extSignIn, available] of [
+    ['metadata 200 with sign-in open', 200, true, undefined, true],
+    ['metadata 200 with extension sign-in explicitly off', 200, true, false, false],
+    ['metadata 200 with extension sign-in explicitly on', 200, false, true, true],
+    ['metadata 200 with the offer off', 200, false, undefined, false],
+    ['metadata 200 and no word on the offer', 200, 'missing', undefined, false],
+    ['metadata 200 and only the CLIs\' install pitch on', 200, 'retired', undefined, false],
+    ['metadata 404', 404, true, undefined, false],
+    ['metadata 503', 503, true, undefined, null],
+    ['no answer', null, true, undefined, null],
   ]) {
-    it(`takes ${label} as sign-in ${available ? 'on offer' : available === false ? 'off' : 'not known'}`, async () => {
-      const { session, sent } = harness({ me: answer ?? 404, offered });
-      if (answer === null) sent.push = () => { throw new TypeError('offline'); };
+    it(`takes ${label} as sign-in ${available ? 'on offer' : available === false ? 'off' : 'not known'} without probing /me`, async () => {
+      const { session, sent } = harness({ metaStatus: metaStatus ?? 404, offered, extSignIn });
+      if (metaStatus === null) sent.push = () => { throw new TypeError('offline'); };
       assert.equal(await session.available(), available);
+      assert.equal(sent.filter((s) => s.url.includes('/extension/v1/me')).length, 0, 'never probes /extension/v1/me');
     });
   }
+
+  it('backs off /me in minutes (honoring Retry-After and surviving worker restart) on repeated 401s and clears on sign-in', async () => {
+    const { session, boot, sent, server, state } = harness({ grant: kept(), gated: false });
+    let retryAfter = '300';
+    server[`${ISSUER}/extension/v1/me`] = () => json(401, {}, retryAfter ? { 'retry-after': retryAfter } : {});
+
+    // First 401 (after refresh retry) respects Retry-After: 300 (5 minutes) instead of retrying immediately.
+    assert.equal(await session.me(), null);
+    const afterFirst = sent.filter((s) => s.url === `${ISSUER}/extension/v1/me`).length;
+    assert.equal(afterFirst, 2, 'initial attempt + one refresh retry');
+
+    // Repeated calls within 5 minutes — even across a simulated MV3 worker restart — send zero /me requests.
+    state.now += 4 * 60_000;
+    assert.equal(await session.me(), null);
+    const restarted = boot();
+    assert.equal(await restarted.me(), null);
+    assert.equal(sent.filter((s) => s.url === `${ISSUER}/extension/v1/me`).length, afterFirst, 'zero /me calls during Retry-After cooldown across restart');
+
+    // After 5 minutes, next 401 without Retry-After backs off exponentially (2m * 2^1 = 4m, then 8m, capped at 60m).
+    retryAfter = '';
+    state.now += 2 * 60_000;
+    assert.equal(await restarted.me(), null);
+    const afterSecond = sent.filter((s) => s.url === `${ISSUER}/extension/v1/me`).length;
+    assert.equal(afterSecond, afterFirst + 2);
+    state.now += ME_BACKOFF_FIRST_MS * 2 - 1000;
+    assert.equal(await restarted.me(), null);
+    assert.equal(sent.filter((s) => s.url === `${ISSUER}/extension/v1/me`).length, afterSecond, 'still cooling down at 4m - 1s');
+
+    // A fresh sign-in clears backoff immediately and restores /me.
+    server[`${ISSUER}/extension/v1/me`] = () => json(200, { email: 'mira@example.com', name: 'Mira', pro: true });
+    assert.equal((await restarted.signIn()).ok, true);
+    const me = await restarted.me();
+    assert.equal(me?.email, 'mira@example.com');
+    assert.ok(ME_BACKOFF_FIRST_MS >= 60_000 && ME_BACKOFF_MAX_MS <= 60 * 60_000, 'backoff bounds stay in minutes');
+  });
+
+  it('stops calling /me after a revoked grant signs out locally until the person signs in again', async () => {
+    const { session, sent, live, server } = harness({ grant: kept(), gated: false });
+    live.clear();
+    server[`${ISSUER}/extension/v1/me`] = () => json(401, {}, { 'retry-after': '300' });
+    assert.equal(await session.me(), null);
+    assert.equal(await session.signedIn(), false, 'invalid_grant signed out locally');
+    const before = sent.length;
+    assert.equal(await session.me(), null);
+    assert.equal(await session.me(), null);
+    assert.equal(sent.length, before, 'zero network calls while signed out');
+  });
 
   // A server that never says whether it offers sign-in reads as not known once the deadline passes, so the panel leaves
   // loading for Scan rather than waiting on it, and asks again.
@@ -593,13 +651,16 @@ describe('account worker', () => {
     sidePanel: { async open(where) { panels.push(where); }, async setPanelBehavior({ openPanelOnActionClick }) { toolbar.push({ openPanelOnActionClick }); }, async setOptions(options) { offered.push(options); } },
     identity: { getRedirectURL: (path) => `https://ext.chromiumapp.org/${path}`, async launchWebAuthFlow() { return ''; } },
   };
-  // The worker's start asks the server whether sign-in is on offer: told no here, before any test, so its start never
-  // checks in on a later test's server (nor reaches a real one).
-  let probed;
-  const started = new Promise((resolve) => { probed = resolve; });
-  globalThis.fetch = async (url) => { if (String(url).endsWith('/me?probe=1')) probed(); return json(404, {}); };
-  const loaded = import('../extension/account/worker.js').then(() => started);
+  // A signed-out worker cold start must make zero network requests (MV3 wakes workers on every tab/navigation event).
+  const startupFetches = [];
+  globalThis.fetch = async (url) => { startupFetches.push(String(url)); return json(404, {}); };
+  const loaded = import('../extension/account/worker.js').then(() => settle()).then(() => settle());
   const ask = (message, sender) => new Promise((resolve) => { for (const listener of listeners) listener(message, sender, resolve); });
+
+  it('makes zero network calls when a signed-out worker starts', async () => {
+    await loaded;
+    assert.deepEqual(startupFetches, [], 'signed-out worker cold start must never hit /me or metadata');
+  });
 
   const fromPanel = { id: 'ext', url: 'chrome-extension://ext/walks/panel/panel.html' };
   // The popup and the side panel may ask; a page or another extension may not.
