@@ -43,11 +43,12 @@ describe('the store build lets an agent in only with Pro', () => {
   };
   globalThis.indexedDB = { open() { const req = {}; later(() => { req.result = { createObjectStore() {}, close() {}, transaction }; req.onsuccess(); }); return req; } };
   globalThis.self = { location: { origin: 'chrome-extension://ext' } };
+  const fetchedUrls = [];
   globalThis.fetch = async (url) => {
     if (!server.up) throw new TypeError('network');
     const at = String(url);
-    if (at.endsWith('/me?probe=1')) return json(401, {});
-    if (at === `${PRODUCTION}/.well-known/oauth-authorization-server`) return json(200, { issuer: PRODUCTION, authorization_endpoint: 'https://app.impeccable.style/app/oauth/authorize', token_endpoint: `${PRODUCTION}/oauth/token`, revocation_endpoint: `${PRODUCTION}/oauth/revoke`, impeccable_sign_in_open: server.open });
+    fetchedUrls.push(at);
+    if (at === `${PRODUCTION}/.well-known/oauth-authorization-server`) return json(200, { issuer: PRODUCTION, authorization_endpoint: 'https://app.impeccable.style/app/oauth/authorize', token_endpoint: `${PRODUCTION}/oauth/token`, revocation_endpoint: `${PRODUCTION}/oauth/revoke`, impeccable_sign_in_open: server.open, impeccable_extension_sign_in: server.open });
     if (at === `${PRODUCTION}/oauth/token`) return json(200, { token_type: 'Bearer', access_token: 'access', refresh_token: 'refresh-1', expires_in: 900 });
     if (at.startsWith(`${PRODUCTION}/extension/v1/me`)) return json(200, { email: 'mira@example.com', pro: server.pro });
     return json(404, {});
@@ -147,5 +148,22 @@ describe('the store build lets an agent in only with Pro', () => {
     offer({ open: false });
     await ask('status');
     assert.deepEqual([lines().length, alarms.has('agent-host')], [0, false]);
+  });
+
+  it('throttles 1-minute agent-host alarms to avoid polling /me every minute and never sends /me?probe=1', async () => {
+    offer({ open: true, pro: true });
+    records.set(PRODUCTION, grant());
+    await ask('status');
+    const meBefore = fetchedUrls.filter((u) => u.includes('/extension/v1/me')).length;
+    for (let i = 0; i < 5; i += 1) {
+      ahead += 60_000;
+      minute();
+      await turn();
+    }
+    assert.equal(fetchedUrls.filter((u) => u.includes('/extension/v1/me')).length, meBefore, '1-minute ticks inside 10m window do not re-fetch /me');
+    ahead += 5 * 60_000;
+    minute();
+    await until(() => fetchedUrls.filter((u) => u.includes('/extension/v1/me')).length === meBefore + 1, 're-checks /me after 10 minutes');
+    assert.equal(fetchedUrls.filter((u) => u.includes('probe=1')).length, 0, 'never sends /me?probe=1');
   });
 });
