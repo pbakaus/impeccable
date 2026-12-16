@@ -1022,7 +1022,10 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
             }
         }
     }
-    if !update {
+    let helper = |app: &Path| app.join("Contents/MacOS/loop-hook");
+    let blocked_install = !update
+        && installed_app(io).is_some_and(|app| crate::loop_connect::blocked(&helper(&app)));
+    if !update && !blocked_install {
         if let Some(app) = installed_app(io) {
             return already_installed(&app, no_open, &io.env);
         }
@@ -1037,7 +1040,8 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     let digest = pins.get(version).ok_or_else(|| {
         format!("No checksum pinned for Loop {version}; refusing the unverified download.")
     })?;
-    let apps = if update {
+    let replacing = update || blocked_install;
+    let apps = if replacing {
         installed_app(io)
             .and_then(|app| app.parent().map(Path::to_path_buf))
             .or_else(|| {
@@ -1073,7 +1077,7 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
             fs::remove_dir_all(&backup).map_err(|e| e.to_string())?;
         }
     }
-    if app.exists() && !update {
+    if app.exists() && !replacing {
         return already_installed(&app, no_open, &io.env);
     }
     if !app.exists() && update {
@@ -1081,8 +1085,7 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
         return Err(format!("Loop is not installed. Use {install_cmd}."));
     }
     // macOS refuses a quarantined Loop; a fresh copy of the same release carries no flag.
-    let helper = |app: &Path| app.join("Contents/MacOS/loop-hook");
-    let was_blocked = update && crate::loop_connect::blocked(&helper(&app));
+    let was_blocked = replacing && crate::loop_connect::blocked(&helper(&app));
     if update {
         let installed = plist(&app, "CFBundleShortVersionString")?;
         if installed == version.to_string() && !was_blocked {
@@ -1127,17 +1130,20 @@ fn run_inner(args: &[String], io: &Io, manifest: &str, os: &str) -> Result<Strin
     if plist(&staged, "CFBundleShortVersionString")? != version.to_string() {
         return Err("Loop bundle version does not match its release.".into());
     }
-    if update {
+    if replacing {
         quit_running(&app, QUIT_WAIT).map_err(|e| {
             if e == RUNNING {
-                let update_cmd = impeccable_account::cli_command(&io.env, "loop update");
-                format!("Impeccable Loop didn't quit. Quit it yourself, then run {update_cmd} again.")
+                let cmd = impeccable_account::cli_command(
+                    &io.env,
+                    if update { "loop update" } else { "loop install" },
+                );
+                format!("Impeccable Loop didn't quit. Quit it yourself, then run {cmd} again.")
             } else {
                 e
             }
         })?;
     }
-    swap(&staged, &app, &backup, update)?;
+    swap(&staged, &app, &backup, replacing)?;
     if crate::loop_connect::blocked(&helper(&app)) {
         return Err(format!(
             "Loop {version} is installed, but macOS is still blocking it, so your agents won't wake."
