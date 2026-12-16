@@ -656,6 +656,19 @@ pub fn find(_env: &HashMap<String, String>, _cwd: &Path) -> Option<Place> {
     None
 }
 
+/// The current harness and its active Loop session UUID, when Loop's hook record matches this process.
+#[cfg(unix)]
+pub fn current_session(env: &HashMap<String, String>) -> Option<(&'static str, String)> {
+    let harness = this_harness(&crate::presence::snapshot())?;
+    let root = loop_root(env)?;
+    let session = harness_session(&root, &harness)?;
+    Some((harness.name, session))
+}
+#[cfg(not(unix))]
+pub fn current_session(_env: &HashMap<String, String>) -> Option<(&'static str, String)> {
+    None
+}
+
 /// The harness this process runs under, from one process list.
 #[cfg(unix)]
 fn this_harness(procs: &HashMap<u32, crate::presence::Proc>) -> Option<Harness> {
