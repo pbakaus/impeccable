@@ -166,6 +166,13 @@ pub fn take_flag(args: &mut Vec<String>, env: &mut HashMap<String, String>, proc
         return Err(format!("Run `impeccable try --{}` on its own.", target.name()));
     }
     let r = resolve(target, env)?;
+    // A home that is a link could lead anywhere, the person's own home included.
+    match std::fs::symlink_metadata(&r.home) {
+        Ok(m) if !m.is_dir() => {
+            return Err(format!("{} isn't a plain folder. Remove it, then run this again.", r.home.display()));
+        }
+        _ => {}
+    }
     // A target sign-in is only a sign-in: login's setup steps would install skills and connect agents.
     if args.first().is_some_and(|v| v == "login") && !args.iter().any(|a| a == "--auth-only") {
         args.push("--auth-only".into());

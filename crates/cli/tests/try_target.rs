@@ -32,6 +32,8 @@ impl Home {
             (".claude/settings.json", "{}"),
             (".claude-b/settings.json", "{}"),
             (".codex/config.toml", "model = \"x\"\n"),
+            // A rule file a signed-in boot's background refresh writes the account's choices into.
+            (".gemini/GEMINI.md", "# Mine\n"),
             (".agents/skills/keep.md", "keep"),
             ("Library/Preferences/style.impeccable.loop.plist", "plist"),
         ] {
@@ -370,6 +372,20 @@ fn the_wipe_never_follows_a_link() {
 }
 
 #[test]
+fn a_target_home_that_is_a_link_is_refused() {
+    let home = Home::new("flag-link");
+    std::os::unix::fs::symlink(home.root.join(".impeccable"), home.root.join(".impeccable-staging")).unwrap();
+    let before = home.own();
+    // Catches: a flagged run writing its account folder, lock and state through the link into the person's home.
+    for args in [&["--staging", "logout"][..], &["--staging", "whoami"], &["--staging", "mcp"]] {
+        let out = home.run(args, &[]);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(text(&out.stderr).contains("isn't a plain folder"), "{}", text(&out.stderr));
+    }
+    assert_eq!(home.own(), before);
+}
+
+#[test]
 fn a_target_run_keeps_to_its_own_home() {
     let home = Home::new("flag");
     let before = home.own();
@@ -491,6 +507,14 @@ fn a_full_local_sign_in_with_background_work_on_lands_only_in_the_targets_home()
     assert_eq!(v["signed_in"], true, "{v}");
     let out = run(&["--local", "context"]).output().unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
+    // Catches: the rehearsal account's How we build choices written into the person's own Gemini rule file
+    // (built from HOME).
+    service.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste"]}"#);
+    let out = run(&["--local", "switches-refresh"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(home.own(), before, "{}", text(&out.stderr));
+    let rehearsal_gemini = home.root.join(".impeccable-local/home/.gemini/GEMINI.md");
+    assert!(!rehearsal_gemini.exists() || std::fs::read_to_string(&rehearsal_gemini).unwrap().contains("taste"));
 
     // Workers the runs started finish in the background; give them time, then nothing of the person's own changed.
     std::thread::sleep(std::time::Duration::from_secs(4));
