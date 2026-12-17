@@ -92,7 +92,7 @@ const COMMENT_LINE = /^\s*(\/\/|\/?\*|#|<!--)/;
 
 export function findLabel(label, files) {
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const asText = new RegExp(`(["'\`>]\\s*${escaped}\\s*(["'\`<]|\\$\\{|…|\\.\\.\\.))|(["'\`]${escaped})`);
+  const asText = new RegExp(`["'\`>]\\s*${escaped}\\s*(["'\`<]|\\$\\{|…|\\.\\.\\.)`);
   for (const file of files) {
     if (!UI_FILE.test(file.path)) continue;
     const lines = file.text.split('\n');
@@ -102,6 +102,11 @@ export function findLabel(label, files) {
     }
   }
   return null;
+}
+
+export function filterAreaPaths(paths, globs) {
+  const res = globs.map(globToRegExp);
+  return paths.filter(path => res.some(re => re.test(path)));
 }
 
 export function checkLabels(labels, files) {
@@ -174,7 +179,7 @@ function areaFiles(area, opts) {
     if (!dir) return { missing: repo };
     const ref = opts.ref ?? 'origin/main';
     const roots = [...new Set(globs.map(g => g.split(/[*[]/)[0].replace(/\/[^/]*$/, '') || '.'))];
-    const paths = git(dir, 'ls-tree', '-r', '--name-only', ref, '--', ...roots).split('\n').filter(Boolean);
+    const paths = filterAreaPaths(git(dir, 'ls-tree', '-r', '--name-only', ref, '--', ...roots).split('\n').filter(Boolean), globs);
     for (const path of paths) {
       if (/\.(png|jpe?g|webp|gif|svg|woff2?|wasm|mp4|zip)$/.test(path) || /\/(vendor|dist|node_modules)\//.test(path)) continue;
       files.push({ path, text: git(dir, 'show', `${ref}:${path}`) });
