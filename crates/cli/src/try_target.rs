@@ -141,6 +141,8 @@ fn target_env(r: &Resolved) -> Vec<(&'static str, String)> {
         ("CODEX_HOME", under("codex")),
         ("COPILOT_HOME", under("copilot")),
         ("XDG_CONFIG_HOME", under("config")),
+        // Loop's sockets are found under HOME; an explicit one from the person's environment would be their Loop's.
+        ("IMPECCABLE_LOOP_DESIGNER_SOCK", String::new()),
     ]
 }
 
@@ -433,6 +435,9 @@ mod tests {
         }
         // An isolated home, as the agent steps judge it.
         assert!(crate::install_sign_in::own_home(&env));
+        // Catches: a flagged MCP server attaching to the person's own Loop (its state folder is found from HOME).
+        assert!(impeccable_mcp::claims::loop_root(&env).unwrap().starts_with("/u/p/.impeccable-staging/"));
+        assert_eq!(env["IMPECCABLE_LOOP_DESIGNER_SOCK"], "");
     }
 
     #[test]
