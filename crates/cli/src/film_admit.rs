@@ -242,7 +242,12 @@ fn full(h: &H, b: &Bx) -> R<Full> {
         _ => None,
     };
     if let Some((v0, v1)) = min {
-        let need = if h.u8(b.payload)? != 0 { v1 } else { v0 };
+        // A version byte past the end reads as 0 on the server, so the size check names it.
+        let need = if h.u8(b.payload).unwrap_or(0) != 0 {
+            v1
+        } else {
+            v0
+        };
         if b.size < need {
             return fail("box_bounds");
         }
@@ -1020,5 +1025,18 @@ mod tests {
         b.extend_from_slice(b"ftyp");
         b.extend_from_slice(&[0; 8]);
         assert_eq!(admit(&b, b.len() as u64), Err("box_size".to_string()));
+    }
+
+    #[test]
+    fn an_empty_full_box_at_the_end_of_the_header_is_too_small_not_unreadable() {
+        // The server reads the missing version byte as 0 and refuses on size.
+        let h = H(&[0, 0, 0, 8, b's', b't', b's', b'z']);
+        let b = Bx {
+            ty: *b"stsz",
+            payload: 8,
+            end: 8,
+            size: 8,
+        };
+        assert_eq!(full(&h, &b).err(), Some("box_bounds".to_string()));
     }
 }
