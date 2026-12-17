@@ -3055,7 +3055,7 @@ mod tests {
 
         // A deferred publish (content not known until it finishes) is waited on while it is the newest record...
         let late = Watching::default();
-        let deferred = late.deferred_publishing_for_test("qk", "round/payload.json", &ids, Some(1));
+        late.deferred_publishing_for_test("qk", "round/payload.json", &ids, Some(1));
         let eager_late = |fp: &str| {
             late.begin_or_reuse_eager(Some("qk"), "round/payload.json", None, &ids, fp, Some(1), None, std::time::Duration::ZERO)
         };
