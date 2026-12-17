@@ -295,7 +295,47 @@ fn scratch_project(r: &Resolved, exe: &Path) -> Result<PathBuf, String> {
     let entry = json!({"mcpServers": {"impeccable": server}});
     std::fs::write(dir.join(".mcp.json"), format!("{}\n", serde_json::to_string_pretty(&entry).unwrap()))
         .map_err(|e| format!("Couldn't write the scratch project's MCP settings: {e}"))?;
+    local_package(&dir, r, exe).map_err(|e| format!("Couldn't write the scratch project's impeccable: {e}"))?;
     Ok(dir)
+}
+
+/// The project's own `impeccable` package: `npx impeccable …` in the project runs it before any other, and it runs
+/// this engine on the target. Nothing outside the project changes, so the agent and its hooks keep the person's own.
+fn local_package(dir: &Path, r: &Resolved, exe: &Path) -> std::io::Result<()> {
+    let version = format!("{}-{}", crate::VERSION, r.target.name());
+    let package = dir.join("node_modules/impeccable");
+    std::fs::create_dir_all(package.join("bin"))?;
+    std::fs::create_dir_all(dir.join("node_modules/.bin"))?;
+    let manifest = json!({"name": "impeccable", "version": version, "private": true, "bin": {"impeccable": "bin/impeccable"}});
+    std::fs::write(package.join("package.json"), format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap()))?;
+    let project = json!({"name": format!("impeccable-try-{}", r.target.name()), "private": true, "dependencies": {"impeccable": version}});
+    std::fs::write(dir.join("package.json"), format!("{}\n", serde_json::to_string_pretty(&project).unwrap()))?;
+    let pin = (r.target == Target::Local).then_some(r.account.as_str());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let mut script = String::from("#!/bin/sh\n# This project's impeccable: the rehearsal's engine, on its target.\n");
+        if let Some(url) = pin {
+            script.push_str(&format!("{LOCAL_OVERRIDE}={}\nexport {LOCAL_OVERRIDE}\n", quote(url)));
+        }
+        script.push_str(&format!("exec {} --{} \"$@\"\n", quote(&exe.display().to_string()), r.target.name()));
+        let bin = package.join("bin/impeccable");
+        std::fs::write(&bin, script)?;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
+        std::os::unix::fs::symlink("../impeccable/bin/impeccable", dir.join("node_modules/.bin/impeccable"))?;
+    }
+    #[cfg(windows)]
+    {
+        let mut script = String::from("@echo off\r\n");
+        if let Some(url) = pin {
+            script.push_str(&format!("set \"{LOCAL_OVERRIDE}={url}\"\r\n"));
+        }
+        script.push_str(&format!("\"{}\" --{} %*\r\n", exe.display(), r.target.name()));
+        std::fs::write(dir.join("node_modules/.bin/impeccable.cmd"), &script)?;
+        std::fs::write(package.join("bin/impeccable.cmd"), script)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

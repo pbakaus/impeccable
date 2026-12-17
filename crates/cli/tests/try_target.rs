@@ -231,6 +231,26 @@ fn try_local_starts_over_wipes_only_its_own_home_and_opens_the_agent_on_the_targ
     // Catches: the scratch project's server following the record to another stack that starts over later.
     assert_eq!(entry["env"], serde_json::json!({"IMPECCABLE_LOCAL_ACCOUNT_URL": format!("http://api.localhost:{}", service.port)}));
 
+    // The project's own impeccable (what `npx impeccable` there runs) is on the target, pinned to this stack.
+    let shim = projects[0].join("node_modules/.bin/impeccable");
+    let package: serde_json::Value = serde_json::from_slice(&std::fs::read(projects[0].join("package.json")).unwrap()).unwrap();
+    let installed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(projects[0].join("node_modules/impeccable/package.json")).unwrap()).unwrap();
+    // Catches: npx passing over the project's copy, which it uses only when the project depends on that version.
+    assert_eq!(package["dependencies"]["impeccable"], installed["version"]);
+    std::fs::remove_file(home.root.join(".impeccable-local-stack.json")).unwrap();
+    let shim_run = |args: &[&str]| {
+        Command::new(&shim).args(args).env_clear().env("HOME", &home.root).env("PATH", "/usr/bin:/bin").env("CI", "1")
+            .current_dir(&projects[0]).output().unwrap()
+    };
+    // Catches: the copy running on production (install would run) or losing the stack once the record moves.
+    let out = shim_run(&["install"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("doesn't run with --local"), "{}", text(&out.stderr));
+    let out = shim_run(&["whoami"]);
+    assert!(text(&out.stderr).contains("Not signed in"), "{}", text(&out.stderr));
+    assert_eq!(home.own(), before);
+
     // Catches: the agent started elsewhere, without the project's MCP server alone, or carrying the target's
     // variables into the person's own agent (whose hooks would then write with a rehearsal home).
     let log = std::fs::read_to_string(home.tmp().join("agent.log")).unwrap();
@@ -334,6 +354,9 @@ fn try_staging_only_opens_the_start_over_page() {
     let projects = home.scratch_projects();
     let mcp = std::fs::read_to_string(projects[0].join(".mcp.json")).unwrap();
     assert!(mcp.contains("\"--staging\""), "{mcp}");
+    let out = Command::new(projects[0].join("node_modules/.bin/impeccable")).arg("install").env_clear()
+        .env("HOME", &home.root).env("PATH", "/usr/bin:/bin").output().unwrap();
+    assert!(text(&out.stderr).contains("doesn't run with --staging"), "{}", text(&out.stderr));
 }
 
 #[test]
