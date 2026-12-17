@@ -537,15 +537,17 @@ mod tests {
     /// system, router or proxy does to one left idle), and answers every later connection once. The requests it
     /// was asked, in order.
     #[cfg(unix)]
-    fn resetting_service() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    fn resetting_service() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::thread::JoinHandle<()>) {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::io::AsRawFd;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = seen.clone();
-        std::thread::spawn(move || {
-            for (n, stream) in listener.incoming().flatten().enumerate() {
+        // Two connections at most: the pooled one and the one a fresh pool opens. The caller wakes it with an empty
+        // connection when fewer come, and joins it.
+        let server = std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().flatten().take(2).enumerate() {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
                 let _ = reader.read_line(&mut line);
@@ -584,7 +586,7 @@ mod tests {
                 }
             }
         });
-        (origin, seen)
+        (origin, seen, server)
     }
 
     #[cfg(unix)]
@@ -594,12 +596,16 @@ mod tests {
         // left a connection in the pool; the system reset it about a minute after the server closed it; ureq's check
         // of that pooled connection then failed the code exchange, which never reached the service.
         let exchange = |idle: Duration| {
-            let (origin, seen) = resetting_service();
+            let (origin, seen, server) = resetting_service();
             let account = Account { issuer: origin.clone(), home: std::path::PathBuf::from("/unused") };
             let client = Client::with_pool_idle(&account, REQUEST_DEADLINE, idle);
-            client.get_json(&format!("{origin}/meta"), None).unwrap();
+            let meta = client.get_json(&format!("{origin}/meta"), None);
             std::thread::sleep(Duration::from_millis(400));
             let answer = client.post_form(&format!("{origin}/token"), &[("grant_type", "authorization_code")]);
+            // Ends the server: an empty connection when the second never came (refused once it has).
+            let _ = std::net::TcpStream::connect(origin.trim_start_matches("http://"));
+            server.join().unwrap();
+            assert!(meta.is_ok(), "{meta:?}");
             let reached = seen.lock().unwrap().iter().any(|l| l == "POST /token HTTP/1.1");
             (answer, reached)
         };
