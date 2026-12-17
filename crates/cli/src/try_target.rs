@@ -122,13 +122,15 @@ fn issuer_answers(account: &str) -> bool {
         == Some(account)
 }
 
-/// What a target run sets: its account and home, the file credential store, and every coding agent's settings
-/// folder moved inside that home, so a step that would change an agent's settings changes only the rehearsal's.
+/// What a target run sets: its account and home, the file credential store, and a home folder inside the
+/// rehearsal's own (with every coding agent's settings folder there too), so nothing that reads or writes under the
+/// person's home (agent settings, rule files, Loop's preferences, skills) reaches theirs.
 fn target_env(r: &Resolved) -> Vec<(&'static str, String)> {
     let home = r.home.display().to_string();
     let agents = r.home.join("agents");
     let under = |name: &str| agents.join(name).display().to_string();
     vec![
+        ("HOME", r.home.join("home").display().to_string()),
         ("IMPECCABLE_ACCOUNT_URL", r.account.clone()),
         ("IMPECCABLE_HOME", home),
         ("IMPECCABLE_CREDENTIAL_STORE", "file".into()),
@@ -152,6 +154,11 @@ const MACHINE_VERBS: &[&str] = &["install", "update", "link", "skills", "loop", 
 pub fn take_flag(args: &mut Vec<String>, env: &mut HashMap<String, String>, process: bool) -> Result<bool, String> {
     let Some(target) = args.first().and_then(|a| Target::from_flag(a)) else { return Ok(false) };
     args.remove(0);
+    // Windows reads the profile folder, which the file credential store must sit inside, so a home of the
+    // rehearsal's own can't be made there.
+    if cfg!(windows) {
+        return Err(format!("--{} works on macOS and Linux only.", target.name()));
+    }
     if let Some(verb) = args.first().filter(|v| MACHINE_VERBS.contains(&v.as_str())) {
         return Err(format!("`{verb}` changes this machine's own setup, so it doesn't run with --{}.", target.name()));
     }
@@ -182,6 +189,10 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         io.err("Usage: impeccable try (--local | --staging)\n");
         return 2;
     };
+    if cfg!(windows) {
+        io.err("impeccable try works on macOS and Linux only.\n");
+        return 2;
+    }
     if io.env.contains_key(MARKER) {
         io.err(&format!("Run `impeccable try --{}` on its own.\n", target.name()));
         return 2;
@@ -269,12 +280,21 @@ fn wipe(r: &Resolved, env: &HashMap<String, String>) -> Result<(), String> {
     if r.home != expected || own.as_deref() == Some(r.home.as_path()) {
         return Err("Refused to wipe a folder that isn't the rehearsal's own home.".into());
     }
-    match std::fs::symlink_metadata(&r.home) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Couldn't read {}: {e}", r.home.display())),
-        Ok(m) if !m.is_dir() => Err(format!("{} isn't a folder, so it was left alone.", r.home.display())),
-        Ok(_) => std::fs::remove_dir_all(&r.home).map_err(|e| format!("Couldn't wipe {}: {e}", r.home.display())),
+    // Moved aside under a name of this run's own first (a rename never follows a link), then checked, then removed:
+    // what is removed is what was checked, whatever happens at the home's own name meanwhile.
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let aside = r.home.with_file_name(format!(".impeccable-{}.wiping-{}-{stamp}", r.target.name(), std::process::id()));
+    match std::fs::rename(&r.home, &aside) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Couldn't wipe {}: {e}", r.home.display())),
+        Ok(()) => {}
     }
+    let is_dir = std::fs::symlink_metadata(&aside).map(|m| m.is_dir()).unwrap_or(false);
+    if !is_dir {
+        let _ = std::fs::rename(&aside, &r.home);
+        return Err(format!("{} isn't a folder, so it was left alone.", r.home.display()));
+    }
+    std::fs::remove_dir_all(&aside).map_err(|e| format!("Couldn't wipe {}: {e}", r.home.display()))
 }
 
 /// A new empty folder under the temporary folder, holding the MCP server entry for the target.
@@ -338,7 +358,7 @@ fn local_package(dir: &Path, r: &Resolved, exe: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -363,8 +383,8 @@ mod tests {
         // Catches: a rehearsal sign-in landing in the keychain, whatever the person's own setting.
         assert_eq!(impeccable_account::store::chosen_backend(&env), Ok(impeccable_account::store::Backend::File));
         assert_eq!(env["IMPECCABLE_NO_KEYCHAIN_PROMPT"], "1");
-        for k in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME", "IMPECCABLE_AGENTS_HOME"] {
-            assert!(env[k].starts_with("/u/p/.impeccable-staging/agents/"), "{k}={}", env[k]);
+        for k in ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME", "IMPECCABLE_AGENTS_HOME"] {
+            assert!(env[k].starts_with("/u/p/.impeccable-staging/"), "{k}={}", env[k]);
         }
         // An isolated home, as the agent steps judge it.
         assert!(crate::install_sign_in::own_home(&env));
