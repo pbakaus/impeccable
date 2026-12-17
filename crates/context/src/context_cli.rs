@@ -3427,6 +3427,19 @@ mod update_check_tests {
         assert!(refused.contains("you have 4.9.2, and the newest is 4.13.18"), "{refused}");
         assert!(!repo.join(".impeccable/questions/roll.json").exists(), "no roll record");
 
+        // A day-old cache and an unreachable server: the stop holds and the
+        // minimum survives, so a cache another tool filled still counts.
+        write_cache(r#"{"lastCheck":1,"latestVersion":"4.13.18","minVersions":{"world-builder":"4.11.0"}}"#.to_string());
+        assert!(boot(&env_for("http://127.0.0.1:9", &[])).starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER"));
+        assert_eq!(read()["minVersions"]["world-builder"], "4.11.0");
+
+        // A minimum that is not a version string gates nothing.
+        for bad in ["11", "true", r#""""#, r#""not-a-version""#] {
+            write_cache(format!(r#"{{"lastCheck":{now},"latestVersion":"4.13.18","minVersions":{{"world-builder":{bad}}}}}"#));
+            assert!(!boot(&env_for("http://127.0.0.1:9", &[])).contains("UPDATE_REQUIRED_FOR_WORLD_BUILDER"), "{bad}");
+            assert!(super::world_builder_refusal(&env_for("http://127.0.0.1:9", &[]), &repo.to_string_lossy()).is_none(), "{bad}");
+        }
+
         // A quiet release does not silence the stop.
         write_cache(format!(r#"{{"lastCheck":{now},"latestVersion":"4.13.18","quietVersion":"4.13.18","minVersions":{{"world-builder":"4.11.0"}}}}"#));
         assert!(boot(&env_for("http://127.0.0.1:9", &[])).starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER"));
