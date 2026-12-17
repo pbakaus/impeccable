@@ -6,7 +6,9 @@
 // names still appear as UI text in this checkout. It runs no command from
 // the data, and refuses data that is not the expected shape.
 //
-//   node scripts/docs-walk.mjs --data docs-walk.json --repo <name> --base origin/main --source <name>=. --ref HEAD --report-only
+//   node scripts/docs-walk.mjs --data docs-walk.json [--coverage docs-walk.coverage.json] --repo <name> --base origin/main --source <name>=. --ref HEAD --report-only
+// --coverage merges this repository's own map of areas to its paths, for a
+// repository whose paths are not in the public data.
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -234,11 +236,21 @@ export function cli(argv, pages, { log = console.log, err = console.error, kinds
 
 
 const argv = process.argv.slice(2);
-const at = argv.indexOf('--data');
-if (at < 0 || !argv[at + 1]) { console.error('--data <docs-walk.json> is required'); process.exit(2); }
-let data;
-try { data = JSON.parse(readFileSync(argv[at + 1], 'utf8')); } catch (e) { console.error(`cannot read ${argv[at + 1]}: ${e.message}`); process.exit(2); }
+const take = (flag) => { const i = argv.indexOf(flag); if (i < 0) return null; const v = argv[i + 1]; argv.splice(i, 2); return v; };
+const read = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch (e) { console.error(`cannot read ${path}: ${e.message}`); process.exit(2); } };
+const dataPath = take('--data');
+if (!dataPath) { console.error('--data <docs-walk.json> is required'); process.exit(2); }
+const data = read(dataPath);
+const localPath = take('--coverage');
+if (localPath) {
+  const local = read(localPath);
+  const merge = (a = {}, b = {}) => Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map(k => [k, { ...a[k], ...b[k] }]));
+  data.coverage = { command: { ...data.coverage?.command, ...local.command }, cli: merge(data.coverage?.cli, local.cli), areas: merge(data.coverage?.areas, local.areas) };
+}
+const own = (m) => (m && typeof m === 'object' ? Object.fromEntries(Object.entries(m).filter(([repo]) => REPOS.includes(repo))) : m);
+const ownTable = (t) => (t && typeof t === 'object' ? Object.fromEntries(Object.entries(t).map(([k, m]) => [k, own(m)])) : t);
+if (data && data.coverage) data.coverage = { command: own(data.coverage.command), cli: ownTable(data.coverage.cli), areas: ownTable(data.coverage.areas) };
 const problems = validateWalkData(data);
-if (problems.length) { console.error(`docs-walk.json is not in the expected shape: ${problems.slice(0, 5).join(', ')}`); process.exit(2); }
+if (problems.length) { console.error(`docs-walk data is not in the expected shape: ${problems.slice(0, 5).join(', ')}`); process.exit(2); }
 useCoverage(data.coverage);
-process.exit(cli([...argv.slice(0, at), ...argv.slice(at + 2)], data.pages, { kinds: ['labels'] }));
+process.exit(cli(argv, data.pages, { kinds: ['labels'] }));
