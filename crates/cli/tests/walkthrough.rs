@@ -472,3 +472,90 @@ fn an_overlong_browser_recording_is_bounded_and_rejected_without_trimming() {
         !name.contains(".tmp.") && !name.ends_with(".mp4") && !name.ends_with(".png")
     }));
 }
+
+/// Format tags ffprobe reads from a file.
+fn format_tags(ffmpeg: &Path, file: &Path) -> serde_json::Value {
+    let out = Command::new(ffmpeg.with_file_name("ffprobe"))
+        .args(["-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json"])
+        .arg(file)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn a_rendered_mp4_with_container_metadata_comes_out_without_it() {
+    // Catches: a Remotion render (one H.264 track and a comment tag) turned into a film that
+    // still carries the comment, called ready, and then refused by the Loop server on upload.
+    let Some(ffmpeg) = ffmpeg() else {
+        eprintln!("skipped: ffmpeg not installed");
+        return;
+    };
+    let dir = scratch("metadata");
+    let input = dir.join("render.mp4");
+    let chapters = dir.join("chapters.txt");
+    std::fs::write(
+        &chapters,
+        ";FFMETADATA1\ntitle=Launch demo\ncomment=Made with Remotion 4.0\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=Intro\n",
+    )
+    .unwrap();
+    assert!(Command::new(&ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=30"])
+        .arg("-i")
+        .arg(&chapters)
+        .args(["-map_metadata", "1", "-map_chapters", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .args(["-metadata:s:v:0", "title=Main", "-movflags", "+faststart"])
+        .arg(&input)
+        .status()
+        .unwrap()
+        .success());
+    let tags = format_tags(&ffmpeg, &input);
+    assert_eq!(tags["format"]["tags"]["comment"], "Made with Remotion 4.0", "fixture must carry the tag");
+
+    let (out, v) = run(&dir, ffmpeg.parent(), &[input.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let film = PathBuf::from(v["film"]["path"].as_str().unwrap());
+    let tags = format_tags(&ffmpeg, &film);
+    let format = &tags["format"]["tags"];
+    for key in ["comment", "title"] {
+        assert!(format.get(key).is_none(), "{key} survived: {tags}");
+    }
+    let bytes = std::fs::read(&film).unwrap();
+    for atom in [b"\xa9cmt", b"\xa9nam", b"chpl"] {
+        assert!(
+            !bytes.windows(4).any(|w| w == atom),
+            "{} survived in the film",
+            String::from_utf8_lossy(atom)
+        );
+    }
+}
+
+#[test]
+fn a_tall_recording_is_fitted_under_the_cards_height() {
+    // Catches: a full-page phone recording kept at its own height, past the 1600 px the
+    // card takes, called ready and then refused on upload.
+    let Some(ffmpeg) = ffmpeg() else {
+        eprintln!("skipped: ffmpeg not installed");
+        return;
+    };
+    let dir = scratch("tall");
+    let input = dir.join("phone.mp4");
+    assert!(Command::new(&ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=390x2400:rate=15"])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(&input)
+        .status()
+        .unwrap()
+        .success());
+    let (out, v) = run(&dir, ffmpeg.parent(), &[input.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let (w, h) = (v["film"]["width"].as_u64().unwrap(), v["film"]["height"].as_u64().unwrap());
+    assert!(h <= 1600 && h % 2 == 0 && w % 2 == 0, "{w}x{h}");
+    // The aspect is kept: 390x2400 scaled to fit 1600 tall is about 260 wide.
+    assert!((256..=262).contains(&w), "{w}x{h}");
+}
