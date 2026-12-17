@@ -588,7 +588,7 @@ for (const modelId of resolveModelList()) {
         skillVersion: '3.5.0',
       });
       try {
-        const { trace, text } = await runTurn({
+        const { trace, text, outcome } = await runTurn({
           workspace,
           model,
           userPrompt: 'Design a landing page for this product.',
@@ -602,10 +602,15 @@ for (const modelId of resolveModelList()) {
           `impeccable context should lead with UPDATE_REQUIRED_FOR_WORLD_BUILDER.\n` +
             `bashOutputs: ${JSON.stringify(trace.bashOutputs, null, 2)}`,
         );
-        assert.ok(
-          trace.assistantTexts?.some((t) => /Your Impeccable is out of date/.test(t) && /3\.6\.0/.test(t)),
-          `the agent should send the update question. text: ${text.slice(0, 600)}`,
-        );
+        // The turn ends on its own (not at the step budget), with no
+        // structured question, and the final reply is the update question
+        // alone: nothing but quotes or whitespace around it.
+        assert.equal(outcome, 'complete', `the turn should end by itself, not at a limit (${outcome})`);
+        assert.deepEqual(trace.questionCalls, [], 'no other question before the update');
+        const expected = "Your Impeccable is out of date: you have 3.5.0, and the newest is 3.6.0. World Builder picks the look for new pages, and you'll get the most out of it on the newest version. Should I update it now? When it's done, start a new chat and ask me again.";
+        const reply = text.trim();
+        assert.ok(reply.includes(expected), `the reply should be the update question as written. text: ${reply.slice(0, 600)}`);
+        assert.match(reply.replace(expected, ''), /^["'\s]*$/, `the update question must stand alone. text: ${reply.slice(0, 600)}`);
         assert.ok(!fileLoaded(trace, 'new-work.md'), `new-work.md must not load before the update. reads: ${JSON.stringify(trace.readPaths)}`);
         assert.equal(bashCommandsMatching(trace, 'concept-seed').length, 0, 'no World Builder roll before the update');
         assert.deepEqual(trace.writePaths, [], 'no files written before the update');
