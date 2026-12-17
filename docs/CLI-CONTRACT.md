@@ -3061,10 +3061,17 @@ object on stdout and exits 0 on success, 1 otherwise.
   moment, or a chapter after the end is `bad_chapter`. `--ship` is the approve
   button's label, 1 to 40 characters, `Looks right` by default.
 - **Film.** `<out>/<stem>.mp4`: H.264 (`libx264`, `yuv420p`), no audio,
-  `+faststart`, even dimensions, at most 1920 px wide and never upscaled. Over
-  50 MB it is encoded again at 1280 px wide with a higher quality factor; still
-  over is `convert_failed`. The result is probed and must be H.264 without
-  audio.
+  `+faststart`, even dimensions with square pixels, at most 1920 px wide and
+  1600 px tall, and never upscaled. No container metadata or chapters are
+  carried over from the recording (`-map_metadata -1 -map_chapters -1`), so
+  the only tag left is the muxer's encoder name. Over 50 MB it is encoded
+  again at 1280 px wide with a higher quality factor; still over is
+  `convert_failed`. The result is probed and must be H.264 without audio, and
+  then passes the Loop server's own admission check (one H.264 track,
+  `ftyp` and `moov` before `mdat`, no metadata beyond the encoder name, a
+  bounded sample table inside `mdat`, at most 2560 x 1600, 2:00 and 50 MB,
+  `moov` within the first 2 MiB); a film it refuses is `convert_failed`
+  naming the server's reason, and nothing is written.
 - **Poster.** `<out>/<stem>.png`, at most 1280 px wide, cut at the first
   chapter's time, and never earlier than one second in (a first frame is
   usually blank); one second in when there are no chapters.
