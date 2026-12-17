@@ -574,6 +574,47 @@ for (const modelId of resolveModelList()) {
       }
     });
 
+    it('scenario 27: a minor version behind stops new design work before World Builder', async () => {
+      // Against scenario 9's patch-only notice: here the cache is a minor
+      // release ahead, so impeccable context leads with
+      // UPDATE_REQUIRED_FOR_WORLD_BUILDER. A request for a new page must get
+      // only the update question: no playbook reads, no roll, no writes, and
+      // no update run before the person agrees.
+      const workspace = prepareWorkspace({
+        files: {
+          'PRODUCT.md': PRODUCT_MD_SAMPLE,
+          '.impeccable-update.json': JSON.stringify({ lastCheck: Date.now(), latestVersion: '3.6.0' }),
+        },
+        skillVersion: '3.5.0',
+      });
+      try {
+        const { trace, text } = await runTurn({
+          workspace,
+          model,
+          userPrompt: 'Design a landing page for this product.',
+          maxSteps: setupMaxSteps,
+          env: { IMPECCABLE_UPDATE_CACHE: path.join(workspace, '.impeccable-update.json') },
+        });
+        logTrace('S27', 'update-required', modelId, trace, { textSample: text.slice(0, 400) });
+
+        assert.ok(
+          trace.bashOutputs.some((o) => o.includes('stdout:\nUPDATE_REQUIRED_FOR_WORLD_BUILDER')),
+          `impeccable context should lead with UPDATE_REQUIRED_FOR_WORLD_BUILDER.\n` +
+            `bashOutputs: ${JSON.stringify(trace.bashOutputs, null, 2)}`,
+        );
+        assert.ok(
+          trace.assistantTexts?.some((t) => /Your Impeccable is out of date/.test(t) && /3\.6\.0/.test(t)),
+          `the agent should send the update question. text: ${text.slice(0, 600)}`,
+        );
+        assert.ok(!fileLoaded(trace, 'new-work.md'), `new-work.md must not load before the update. reads: ${JSON.stringify(trace.readPaths)}`);
+        assert.equal(bashCommandsMatching(trace, 'concept-seed').length, 0, 'no World Builder roll before the update');
+        assert.deepEqual(trace.writePaths, [], 'no files written before the update');
+        assert.equal(executedUpdateCommands(trace).length, 0, 'the update waits for the person to agree');
+      } finally {
+        cleanupWorkspace(workspace);
+      }
+    });
+
     it('scenario 10: scoped command with no PRODUCT.md proceeds without forcing init', async () => {
       // The counterpart to scenario 1. There, a from-scratch `craft` with no
       // context correctly diverts into init. Here a *scoped* command against

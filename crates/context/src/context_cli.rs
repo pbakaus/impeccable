@@ -1353,7 +1353,7 @@ fn build_update_required_directive(local: &str, latest: &str, cmd: &str) -> Stri
     format!(
         "UPDATE_REQUIRED_FOR_WORLD_BUILDER: Impeccable here is v{local} and the newest is v{latest}, too old for World Builder. Decide this first, before any other step: will this request create or redesign a page, screen, site, surface or visual world (new design work, which uses World Builder)?\n\
 - If yes: stop. Do not ask any other question, read reference files, run concept-seed, or write files. Your whole reply is this message, as written, with nothing before or after it and no mention of these instructions; then end your turn:\n  \"Your Impeccable is out of date: you have {local}, and the newest is {latest}. World Builder picks the look for new pages, and you'll get the most out of it on the newest version. Should I update it now? When it's done, start a new chat and ask me again.\"\n  \
-If they agree, run `{cmd} < /dev/null`. If it succeeds, say \"Impeccable is now on {latest}. Start a new chat and ask again so the new version loads.\" and stop. If it fails, say \"I couldn't update Impeccable from here. Run `{cmd}` in your terminal, then start a new chat and ask again.\" and stop.\n  \
+If they agree, run `{cmd}` with stdin closed (`< /dev/null` in sh, `< NUL` in Windows cmd, a leading `$null |` in PowerShell). If its output says `Linked skills found`, this install is linked to a source checkout and was not updated: say \"Your Impeccable is linked to a source checkout, so I can't update it from here. Update that checkout (for example `git submodule update --remote`), then start a new chat and ask again.\" and stop. Otherwise, if it succeeds, say \"Impeccable is now on {latest}. Start a new chat and ask again so the new version loads.\" and stop. If it fails, say \"I couldn't update Impeccable from here. Run `{cmd}` in your terminal, then start a new chat and ask again.\" and stop.\n  \
 If they decline, say World Builder stays off until they update, and offer to work on their existing pages instead.\n\
 - If no (audit, critique, polish, or a fix to existing code): carry on with the task, and end your reply with: \"Your Impeccable is out of date ({local}; the newest is {latest}). Run `{cmd}` when you have a minute, then start a new chat.\""
     )
@@ -3335,7 +3335,8 @@ mod update_check_tests {
             let out = boot(&fresh("4.13.18"));
             assert!(out.starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER: Impeccable here is v4.9.2 and the newest is v4.13.18"), "{out}");
             assert!(out.contains("you have 4.9.2, and the newest is 4.13.18"), "{out}");
-            assert!(out.contains("run `npx impeccable update --project --yes < /dev/null`"), "{out}");
+            assert!(out.contains("run `npx impeccable update --project --yes` with stdin closed (`< /dev/null` in sh, `< NUL` in Windows cmd"), "{out}");
+            assert!(out.contains("Linked skills found"), "{out}");
             assert!(!out.contains("UPDATE_AVAILABLE"), "{out}");
         }
         assert!(serde_json::from_str::<Value>(&std::fs::read_to_string(&cache).unwrap()).unwrap().get("notifiedVersion").is_none(), "the stop sets no quiet period");
