@@ -338,6 +338,9 @@ const cases = [
   ...[
     ['context-update-stable-unchanged-notice', { lastCheck: 0, latestVersion: '4.14.1' }],
     ['context-update-stable-unchanged-quiet', null],
+    // A minor version behind: the World Builder stop leads the output instead of
+    // the soft note at the end, and the cache gets no notified mark.
+    ['context-update-required-minor-behind', { lastCheck: 0, latestVersion: '4.15.0' }],
   ].map(([id, cache]) => ({
     id,
     verb: 'context',

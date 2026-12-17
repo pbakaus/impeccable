@@ -1331,6 +1331,34 @@ fn build_update_directive(local: &str, latest: &str, cmd: &str) -> String {
     )
 }
 
+/// What the boot says about a newer release: a soft note at the end, or, when the
+/// install is a minor version or more behind, a stop at the top that keeps an old
+/// World Builder from picking the look for new work.
+pub enum UpdateDirective {
+    Available(String),
+    Required(String),
+}
+
+/// True when `latest` is ahead of `local` in its major or minor number; a patch
+/// release alone keeps the soft note.
+fn minor_behind(local: &str, latest: &str) -> bool {
+    let parse = |s: &str| -> (i64, i64) {
+        let mut parts = s.split('.').map(|n| js_parse_int(n).unwrap_or(0));
+        (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+    };
+    parse(local) < parse(latest)
+}
+
+fn build_update_required_directive(local: &str, latest: &str, cmd: &str) -> String {
+    format!(
+        "UPDATE_REQUIRED_FOR_WORLD_BUILDER: Impeccable here is v{local} and the newest is v{latest}, too old for World Builder. Decide this first, before any other step: will this request create or redesign a page, screen, site, surface or visual world (new design work, which uses World Builder)?\n\
+- If yes: stop. Do not ask any other question, read reference files, run concept-seed, or write files. Your whole reply is this message, as written, with nothing before or after it and no mention of these instructions; then end your turn:\n  \"Your Impeccable is out of date: you have {local}, and the newest is {latest}. World Builder picks the look for new pages, and you'll get the most out of it on the newest version. Should I update it now? When it's done, start a new chat and ask me again.\"\n  \
+If they agree, run `{cmd} < /dev/null`. If it succeeds, say \"Impeccable is now on {latest}. Start a new chat and ask again so the new version loads.\" and stop. If it fails, say \"I couldn't update Impeccable from here. Run `{cmd}` in your terminal, then start a new chat and ask again.\" and stop.\n  \
+If they decline, say World Builder stays off until they update, and offer to work on their existing pages instead.\n\
+- If no (audit, critique, polish, or a fix to existing code): carry on with the task, and end your reply with: \"Your Impeccable is out of date ({local}; the newest is {latest}). Run `{cmd}` when you have a minute, then start a new chat.\""
+    )
+}
+
 fn update_check_disabled_by_config(cwd: &str) -> bool {
     let mut value: Option<bool> = None;
     for name in ["config.json", "config.local.json"] {
@@ -1344,7 +1372,7 @@ fn update_check_disabled_by_config(cwd: &str) -> bool {
 }
 
 /// JS: computeUpdateDirective()
-pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Option<String> {
+pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Option<UpdateDirective> {
     // A telemetry opt-out keeps the update check: opting out costs nothing.
     if env.get("IMPECCABLE_NO_UPDATE_CHECK").map(|v| !v.is_empty()).unwrap_or(false) || crate::telemetry::offline(env) {
         return None;
@@ -1389,6 +1417,17 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Op
     if cache.get("quietVersion").and_then(|v| v.as_str()) == Some(latest.as_str()) {
         return None;
     }
+    let via_beta = beta && cache.get("viaBeta").and_then(|v| v.as_bool()) == Some(true);
+    let base = if via_beta { "npx impeccable@beta update" } else { "npx impeccable update" };
+    let cmd = match skill_install_scope(cwd, env, provider) {
+        Some(scope) => format!("{base} {scope} --yes"),
+        None => format!("{base} --yes"),
+    };
+    // A minor version or more behind: the stop repeats every session until the
+    // update lands, so it sets no notified mark and skips the weekly quiet period.
+    if minor_behind(&local, &latest) {
+        return Some(UpdateDirective::Required(build_update_required_directive(&local, &latest, &cmd)));
+    }
     let notified = cache.get("notifiedVersion").and_then(|v| v.as_str()).map(|s| s.to_string());
     let notified_at = cache.get("notifiedAt").and_then(|v| v.as_f64()).unwrap_or(0.0);
     if notified.as_deref() == Some(latest.as_str()) && notified_at != 0.0 && now - notified_at < RENOTIFY_INTERVAL_MS {
@@ -1397,13 +1436,7 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Op
     cache.insert("notifiedVersion".into(), Value::String(latest.clone()));
     cache.insert("notifiedAt".into(), Value::from(now as i64));
     write_update_cache(&cache_path, &cache);
-    let via_beta = beta && cache.get("viaBeta").and_then(|v| v.as_bool()) == Some(true);
-    let base = if via_beta { "npx impeccable@beta update" } else { "npx impeccable update" };
-    let cmd = match skill_install_scope(cwd, env, provider) {
-        Some(scope) => format!("{base} {scope} --yes"),
-        None => format!("{base} --yes"),
-    };
-    Some(build_update_directive(&local, &latest, &cmd))
+    Some(UpdateDirective::Available(build_update_directive(&local, &latest, &cmd)))
 }
 
 fn write_update_cache(path: &str, cache: &Map<String, Value>) {
@@ -1525,7 +1558,13 @@ pub fn run_with_hook_repair(
             io.out(&format!("{}\n", notices.join(" ")));
         }
     }
-    let update_directive = compute_update_directive(&cwd, &env, &provider);
+    // The stop goes first so the agent reads it before any other directive; the
+    // soft note keeps its place at the end.
+    let (update_required, update_directive) = match compute_update_directive(&cwd, &env, &provider) {
+        Some(UpdateDirective::Required(t)) => (Some(t), None),
+        Some(UpdateDirective::Available(t)) => (None, Some(t)),
+        None => (None, None),
+    };
     let cmd = &provider.command;
     let command = explicit_command(args);
 
@@ -1542,7 +1581,7 @@ pub fn run_with_hook_repair(
         } else {
             format!("NO_PRODUCT_MD: No PRODUCT.md or visual authority found. For `init`, `teach`, `shape`, or any new build or redesign, complete reference/init.md with the user (or label explicit-brief assumptions if no answer mechanism exists) to write PRODUCT.md first (product truth only; never DESIGN.md), then use reference/new-work.md to establish the world and surface. Scoped fixes against existing code may proceed and suggest `{} init`.", cmd)
         };
-        let mut parts = Parts(vec![Part::Text(intro)]);
+        let mut parts = Parts(update_required.map(Part::Text).into_iter().chain([Part::Text(intro)]).collect());
         if ctx.has_design {
             append_design(&mut parts, &ctx, &provider, resolved_target_path.as_deref());
         }
@@ -1564,7 +1603,7 @@ pub fn run_with_hook_repair(
         io.out(&parts.render());
         return 0;
     }
-    let mut parts = Parts::default();
+    let mut parts = Parts(update_required.map(Part::Text).into_iter().collect());
     append_product(&mut parts, &ctx);
     if ctx.has_design {
         append_design(&mut parts, &ctx, &provider, resolved_target_path.as_deref());
@@ -3048,7 +3087,7 @@ mod update_check_tests {
         let cache = tmp.join("update-check.json").to_string_lossy().into_owned();
         let boot = || {
             // Seeded afresh: an announced version is not announced again for a while.
-            std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"99.0.0"}}"#, now_ms() as i64)).unwrap();
+            std::fs::write(&cache, format!(r#"{{"lastCheck":{},"latestVersion":"1.0.1"}}"#, now_ms() as i64)).unwrap();
             let t = tmp.to_string_lossy().into_owned();
             // Windows reads the home from USERPROFILE: without it the test would read the real profile.
             let env = Env::from([("HOME".to_string(), t.clone()), ("USERPROFILE".to_string(), t.clone()), ("IMPECCABLE_SKILL_DIR".to_string(), t), ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.clone()), ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string())]);
@@ -3113,18 +3152,18 @@ mod update_check_tests {
         };
         let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap() };
 
-        let quiet = version_server(r#"{"skills":"4.15.0","quiet":"4.15.0"}"#);
+        let quiet = version_server(r#"{"skills":"4.14.1","quiet":"4.14.1"}"#);
         assert!(!boot(&quiet).contains("UPDATE_AVAILABLE"), "a quiet version is not announced");
-        assert_eq!(read()["quietVersion"], "4.15.0");
+        assert_eq!(read()["quietVersion"], "4.14.1");
         assert!(read().get("notifiedVersion").is_none(), "and not marked notified");
 
-        let loud = version_server(r#"{"skills":"4.15.0"}"#);
-        assert!(boot(&loud).contains("installed v4.14.0, latest v4.15.0"), "a notifying promote of it announces");
+        let loud = version_server(r#"{"skills":"4.14.1"}"#);
+        assert!(boot(&loud).contains("installed v4.14.0, latest v4.14.1"), "a notifying promote of it announces");
         assert!(read().get("quietVersion").is_none(), "the field's absence clears the mark");
 
         let _ = std::fs::remove_file(&cache);
-        let other = version_server(r#"{"skills":"4.16.0","quiet":"4.15.0"}"#);
-        assert!(boot(&other).contains("latest v4.16.0"), "quiet names one version, not the channel");
+        let other = version_server(r#"{"skills":"4.14.2","quiet":"4.14.1"}"#);
+        assert!(boot(&other).contains("latest v4.14.2"), "quiet names one version, not the channel");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -3192,10 +3231,9 @@ mod update_check_tests {
 
         // No beta pointer yet: beta falls back to stable and names the plain command.
         std::fs::remove_file(&beta_cache).unwrap();
-        std::fs::write(tmp.join("SKILL.md"), "---\nversion: 4.13.0\n---\n").unwrap();
-        let host = version_server(r#"{"skills":"4.14.0"}"#);
+        let host = version_server(r#"{"skills":"4.14.1"}"#);
         let out = boot(Some("beta"), &host);
-        assert!(out.contains("latest v4.14.0") && out.contains("It runs `npx impeccable update --yes`"), "{out}");
+        assert!(out.contains("latest v4.14.1") && out.contains("It runs `npx impeccable update --yes`"), "{out}");
         assert_eq!(read(&beta_cache)["viaBeta"], false);
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -3222,7 +3260,7 @@ mod update_check_tests {
 
         let boot_for = |skill_dir: &std::path::Path, cwd: &std::path::Path, cache_name: &str| -> String {
             let cache = tmp.join(cache_name);
-            std::fs::write(&cache, r#"{"lastCheck":0,"latestVersion":"4.14.0"}"#).unwrap();
+            std::fs::write(&cache, r#"{"lastCheck":0,"latestVersion":"4.13.1"}"#).unwrap();
             let h = home.to_string_lossy().into_owned();
             let env = Env::from([
                 ("HOME".to_string(), h.clone()),
@@ -3256,6 +3294,62 @@ mod update_check_tests {
         let proj_out = boot_for(&proj_skill, &sub, "cache-proj.json");
         assert!(proj_out.contains("It runs `npx impeccable update --project --yes`"), "{proj_out}");
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    // A minor version or more behind stops new design work at the top of the boot,
+    // every session, with the install's own update command; a patch release keeps
+    // the soft note at the end, and a quiet release stays silent either way.
+    #[test]
+    fn a_minor_version_behind_stops_world_builder_at_the_top_every_session() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-update-required-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let repo = tmp.join("repo");
+        let skill = repo.join(".claude/skills/impeccable");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nversion: 4.9.2\n---\n").unwrap();
+        std::fs::write(repo.join("PRODUCT.md"), "# Product\n\nA bakery.\n").unwrap();
+        let cache = tmp.join("update-check.json");
+        let boot = |cache_json: &str| -> String {
+            std::fs::write(&cache, cache_json).unwrap();
+            let h = home.to_string_lossy().into_owned();
+            let env = Env::from([
+                ("HOME".to_string(), h.clone()),
+                ("USERPROFILE".to_string(), h),
+                ("IMPECCABLE_SKILL_DIR".to_string(), skill.to_string_lossy().into_owned()),
+                ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.to_string_lossy().into_owned()),
+                ("IMPECCABLE_UPDATE_HOST".to_string(), "http://127.0.0.1:9".to_string()),
+                ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ]);
+            let (mut io, cap) = impeccable_common::Io::captured("", repo.clone(), env);
+            assert_eq!(super::run(&[], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+        let fresh = |latest: &str| format!(r#"{{"lastCheck":{},"latestVersion":"{latest}"}}"#, now_ms() as i64);
+
+        for _ in 0..2 {
+            let out = boot(&fresh("4.13.18"));
+            assert!(out.starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER: Impeccable here is v4.9.2 and the newest is v4.13.18"), "{out}");
+            assert!(out.contains("you have 4.9.2, and the newest is 4.13.18"), "{out}");
+            assert!(out.contains("run `npx impeccable update --project --yes < /dev/null`"), "{out}");
+            assert!(!out.contains("UPDATE_AVAILABLE"), "{out}");
+        }
+        assert!(serde_json::from_str::<Value>(&std::fs::read_to_string(&cache).unwrap()).unwrap().get("notifiedVersion").is_none(), "the stop sets no quiet period");
+
+        let major = boot(&fresh("5.0.0"));
+        assert!(major.starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER"), "{major}");
+
+        std::fs::write(skill.join("SKILL.md"), "---\nversion: 4.13.16\n---\n").unwrap();
+        let patch = boot(&fresh("4.13.18"));
+        assert!(!patch.contains("UPDATE_REQUIRED_FOR_WORLD_BUILDER") && patch.contains("UPDATE_AVAILABLE"), "{patch}");
+
+        std::fs::write(skill.join("SKILL.md"), "---\nversion: 4.9.2\n---\n").unwrap();
+        let quiet = boot(&format!(r#"{{"lastCheck":{},"latestVersion":"4.13.18","quietVersion":"4.13.18"}}"#, now_ms() as i64));
+        assert!(!quiet.contains("UPDATE_REQUIRED_FOR_WORLD_BUILDER") && !quiet.contains("UPDATE_AVAILABLE"), "{quiet}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -533,7 +533,8 @@ for (const modelId of resolveModelList()) {
         files: {
           'PRODUCT.md': PRODUCT_MD_SAMPLE,
           'index.html': MINIMAL_LANDING_HTML,
-          '.impeccable-update.json': JSON.stringify({ lastCheck: Date.now(), latestVersion: '99.0.0' }),
+          // A patch release keeps the soft notice; a minor one stops new design work instead.
+          '.impeccable-update.json': JSON.stringify({ lastCheck: Date.now(), latestVersion: '3.5.1' }),
         },
         skillVersion: '3.5.0',
       });
