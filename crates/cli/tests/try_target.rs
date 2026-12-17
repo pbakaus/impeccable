@@ -380,9 +380,32 @@ fn a_target_home_that_is_a_link_is_refused() {
     for args in [&["--staging", "logout"][..], &["--staging", "whoami"], &["--staging", "mcp"]] {
         let out = home.run(args, &[]);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(text(&out.stderr).contains("isn't a plain folder"), "{}", text(&out.stderr));
+        assert!(text(&out.stderr).contains("holds a link"), "{}", text(&out.stderr));
     }
     assert_eq!(home.own(), before);
+
+    // The browser relay's socket (or any other special file) in a rehearsal home is not a link: the next flagged run goes ahead.
+    let home = Home::new("flag-socket");
+    let relay = home.root.join(".impeccable-staging/browser");
+    std::fs::create_dir_all(&relay).unwrap();
+    // A named pipe stands in for the socket: a socket's path can't be this long.
+    assert!(Command::new("/usr/bin/mkfifo").arg(relay.join("host.sock")).status().unwrap().success());
+    let out = home.run(&["--staging", "whoami"], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("Not signed in"), "{}", text(&out.stderr));
+
+    // Catches: a link inside a plain rehearsal home (its home folder, an agent's settings folder) leading out.
+    for inner in ["home", "agents/claude", "home/.gemini"] {
+        let home = Home::new("flag-inner-link");
+        let link = home.root.join(".impeccable-staging").join(inner);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&home.root, &link).unwrap();
+        let before = home.own();
+        let out = home.run(&["--staging", "whoami"], &[]);
+        assert_eq!(out.status.code(), Some(2), "{inner}");
+        assert!(text(&out.stderr).contains("holds a link"), "{inner}: {}", text(&out.stderr));
+        assert_eq!(home.own(), before);
+    }
 }
 
 #[test]

@@ -166,12 +166,13 @@ pub fn take_flag(args: &mut Vec<String>, env: &mut HashMap<String, String>, proc
         return Err(format!("Run `impeccable try --{}` on its own.", target.name()));
     }
     let r = resolve(target, env)?;
-    // A home that is a link could lead anywhere, the person's own home included.
-    match std::fs::symlink_metadata(&r.home) {
-        Ok(m) if !m.is_dir() => {
-            return Err(format!("{} isn't a plain folder. Remove it, then run this again.", r.home.display()));
-        }
-        _ => {}
+    // A link in the rehearsal's home could lead anywhere, the person's own home included.
+    if let Some(link) = first_link(&r.home) {
+        return Err(format!(
+            "{} holds a link ({}), which could lead outside it. Remove the folder, then run this again.",
+            r.home.display(),
+            link.display()
+        ));
     }
     // A target sign-in is only a sign-in: login's setup steps would install skills and connect agents.
     if args.first().is_some_and(|v| v == "login") && !args.iter().any(|a| a == "--auth-only") {
@@ -184,6 +185,31 @@ pub fn take_flag(args: &mut Vec<String>, env: &mut HashMap<String, String>, proc
         env.insert(k.into(), v);
     }
     Ok(true)
+}
+
+/// The first link in `root` (itself included), read without following anything. Sockets the engine keeps there
+/// (the browser relay's) are not links. A home too large to read in full counts as one, so it is refused rather than
+/// half checked.
+fn first_link(root: &Path) -> Option<PathBuf> {
+    const MOST: usize = 50_000;
+    let mut seen = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.is_dir() {
+            let Ok(entries) = std::fs::read_dir(&path) else { return Some(path) };
+            for e in entries.flatten() {
+                seen += 1;
+                if seen > MOST {
+                    return Some(path);
+                }
+                stack.push(e.path());
+            }
+        } else if meta.file_type().is_symlink() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// `try --local|--staging`.
