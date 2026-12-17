@@ -101,9 +101,10 @@ pub(crate) fn resolve(target: Target, env: &HashMap<String, String>) -> Result<R
     if !issuer_answers(&account) {
         return Err(NO_LOCAL.into());
     }
-    // The record's start-over page belongs to the stack it names, so only with that stack's account.
+    // Same stack, same port: the record's start-over page on any other port is another stack's.
+    let port = url::Url::parse(&account).ok().and_then(|u| u.port());
     let start_over = (recorded.as_deref() == Some(account.as_str()))
-        .then(|| record.as_ref()?["startOverUrl"].as_str().and_then(loopback_url).map(String::from))
+        .then(|| record.as_ref()?["startOverUrl"].as_str().and_then(loopback_url).filter(|u| u.port() == port).map(String::from))
         .flatten();
     Ok(Resolved { target, home, account, start_over })
 }
@@ -211,7 +212,7 @@ fn start(target: Target, io: &mut Io) -> Result<i32, String> {
     wipe(&r, &io.env)?;
     // 3. The scratch project, its MCP server on the same target.
     let exe = std::env::current_exe().map_err(|e| format!("Couldn't find this impeccable: {e}"))?;
-    let project = scratch_project(target, &exe)?;
+    let project = scratch_project(&r, &exe)?;
     match &login {
         Some(login) => io.out(&format!("Started over as {login}.\n")),
         None => io.out("Your Impeccable home for staging is fresh.\n"),
@@ -277,15 +278,21 @@ fn wipe(r: &Resolved, env: &HashMap<String, String>) -> Result<(), String> {
 }
 
 /// A new empty folder under the temporary folder, holding the MCP server entry for the target.
-fn scratch_project(target: Target, exe: &Path) -> Result<PathBuf, String> {
+/// Locally, the server is pinned to the stack started over on: the record moves when another stack starts over.
+fn scratch_project(r: &Resolved, exe: &Path) -> Result<PathBuf, String> {
+    let target = r.target;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("impeccable-try-{}-{stamp}-{}", target.name(), std::process::id()));
     std::fs::create_dir(&dir).map_err(|e| format!("Couldn't make the scratch project: {e}"))?;
-    let entry = json!({"mcpServers": {"impeccable": {
+    let mut server = json!({
         "type": "stdio",
         "command": exe.display().to_string(),
         "args": [format!("--{}", target.name()), "mcp"],
-    }}});
+    });
+    if target == Target::Local {
+        server["env"] = json!({ LOCAL_OVERRIDE: r.account });
+    }
+    let entry = json!({"mcpServers": {"impeccable": server}});
     std::fs::write(dir.join(".mcp.json"), format!("{}\n", serde_json::to_string_pretty(&entry).unwrap()))
         .map_err(|e| format!("Couldn't write the scratch project's MCP settings: {e}"))?;
     Ok(dir)

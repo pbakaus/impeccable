@@ -2,6 +2,9 @@
 //! against a fake local service. Every run checks that the person's own Impeccable home and coding-agent settings
 //! are byte for byte what they were.
 #![cfg(unix)]
+#[path = "../../account/tests/support/fake.rs"]
+#[allow(dead_code)]
+mod fake;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -81,6 +84,8 @@ impl Home {
             .env("IMPECCABLE_NO_BROWSER", "1")
             .env("IMPECCABLE_TELEMETRY_CHANNEL", "test")
             .env("CI", "1")
+            // The binary's own guard: no agent configuration under the test runner's real home.
+            .env("IMPECCABLE_TEST_REAL_HOME", std::env::var("HOME").unwrap_or_default())
             .current_dir(&self.root);
         for (k, v) in extra {
             cmd.env(k, v);
@@ -223,7 +228,8 @@ fn try_local_starts_over_wipes_only_its_own_home_and_opens_the_agent_on_the_targ
     let entry = &mcp["mcpServers"]["impeccable"];
     assert_eq!(entry["args"], serde_json::json!(["--local", "mcp"]));
     assert_eq!(entry["command"].as_str().map(PathBuf::from), Some(PathBuf::from(BIN).canonicalize().unwrap()));
-    assert!(entry.get("env").is_none(), "{mcp}");
+    // Catches: the scratch project's server following the record to another stack that starts over later.
+    assert_eq!(entry["env"], serde_json::json!({"IMPECCABLE_LOCAL_ACCOUNT_URL": format!("http://api.localhost:{}", service.port)}));
 
     // Catches: the agent started elsewhere, without the project's MCP server alone, or carrying the target's
     // variables into the person's own agent (whose hooks would then write with a rehearsal home).
@@ -269,6 +275,17 @@ fn a_local_target_needs_a_service_that_names_itself() {
     let out = home.run(&["try", "--local"], &[]);
     assert_eq!(out.status.code(), Some(1));
     assert!(service.start_overs().is_empty());
+
+    // Catches: a start-over page on another port (another stack's) trusted with this one's record.
+    let home = Home::new("local-other-port");
+    let service = Service::start(None, ok_start_over("1"));
+    home.write(
+        ".impeccable-local-stack.json",
+        &format!("{{\"accountUrl\":\"http://api.localhost:{}\",\"startOverUrl\":\"http://app.localhost:1/_dev/start-over\",\"pid\":1}}", service.port),
+    );
+    let out = home.run(&["try", "--local"], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("didn't record where to start over"), "{}", text(&out.stderr));
 
     // Catches: a record pointing anywhere but this machine.
     let home = Home::new("local-remote");
@@ -395,4 +412,83 @@ fn a_flagged_mcp_server_keeps_to_the_targets_home() {
     drop(stdin);
     child.wait().unwrap();
     assert_eq!(home.own(), before);
+}
+
+#[test]
+fn a_full_local_sign_in_with_background_work_on_lands_only_in_the_targets_home() {
+    let home = Home::new("flag-signin");
+    let service = fake::Fake::start();
+    // Someone whose own Claude Code and Codex settings live in moved folders, as many do.
+    let own_vars = [
+        ("IMPECCABLE_HOME", home.root.join(".impeccable")),
+        ("CLAUDE_CONFIG_DIR", home.root.join(".claude-b")),
+        ("CODEX_HOME", home.root.join(".codex")),
+    ];
+    let before = home.own();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(BIN);
+        cmd.args(args)
+            .env_clear()
+            .env("HOME", &home.root)
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", home.tmp())
+            .env("IMPECCABLE_LOCAL_ACCOUNT_URL", &service.url)
+            .env("IMPECCABLE_TELEMETRY_CHANNEL", "test")
+            // What only a release build does at a run's start (tidying engines in the home), switched on here.
+            .env("IMPECCABLE_FORCE_ENGINE_CONSOLIDATION", "1")
+            .env("IMPECCABLE_TEST_REAL_HOME", std::env::var("HOME").unwrap_or_default())
+            .current_dir(&home.root)
+            .stdin(std::process::Stdio::null());
+        for (k, v) in &own_vars {
+            cmd.env(k, v);
+        }
+        cmd
+    };
+    // No CI: the detached workers a real run starts are on.
+    let mut child = run(&["--local", "login", "--no-browser"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    fake::browser(url.trim());
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success(), "{}", text(&done.stderr));
+
+    // Catches: the sign-in kept anywhere but the target's home, or in the keychain.
+    let accounts = home.root.join(".impeccable-local/account");
+    let dir = std::fs::read_dir(&accounts).unwrap().flatten().next().unwrap().path();
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["backend"], "file", "{state}");
+    assert_eq!(state["signed_in"], true, "{state}");
+
+    let out = run(&["--local", "whoami", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["signed_in"], true, "{v}");
+    let out = run(&["--local", "context"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    // Workers the runs started finish in the background; give them time, then nothing of the person's own changed.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(home.own(), before);
+    // A fresh start: the target's home gone reads as signed out, not an error.
+    std::fs::remove_dir_all(home.root.join(".impeccable-local")).unwrap();
+    let out = run(&["--local", "whoami", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["signed_in"], false, "{v}");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(home.own(), before);
+}
+
+#[test]
+fn help_never_names_the_rehearsal_targets() {
+    let home = Home::new("help");
+    for args in [&["--help"][..], &["help"], &[]] {
+        let out = home.run(args, &[]);
+        let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        for word in ["--local", "--staging", " try "] {
+            assert!(!said.contains(word), "{args:?} names {word}: {said}");
+        }
+    }
 }
