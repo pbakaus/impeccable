@@ -187,7 +187,7 @@ pub fn take_flag(args: &mut Vec<String>, env: &mut HashMap<String, String>, proc
     Ok(true)
 }
 
-/// The first link in `root` (itself included), read without following anything. Sockets the engine keeps there
+/// The first link in `root` (itself included), symbolic or hard, read without following anything. Sockets the engine keeps there
 /// (the browser relay's) are not links. A home too large to read in full counts as one, so it is refused rather than
 /// half checked.
 fn first_link(root: &Path) -> Option<PathBuf> {
@@ -205,11 +205,23 @@ fn first_link(root: &Path) -> Option<PathBuf> {
                 }
                 stack.push(e.path());
             }
-        } else if meta.file_type().is_symlink() {
+        } else if meta.file_type().is_symlink() || shared(&meta) {
             return Some(path);
         }
     }
     None
+}
+
+/// A file with more than one name (a hard link), which could be one of the person's own files under another name.
+#[cfg(unix)]
+fn shared(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file() && meta.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn shared(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// `try --local|--staging`.

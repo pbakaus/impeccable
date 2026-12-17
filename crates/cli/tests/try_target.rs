@@ -394,6 +394,15 @@ fn a_target_home_that_is_a_link_is_refused() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("Not signed in"), "{}", text(&out.stderr));
 
+    // Catches: a hard link in the rehearsal home giving a flagged run one of the person's own files to read.
+    let home = Home::new("flag-hard-link");
+    let account = home.root.join(".impeccable-staging/account/x");
+    std::fs::create_dir_all(&account).unwrap();
+    std::fs::hard_link(home.root.join(".impeccable/account/abc/state.json"), account.join("state.json")).unwrap();
+    let out = home.run(&["--staging", "whoami"], &[]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("holds a link"), "{}", text(&out.stderr));
+
     // Catches: a link inside a plain rehearsal home (its home folder, an agent's settings folder) leading out.
     for inner in ["home", "agents/claude", "home/.gemini"] {
         let home = Home::new("flag-inner-link");
