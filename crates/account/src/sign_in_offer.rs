@@ -75,6 +75,18 @@ pub fn sign_in_offered_at_boot(io: &Io) -> bool {
     }
 }
 
+/// The last answer on file even past its day, for the CLI's own help (`plan_hint::last_known`):
+/// a lapsed one starts the background read `context` starts. Missing reads as closed and
+/// starts nothing, so a machine that never heard the answer stays as it was.
+pub(crate) fn offered_last_known(io: &Io) -> bool {
+    let Some(account) = open(&io.env) else { return false };
+    let Some((offered, fresh)) = cached(&account) else { return false };
+    if !fresh && may_read(&io.env, &io.cwd, &account) {
+        spawn_refresh(&account);
+    }
+    offered
+}
+
 /// Hidden verb `sign-in-offer-refresh`: one read of the service's answer, kept for the day.
 pub fn run_refresh(_args: &[String], io: &mut Io) -> i32 {
     match open(&io.env) {
@@ -144,7 +156,9 @@ fn spawn_refresh(account: &Account) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     impeccable_common::proc::detach(&mut cmd);
-    let _ = cmd.spawn();
+    // The protected spawn: on Windows a plain spawn inherits the caller's output pipes, so a
+    // script capturing `--help` would wait for this read.
+    let _ = impeccable_common::proc::spawn_worker(&mut cmd);
 }
 
 /// Boots that find a kept answer stale within this long of a started refresh start no other.
