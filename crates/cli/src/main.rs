@@ -12,7 +12,13 @@ use std::io::Write;
 use impeccable_common::Io;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // A hidden rehearsal target goes first, before anything reads the environment.
+    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    if let Err(e) = impeccable::take_target_flag(&mut args, &mut env) {
+        eprintln!("impeccable: {e}");
+        std::process::exit(2);
+    }
     let mut io = Io::stdio();
     // Only the open binary dispatches; a Pro build calls `run` directly.
     if impeccable::is_scan(&args, &io) {

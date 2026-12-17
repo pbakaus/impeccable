@@ -26,6 +26,19 @@ fn buffers_upload_json(args: &[String], io: &Io) -> bool {
 /// Route a CLI invocation using this build's hooks. Callers own stream flushing
 /// and process exit; registry registration is process-wide and idempotent.
 pub fn run(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
+    // A binary whose own entry didn't apply a hidden target flag gets it applied here.
+    let flagged;
+    let args = if args.first().is_some_and(|a| a == "--local" || a == "--staging") {
+        let mut owned = args.to_vec();
+        if let Err(e) = crate::try_target::take_flag(&mut owned, &mut io.env, true) {
+            io.err(&format!("impeccable: {e}\n"));
+            return 2;
+        }
+        flagged = owned;
+        &flagged[..]
+    } else {
+        args
+    };
     if buffers_upload_json(args, io) {
         let (mut capture, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
         std::mem::swap(&mut io.stdout, &mut capture.stdout);
@@ -148,6 +161,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             0
         }
         "motion-capture" => impeccable_browser::motion::run(rest, io),
+        // Hidden: a fresh person on a local or staging service (not in help or the contract).
+        "try" => crate::try_target::run(rest, io),
         "detect" => detect(rest, io, &engines, pack.rule_pack),
         "ignores" | "ignore" => impeccable_detect::run_ignores(rest, io),
         // Account sign-in. These never dispatch to the Pro engine.
@@ -737,6 +752,7 @@ const KNOWN_VERBS: &[&str] = &[
     "--version",
     "-v",
     "engine-probe",
+    "try",
     "motion-capture",
     "ignores",
     "ignore",

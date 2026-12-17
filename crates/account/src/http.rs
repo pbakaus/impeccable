@@ -408,6 +408,18 @@ pub fn valid_token(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
 }
 
+/// An agent for a loopback service other than the account service (a local
+/// dev server's own pages): loopback names only, no proxy, no redirects.
+pub fn loopback_agent(deadline: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .resolver(resolve_loopback)
+        .timeout_connect(deadline)
+        .timeout(deadline)
+        .user_agent(concat!("impeccable/", env!("CARGO_PKG_VERSION")))
+        .redirects(0)
+        .build()
+}
+
 /// Loopback rehearsal names resolve to loopback, without a resolver
 /// (RFC 6761 section 6.3); any other name is refused rather than looked up.
 fn resolve_loopback(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
