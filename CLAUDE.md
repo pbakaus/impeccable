@@ -86,6 +86,19 @@ Impeccable writes files into user projects, so a released version has to cope wi
 
 **`doctor` is a utility command, not a design command.** It follows the `hooks` and `pin` pattern (a line in SKILL.src.md plus `reference/doctor.md`), not the Commands-table pattern. It is deliberately **not** in `IMPECCABLE_SUB_COMMANDS`, `command-metadata.json`, `SKILL_CATEGORIES`, or the `pin` verb's valid-command list, and it does not count toward the 24. Keep maintenance tooling out of the design menu.
 
+### Feature minimum versions
+
+A feature can refuse to run on an install that is too old for it. The feature's code carries its name; the minimum version comes from the server, because an old install cannot know a minimum raised after it shipped. Below the minimum, the feature stops and the agent asks the person to update.
+
+- **Where the numbers live.** impeccable-site's `min-versions.json` (for example `{"world-builder": "4.11.0"}`) is served as `minVersions` on `/api/version`; `docs/PUBLISHED-SKILL.md` there covers editing it. No file, or no entry for a feature, means that feature is not gated.
+- **How the engine reads them.** The daily update check in `compute_update_directive` (`crates/context/src/context_cli.rs`) caches the object in the update cache beside `latestVersion`, and every later answer replaces it. Code reads one feature's minimum with `feature_min(&cache, FEATURE)`. Nothing is fetched when the feature runs.
+- **World Builder is the first gated feature** (`WORLD_BUILDER = "world-builder"`). Below its minimum, `impeccable context` prints `UPDATE_REQUIRED_FOR_WORLD_BUILDER` as its first part, every session, with no weekly quiet period, and a quiet release does not silence it: new design work stops before any other question with a fixed update question, and other commands finish and end with an update note. `concept-seed` also refuses to roll (`world_builder_refusal`, exit 1), for agents that skimmed the boot. Setup step 1 in `SKILL.src.md` tells the agent to send only that message.
+- **Gating another feature.** Add a name constant beside `WORLD_BUILDER`; where the feature starts, check `feature_min` and refuse with the same update question; add oracle cases below and at the minimum; document the refusal in `docs/CLI-CONTRACT.md`. Add the site entry only after an engine and skill release with the check is out.
+- **Rules.**
+  - A minimum is never above the newest released version. The site build refuses one, and the engine skips the stop when nothing newer exists, so nobody is stranded.
+  - Every switch that turns the update check off (`IMPECCABLE_NO_UPDATE_CHECK`, `IMPECCABLE_OFFLINE`, `updateCheck: false`) turns the gates off too.
+  - Installs from before a feature's check shipped do not stop; they only see the usual update note. A minimum reaches people once they have updated past the release that added the check.
+
 ## Repo split: public product vs private service (impeccable-site)
 
 As of v4 the repo holds only the open-source product layer: the skill, CLI, extension, their tests, and the build that generates provider outputs. Everything service-side lives in the private repo `pbakaus/impeccable-site` (checked out at `~/code/impeccable-site`): the impeccable.style site, the review labs, the concept/composition catalogs and reviews, the world-card image pipeline and R2 publish, the Cloudflare Pages Functions (including `/api/roll` and `/api/chosen`), and `docs/WORLD-CATALOG-AUTHORING.md`.

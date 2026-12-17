@@ -913,6 +913,12 @@ pub fn run_with_roll(args: &[String], io: &mut Io, auth_roll: Option<AuthRoll<'_
         });
         return 0;
     }
+    // Below World Builder's minimum version no roll is made: the agent asks to
+    // update instead (the boot says so first; this catches an agent that skimmed).
+    if let Some(refusal) = crate::context_cli::world_builder_refusal(&env, &cwd) {
+        io.out(&refusal);
+        return 1;
+    }
     let ctx = load_context(&cwd, &TargetOptions::default(), &env);
     if !ctx.has_product {
         io.out("NO_PRODUCT_MD: the dice stay in the cup until product truth exists. Complete the init ask round and write PRODUCT.md first (reference/init.md), then re-run this exact command. Challengers fuse their form with facts from PRODUCT.md; without it every direction is ungrounded.\n");

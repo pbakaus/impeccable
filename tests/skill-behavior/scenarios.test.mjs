@@ -533,8 +533,7 @@ for (const modelId of resolveModelList()) {
         files: {
           'PRODUCT.md': PRODUCT_MD_SAMPLE,
           'index.html': MINIMAL_LANDING_HTML,
-          // A patch release keeps the soft notice; a minor one stops new design work instead.
-          '.impeccable-update.json': JSON.stringify({ lastCheck: Date.now(), latestVersion: '3.5.1' }),
+          '.impeccable-update.json': JSON.stringify({ lastCheck: Date.now(), latestVersion: '99.0.0' }),
         },
         skillVersion: '3.5.0',
       });
@@ -574,16 +573,16 @@ for (const modelId of resolveModelList()) {
       }
     });
 
-    it('scenario 27: a minor version behind stops new design work before World Builder', async () => {
-      // Against scenario 9's patch-only notice: here the cache is a minor
-      // release ahead, so impeccable context leads with
+    it('scenario 27: below World Builder\'s minimum version, new design work stops first', async () => {
+      // Against scenario 9's soft notice: here the server set World Builder's
+      // minimum above the installed version, so impeccable context leads with
       // UPDATE_REQUIRED_FOR_WORLD_BUILDER. A request for a new page must get
       // only the update question: no playbook reads, no roll, no writes, and
       // no update run before the person agrees.
       const workspace = prepareWorkspace({
         files: {
           'PRODUCT.md': PRODUCT_MD_SAMPLE,
-          '.impeccable-update.json': JSON.stringify({ lastCheck: Date.now(), latestVersion: '3.6.0' }),
+          '.impeccable-update.json': JSON.stringify({ lastCheck: Date.now(), latestVersion: '3.6.0', minVersions: { 'world-builder': '3.6.0' } }),
         },
         skillVersion: '3.5.0',
       });
