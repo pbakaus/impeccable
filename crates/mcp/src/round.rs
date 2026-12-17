@@ -1619,11 +1619,12 @@ impl Watching {
                     return EagerStudio::Reuse(inner.rounds[pos].token, pub_art.id.clone(), pub_art.url.clone());
                 }
             }
-            // A publish still running with this content, or with content not known yet (a deferred one).
-            let in_flight = slots.iter().any(|&i| {
-                matches!(inner.rounds[i].studio, StudioState::Publishing)
-                    && inner.rounds[i].content_fingerprint.as_deref().is_none_or(|fp| fp == content_fingerprint)
-            });
+            // A publish still running with this content in any record, or a deferred one (content not known until
+            // it finishes) in the newest record. An older deferred publish is not waited on: newer content has
+            // superseded it, and a stalled one must not hold every later repost back.
+            let publishing = |i: usize| matches!(inner.rounds[i].studio, StudioState::Publishing);
+            let in_flight = slots.iter().any(|&i| publishing(i) && inner.rounds[i].content_fingerprint.as_deref() == Some(content_fingerprint))
+                || slots.first().is_some_and(|&i| publishing(i) && inner.rounds[i].content_fingerprint.is_none());
             if in_flight {
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 if !remaining.is_zero() {
@@ -1811,6 +1812,41 @@ impl Watching {
                 pub_art.claimed = false;
                 self.changed.notify_all();
             }
+        }
+    }
+
+    /// A deferred publish in flight for a slot, its content not known until it finishes (what a late-picture round's
+    /// final shot starts).
+    #[cfg(test)]
+    fn deferred_publishing_for_test(&self, question_key: &str, payload: &str, look_ids: &[String], started_as: Option<u64>) -> u64 {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.next += 1;
+        let token = inner.next;
+        inner.rounds.push(Tracked {
+            token,
+            card_id: None,
+            question_key: Some(question_key.into()),
+            payload: payload.into(),
+            folder_pin: None,
+            expected_look_ids: look_ids.to_vec(),
+            content_fingerprint: None,
+            started_as,
+            workspace: None,
+            looks: Vec::new(),
+            reported_unscoped: false,
+            studio: StudioState::Publishing,
+        });
+        token
+    }
+
+    /// A newer finished-but-empty record for the slot with known content (a later post of other content).
+    #[cfg(test)]
+    fn mark_newer_for_test(&self, question_key: &str, payload: &str, look_ids: &[String], started_as: Option<u64>, fp: &str) {
+        let token = self.deferred_publishing_for_test(question_key, payload, look_ids, started_as);
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = inner.rounds.iter_mut().find(|r| r.token == token) {
+            r.content_fingerprint = Some(fp.into());
+            r.studio = StudioState::None;
         }
     }
 
@@ -3013,8 +3049,26 @@ mod tests {
         watch.finish_studio(x, Some(("art-x".into(), "https://app.impeccable.style/a/x".into())), Some("fp-x".into()));
         assert_eq!(eager("fp-x"), EagerStudio::Reuse(x, "art-x".into(), "https://app.impeccable.style/a/x".into()));
         // New content Z is still published fresh.
-        assert!(matches!(eager("fp-z"), EagerStudio::Publish(_)));
+        let EagerStudio::Publish(z) = eager("fp-z") else { panic!("Z is new content") };
         watch.finish_studio(y, None, None);
+        watch.finish_studio(z, None, None);
+
+        // A deferred publish (content not known until it finishes) is waited on while it is the newest record...
+        let late = Watching::default();
+        let deferred = late.deferred_publishing_for_test("qk", "round/payload.json", &ids, Some(1));
+        let eager_late = |fp: &str| {
+            late.begin_or_reuse_eager(Some("qk"), "round/payload.json", None, &ids, fp, Some(1), None, std::time::Duration::ZERO)
+        };
+        assert_eq!(eager_late("fp-x"), EagerStudio::Skip, "the newest record's deferred publish may be this content");
+        // ...but a stalled one that newer content superseded never holds a changed repost back (an older record with
+        // unknown content is not a match).
+        let late = Watching::default();
+        let _stalled = late.deferred_publishing_for_test("qk", "round/payload.json", &ids, Some(1));
+        late.mark_newer_for_test("qk", "round/payload.json", &ids, Some(1), "fp-x");
+        let eager_late = |fp: &str| {
+            late.begin_or_reuse_eager(Some("qk"), "round/payload.json", None, &ids, fp, Some(1), None, std::time::Duration::ZERO)
+        };
+        assert!(matches!(eager_late("fp-y"), EagerStudio::Publish(_)), "a stalled older deferred publish must not block");
     }
 
     #[test]
