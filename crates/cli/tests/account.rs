@@ -2384,3 +2384,30 @@ fn login_records_the_answers_a_person_gave_their_agent_and_signs_in_to_nothing()
     assert_eq!(code, Some(0), "{err}");
     assert!(impeccable_account::uploads::is_declined(&account, impeccable_account::uploads::Kind::Setup));
 }
+
+#[test]
+fn login_and_pro_say_what_a_paid_plan_adds() {
+    // Catches (REN-4291): a paid sign-in ending without the plan's news, the pro verb not leading with it, or a
+    // Free read saying anything new.
+    let fake = Fake::start();
+    let env = env_with_path(&fake.env("cli-news"));
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    let paid = SETUP.replace(r#""tier": "free""#, r#""tier": "pro""#).replacen(
+        r#""next": "#,
+        r#""news": [{ "id": "worlds", "name": "Worlds", "say": "Give this app a look" }, { "id": "foundations", "name": "Foundations", "say": "What is this app missing?" }], "next": "#,
+        1,
+    );
+    fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], paid);
+    let (_, err) = login_output(&env, &home);
+    assert!(
+        err.contains("New in your Impeccable. Say any of these to your agent:\n  Worlds       \"Give this app a look\"\n  Foundations  \"What is this app missing?\"\n"),
+        "{err}"
+    );
+    let pro = String::from_utf8(impeccable(&env, &["pro"]).current_dir(&home).output().unwrap().stdout).unwrap();
+    assert!(pro.starts_with("New in your Impeccable."), "{pro}");
+    assert!(pro.contains("  login "), "{pro}");
+
+    fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], SETUP);
+    let (_, err) = login_output(&env, &home);
+    assert!(!err.contains("New in your Impeccable"), "{err}");
+}
