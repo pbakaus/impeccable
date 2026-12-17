@@ -247,6 +247,53 @@ pub(crate) fn lines_for(v: &Value, env: Option<&std::collections::HashMap<String
     out
 }
 
+/// What the plan adds, as the service lists it (`news`): each name with the words that use it. Empty on Free, or
+/// from a service that doesn't send the list.
+fn news_rows(v: &Value) -> Vec<(String, String)> {
+    v["news"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            let name = n["name"].as_str().map(clean).filter(|s| !s.is_empty())?;
+            let say = n["say"].as_str().map(clean).filter(|s| !s.is_empty())?;
+            Some((name.to_string(), format!("\"{say}\"")))
+        })
+        .collect()
+}
+
+/// "New in your Impeccable" as plain lines, for an agent, a pipe or `impeccable pro`; None when there is nothing new.
+pub fn news_text(v: &Value) -> Option<String> {
+    let rows = news_rows(v);
+    if rows.is_empty() {
+        return None;
+    }
+    let width = rows.iter().map(|(n, _)| n.chars().count()).max().unwrap_or(0);
+    let mut out = String::from("New in your Impeccable. Say any of these to your agent:\n");
+    for (name, say) in &rows {
+        out.push_str(&format!("  {name}{}  {say}\n", " ".repeat(width - name.chars().count())));
+    }
+    Some(out)
+}
+
+/// Login's last block (REN-4291): what the plan adds, at a terminal as a summary under "You're signed in", else as
+/// plain lines on stderr beside login's other words, where the agent that ran login reads them.
+pub fn print_news(io: &mut Io, v: &Value) {
+    let rows = news_rows(v);
+    if rows.is_empty() {
+        return;
+    }
+    if let Some(steps) = impeccable_common::steps::Steps::new(io) {
+        let rows: Vec<(&str, String)> = rows.iter().map(|(n, s)| (n.as_str(), s.clone())).collect();
+        steps.summary(io, "New in your Impeccable", &rows);
+        steps.details(io, &["Say any of these to your agent.".to_string()]);
+        return;
+    }
+    if let Some(text) = news_text(v) {
+        io.err(&format!("\n{text}"));
+    }
+}
+
 /// The `current` project's line, when the service knows this folder.
 fn project_line(v: &Value) -> Option<String> {
     let p = v["projects"].as_array()?.iter().find(|p| p["current"] == true)?;
