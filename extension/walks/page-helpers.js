@@ -8,81 +8,13 @@ function clickByText(wanted, opts) {
   const hoverable = `${clickable}, h1, h2, h3, h4, h5, h6, p, li, figure, figcaption, img, video, [aria-label], [title]`;
   const w = globalThis;
   const doc = w.document;
-  const every = [], roots = [];
-  const walk = (root) => {
-    for (const el of Array.prototype.slice.call(root.querySelectorAll?.("*") ?? [])) {
-      every.push(el);
-      if (el.shadowRoot?.querySelectorAll) {
-        roots.push(el.shadowRoot);
-        walk(el.shadowRoot);
-      }
-    }
-  };
-  walk(doc);
-  let order;
-  const all = (sel) => {
-    let found = Array.prototype.slice.call(doc.querySelectorAll(sel));
-    if (roots.length === 0)
-      return found;
-    for (const root of roots)
-      found = found.concat(Array.prototype.slice.call(root.querySelectorAll(sel)));
-    order ??= new Map(every.map((el, i) => [el, i]));
-    return found.sort((a, b) => order.get(a) - order.get(b));
-  };
-  const encloses = (a, b) => {
-    if (!roots.length)
-      return !!a?.contains?.(b);
-    for (let n = b;n; n = n.assignedSlot ?? n.parentElement ?? n.getRootNode?.().host)
-      if (n === a)
-        return true;
-    return false;
-  };
-  const hitAt = (el, x, y) => {
-    const root = roots.length ? el.getRootNode?.() : undefined;
-    return root?.host && root.elementFromPoint ? root.elementFromPoint(x, y) : doc.elementFromPoint ? doc.elementFromPoint(x, y) : null;
-  };
-  let active = doc.activeElement ?? null;
-  while (active?.shadowRoot?.activeElement)
-    active = active.shadowRoot.activeElement;
   const norm = (s) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
   const stop = ["the", "a", "an", "button", "link", "in", "on", "header", "footer", "nav", "menu", "at", "top", "of", "to"];
   const carts = (x) => /^(?:baskets?|bags?|carts?|trolleys?)$/.test(x) ? "(?:baskets?|bags?|carts?|trolleys?)" : x;
-  const modals = all(':modal, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]').filter((el) => {
-    const modal = el.tagName.toLowerCase() === "dialog" || el.getAttribute("aria-modal") === "true" && /^(?:alert)?dialog$/.test(el.getAttribute("role") ?? "");
-    const r = el.getBoundingClientRect();
-    const style = typeof w.getComputedStyle === "function" ? w.getComputedStyle(el) : null;
-    return modal && r.width >= 2 && r.height >= 2 && (!style || style.visibility !== "hidden" && style.display !== "none");
-  });
-  const focusedModals = modals.filter((el) => active && encloses(el, active));
-  const modal = focusedModals[focusedModals.length - 1] ?? modals[modals.length - 1];
-  let within = null;
-  if (opts?.within) {
-    try {
-      const page = doc.querySelectorAll(opts.within), named = page.length ? Array.prototype.slice.call(page) : all(opts.within);
-      within = named.length === 1 ? named[0] : null;
-    } catch {
-      within = null;
-    }
-  }
-  if (modal)
-    within = modal;
-  const heard = norm(wanted).split(" ");
-  const countOf = (x) => ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"].indexOf(x) + 1 || (/^(?:[1-9]|10)(?:st|nd|rd|th)$/.test(x) ? parseInt(x, 10) : 0);
-  const countAt = heard.findIndex((x) => countOf(x) > 0), [prevWord, nextWord] = [heard[countAt - 1], heard[countAt + 1]];
-  const countNames = [prevWord && stop.indexOf(prevWord) === -1 ? `${prevWord} ${heard[countAt]}` : "", nextWord && stop.indexOf(nextWord) === -1 ? `${heard[countAt]} ${nextWord}` : ""].filter((pair) => pair !== "");
-  const namesCount = (el) => {
-    const caption = el.tagName.toLowerCase() === "input" && /^(?:submit|reset|button)$/i.test(el.getAttribute("type") ?? "") ? el.value ?? "" : "";
-    const name = ` ${norm(`${el.innerText || el.textContent || ""} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${el.getAttribute("alt") ?? ""} ${caption} ${Array.prototype.map.call(el.labels ?? [], (l) => l.textContent ?? "").join(" ")}`)} `;
-    if (!countNames.some((pair) => name.indexOf(` ${pair} `) !== -1))
-      return false;
-    const b = el.getBoundingClientRect(), style = w.getComputedStyle?.(el);
-    return b.width >= 2 && b.height >= 2 && style?.visibility !== "hidden" && (!within?.contains || within === el || encloses(within, el));
-  };
-  const nth = countAt !== -1 && heard.filter((x) => stop.indexOf(x) === -1).length > 1 && !all(`${opts?.any ? hoverable : clickable}, img[alt]`).some(namesCount) ? countOf(heard[countAt]) : 0;
-  const spoken = nth ? heard.filter((_, i) => i !== countAt) : heard, nextTo = / (?:next to|beside) /.test(` ${spoken.join(" ")} `);
+  const spoken = norm(wanted).split(" "), nextTo = / (?:next to|beside) /.test(` ${spoken.join(" ")} `);
   const lookAt = spoken.findIndex((x, i) => i > 0 && /^(?:for|under|in|inside|within|on|of)$/.test(x) && spoken.slice(0, i).some((y) => stop.indexOf(y) === -1));
   const colour = (i) => (lookAt === -1 || i < lookAt) && /^(?:white|black|grey|gray|blue|red|green|yellow|orange|pink|purple|brown|beige|navy|silver|gold)$/.test(spoken[i]);
-  const shownNames = spoken.some((_, i) => colour(i)) ? all(clickable).map((el) => ` ${norm(`${el.innerText ?? el.textContent ?? ""} ${el.getAttribute("aria-label") ?? ""}`)} `) : [];
+  const shownNames = spoken.some((_, i) => colour(i)) ? Array.prototype.map.call(doc.querySelectorAll(clickable), (el) => ` ${norm(`${el.innerText ?? el.textContent ?? ""} ${el.getAttribute("aria-label") ?? ""}`)} `) : [];
   const looks = (i) => colour(i) && !(i + 1 < spoken.length && shownNames.some((n) => n.includes(` ${spoken[i]} ${spoken[i + 1]} `)));
   const lookOnly = /\b(?:buttons?|btn|icons?)\b/i.test(wanted) && !/\b(?:swatch(?:es)?|colou?rs?|options?|variants?|shades?)\b/i.test(wanted) && spoken.some((x, i) => !looks(i) && (lookAt === -1 || i < lookAt) && stop.indexOf(x) === -1);
   const said = lookOnly ? spoken.map((x, i) => looks(i) ? "" : x) : spoken;
@@ -93,6 +25,14 @@ function clickByText(wanted, opts) {
   const placeOnly = new Set(lookAt === -1 ? [] : spoken.slice(lookAt + 1).filter((x) => said.indexOf(x) === -1 || said.indexOf(x) > lookAt));
   if (words.length === 0 && !wantsMenu)
     return null;
+  const modals = Array.prototype.slice.call(doc.querySelectorAll(':modal, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')).filter((el) => {
+    const modal = el.tagName.toLowerCase() === "dialog" || el.getAttribute("aria-modal") === "true" && /^(?:alert)?dialog$/.test(el.getAttribute("role") ?? "");
+    const r = el.getBoundingClientRect();
+    const style = typeof w.getComputedStyle === "function" ? w.getComputedStyle(el) : null;
+    return modal && r.width >= 2 && r.height >= 2 && (!style || style.visibility !== "hidden" && style.display !== "none");
+  });
+  const focusedModals = modals.filter((el) => doc.activeElement && el.contains?.(doc.activeElement));
+  const modal = focusedModals[focusedModals.length - 1] ?? modals[modals.length - 1];
   const beside = (el) => {
     if (!wantsBeside || el.getAttribute("aria-label") || el.getAttribute("title"))
       return "";
@@ -102,7 +42,7 @@ function clickByText(wanted, opts) {
     const gap = (b) => Math.max(0, b.left - r.left - r.width, r.left - b.left - b.width) + Math.max(0, b.top - r.bottom, r.top - b.bottom);
     return [el.previousElementSibling, el.nextElementSibling].filter((n) => !!n && (n.textContent ?? "").length <= 80).map((n) => ({ t: norm(n.innerText || n.textContent || ""), d: gap(n.getBoundingClientRect()) })).filter((n) => n.t && n.t.length <= 40).sort((a, b) => a.d - b.d)[0]?.t ?? "";
   };
-  const informal = every.filter((el) => {
+  const informal = Array.prototype.slice.call(doc.querySelectorAll("*")).filter((el) => {
     const worded = !!(el.textContent || el.innerText || "").trim();
     if (!worded && !wantsBeside)
       return false;
@@ -115,18 +55,18 @@ function clickByText(wanted, opts) {
     const box = el;
     return !opts?.any && typeof box.matches === "function" && !box.matches(clickable.replace(', [tabindex]:not([tabindex="-1"])', "")) && !!box.querySelector?.(clickable);
   };
-  const semantic = all(opts?.any ? `${hoverable}${opts.files ? ", div, section" : ""}` : clickable).filter((el) => !pane(el));
+  const semantic = Array.prototype.slice.call(doc.querySelectorAll(opts?.any ? `${hoverable}${opts.files ? ", div, section" : ""}` : clickable)).filter((el) => !pane(el));
   const visible = [...new Set([...semantic, ...informal])].filter((el) => {
     const style = w.getComputedStyle?.(el);
-    return (!modal || encloses(modal, el)) && style?.visibility !== "hidden" && style?.visibility !== "collapse" && style?.display !== "none";
+    return (!modal || !!modal.contains?.(el)) && style?.visibility !== "hidden" && style?.visibility !== "collapse" && style?.display !== "none";
   });
   const carries = (el) => [el.getAttribute("aria-label") ?? "", el.innerText || el.textContent || ""].some((n) => norm(n) === words.join(" "));
   const labelsOf = (el) => Array.prototype.slice.call(el.labels ?? []);
   const inside = (owner, hit) => {
-    if (hit !== owner && !encloses(owner, hit))
+    if (hit !== owner && !owner.contains?.(hit))
       return false;
     const inner = opts?.any ? null : hit.closest?.(clickable);
-    return !inner || inner === owner || inner === owner.control || !encloses(owner, inner);
+    return !inner || inner === owner || inner === owner.control || !owner.contains?.(inner);
   };
   const reach = (el) => {
     if (!doc.elementFromPoint)
@@ -136,7 +76,7 @@ function clickByText(wanted, opts) {
       const boxes = [...Array.prototype.slice.call(by.getClientRects?.() ?? []), by.getBoundingClientRect()].filter((q) => q.width > 0 && q.height > 0);
       for (const q of boxes)
         for (const x of [q.left + q.width / 2, q.left + Math.min(8, q.width / 4)]) {
-          const y = q.top + q.height / 2, hit = hitAt(el, x, y);
+          const y = q.top + q.height / 2, hit = doc.elementFromPoint(x, y);
           if (hit && (inside(el, hit) || labels.some((l) => inside(l, hit))))
             return { x: Math.round(x), y: Math.round(y) };
         }
@@ -144,7 +84,7 @@ function clickByText(wanted, opts) {
     return null;
   };
   const distinct = (pool) => pool.filter((el) => !informal.includes(el) || !pool.some((child) => {
-    if (child === el || !encloses(el, child) || norm(child.innerText || child.textContent || "") !== norm(el.innerText || el.textContent || ""))
+    if (child === el || !el.contains?.(child) || norm(child.innerText || child.textContent || "") !== norm(el.innerText || el.textContent || ""))
       return false;
     if (carries(el) && !carries(child))
       return false;
@@ -152,10 +92,21 @@ function clickByText(wanted, opts) {
     return rect.width >= 2 && rect.height >= 2 && !!reach(child);
   }));
   const candidates = distinct(visible);
+  let within = null;
+  if (opts?.within) {
+    try {
+      const all = doc.querySelectorAll(opts.within);
+      within = all.length === 1 ? all[0] : null;
+    } catch {
+      within = null;
+    }
+  }
   let best = null;
+  if (modal)
+    within = modal;
   const asked = words.join(" ");
   const fullyNamed = candidates.some((el) => {
-    if (within?.contains && !encloses(within, el) && within !== el)
+    if (within?.contains && !within.contains(el) && within !== el)
       return false;
     const r = el.getBoundingClientRect();
     return r.width >= 2 && r.height >= 2 && (norm(el.innerText || el.textContent || "") === asked || norm(el.getAttribute("aria-label") ?? "") === asked);
@@ -193,14 +144,14 @@ function clickByText(wanted, opts) {
     return form && !form.querySelector?.('main, header, [role="main"], [role="banner"]') ? form : null;
   };
   const asksSubmit = wantsButton || wantsIcon;
-  const typing = asksSubmit && entry(active) ? formOf(active) : null;
+  const typing = asksSubmit && entry(doc.activeElement) ? formOf(doc.activeElement) : null;
   const submitIn = (form, e) => !!form && ownerOf(e) === form && (e.tagName.toLowerCase() === "button" ? /^(?:submit)?$/i.test(e.getAttribute("type") ?? "") : e.tagName.toLowerCase() === "input" && /^(?:submit|image)$/i.test(e.getAttribute("type") ?? ""));
   const sends = (e) => submitIn(typing, e);
   const nextAt = spoken.findIndex((x, i) => x === "next" && spoken[i + 1] === "to" || x === "beside");
   const after = nextAt === -1 ? [] : spoken.slice(nextAt + (spoken[nextAt] === "next" ? 2 : 1)), upTo = after.findIndex((x) => /^(?:in|inside|within|on|under|of|for)$/.test(x));
   const anchor = (upTo === -1 ? after : after.slice(0, upTo)).filter((x) => stop.indexOf(x) === -1 && !SHAPE.test(x) && !/^(?:box|field|input|bar)$/.test(x));
   const holds = (f) => ` ${norm(`${f.value ?? ""} ${f.getAttribute("aria-label") ?? ""} ${f.getAttribute("title") ?? ""} ${f.getAttribute("placeholder") ?? ""} ${Array.prototype.map.call(f.labels ?? [], (l) => l.textContent ?? "").join(" ")}`)} `;
-  const boxes = anchor.length === 0 || !asksSubmit ? [] : all("input, textarea").filter((f) => {
+  const boxes = anchor.length === 0 || !asksSubmit ? [] : Array.prototype.slice.call(doc.querySelectorAll("input, textarea")).filter((f) => {
     const b = f.getBoundingClientRect();
     return entry(f) && !/password/i.test(`${f.getAttribute("type") ?? ""} ${f.getAttribute("autocomplete") ?? ""}`) && !/(?:^|\s)(?:cc-|one-time-code)/.test(f.getAttribute("autocomplete") ?? "") && b.width > 0 && b.height > 0 && anchor.every((x) => holds(f).indexOf(` ${x} `) !== -1);
   });
@@ -253,14 +204,14 @@ function clickByText(wanted, opts) {
       return b.width >= 2 && b.height >= 2;
     }))))
       continue;
-    const label = norm(`${el.innerText || el.textContent || ""}`) || norm(el.getAttribute("aria-label") ?? "") || (el.tagName.toLowerCase() === "img" ? norm(el.getAttribute("alt") ?? "") : "");
+    const label = norm(`${el.innerText || el.textContent || ""}`) || norm(el.getAttribute("aria-label") ?? "");
     const labelled = Array.prototype.map.call(el.labels ?? [], (l) => l.innerText || l.textContent || "").join(" ");
     const row = rowOf(el), text = norm(`${label} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${/^password$/i.test(el.getAttribute("type") ?? "") || el.getAttribute("data-impeccable-secret-field") !== null || el.getAttribute("data-impeccable-secret-maybe") !== null || /(?:^|\s)(?:cc-\S*|one-time-code|current-password|new-password)(?=\s|$)/i.test(el.getAttribute("autocomplete") ?? "") || el.tagName === "INPUT" && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i.test(el.getAttribute("type") ?? "") && ["name", "id", "placeholder", "aria-label"].some((a) => /passw|pwd/i.test(el.getAttribute(a) ?? "")) ? "" : el.value ?? ""} ${row} ${labelled}`);
     if (!text)
       continue;
     let score = 0;
     let chrome = false;
-    const ownText = entry(el) && el === active && !el.readOnly ? norm(`${label} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${row} ${labelled}`) : text;
+    const ownText = entry(el) && el === doc.activeElement && !el.readOnly ? norm(`${label} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${row} ${labelled}`) : text;
     for (const x of words) {
       const at = new RegExp(`(?:^|\\s)${carts(x)}(?:\\s|$)`);
       if (at.test(text))
@@ -280,7 +231,7 @@ function clickByText(wanted, opts) {
         if (` ${cardText} `.indexOf(` ${x} `) !== -1)
           score += 1;
     }
-    if (within && within.contains && encloses(within, el))
+    if (within && within.contains && within.contains(el))
       score += 3;
     if (el.closest && !sectionOfPage(el)) {
       let bar = el.closest("header, footer");
@@ -324,9 +275,11 @@ function clickByText(wanted, opts) {
   let several = 0;
   let by;
   let ambiguous = false;
+  let alikeEls = [];
   const rivals = named.length > 1 && best && named.some((n) => n.el === best.el) ? named : named.length === 0 && partly.length > 1 && best && partly.some((n) => n.el === best.el) ? partly : null;
   if (rivals) {
     several = rivals.length;
+    alikeEls = rivals.map((n) => n.el);
     let pool = rivals;
     const narrow = (keep, why) => {
       if (pool.length < 2)
@@ -338,7 +291,7 @@ function clickByText(wanted, opts) {
       }
     };
     if (within)
-      narrow((n) => !!within.contains && encloses(within, n.el), "surface");
+      narrow((n) => !!within.contains && within.contains(n.el), "surface");
     narrow((n) => sends(n.el), "form");
     narrow((n) => n.inView, "view");
     narrow((n) => n.inView && !!reach(n.el), "reachable");
@@ -355,8 +308,7 @@ function clickByText(wanted, opts) {
   const bestLabel = best && scored.has(best.el) ? scored.get(best.el).label : "", bestHits = bestLabel ? hits(bestLabel) : "";
   const partial = bestHits.split(" ").length < head.length;
   const sort = bestHits ? tail.length > 0 || several === 0 ? bestHits : "" : tail.length > 0 ? [...scored.values()].map((s) => hits(s.label)).reduce((a, h) => h && (!a || h.split(" ").length > a.split(" ").length) ? h : a, "") : "";
-  const kin = sort ? [...scored].filter(([el, s]) => hits(s.label) === sort && (tail.length > 0 || partial || s.label === bestLabel) && (!within?.contains || encloses(within, el))) : [];
-  let carded = null;
+  const kin = sort ? [...scored].filter(([el, s]) => hits(s.label) === sort && (tail.length > 0 || partial || s.label === bestLabel) && (!within?.contains || within.contains(el))) : [];
   if (kin.length > 1) {
     const holds = new Map;
     for (const [el] of kin)
@@ -380,8 +332,7 @@ function clickByText(wanted, opts) {
     });
     const most = Math.max(...told.map((t) => t.n)), top = told.filter((t) => t.n === most);
     several = kin.length;
-    if (most > 0)
-      carded = top.map((t) => t.own.el);
+    alikeEls = kin.map(([el]) => el);
     if (most > 0 && top.length === 1) {
       best = top[0].own;
       by = "card";
@@ -415,7 +366,7 @@ function clickByText(wanted, opts) {
       if (!menuLike.test(said) && !(icon && own.length <= 40 && /\b(?:menu|nav|navigation|hamburger|burger)\b/.test(own)))
         return false;
       const rect = el.getBoundingClientRect();
-      return rect.width >= 2 && rect.height >= 2 && usable(el) && rect.bottom > 0 && rect.top < w.innerHeight && (!within || !within.contains || encloses(within, el));
+      return rect.width >= 2 && rect.height >= 2 && usable(el) && rect.bottom > 0 && rect.top < w.innerHeight && (!within || !within.contains || within.contains(el));
     });
     const inHeader = all.filter((el) => !!el.closest && !!el.closest('header, [role="banner"]'));
     const menus = inHeader.length === 1 ? inHeader : all;
@@ -427,9 +378,9 @@ function clickByText(wanted, opts) {
     }
   }
   if (wantsSlider) {
-    const sliders = all('input[type="range"], [role="slider"]').filter((el) => {
+    const sliders = Array.prototype.slice.call(doc.querySelectorAll('input[type="range"], [role="slider"]')).filter((el) => {
       const rect = el.getBoundingClientRect();
-      return rect.width >= 2 && rect.height >= 2 && usable(el) && (!within || !within.contains || encloses(within, el));
+      return rect.width >= 2 && rect.height >= 2 && usable(el) && (!within || !within.contains || within.contains(el));
     });
     const vw = typeof w.innerWidth === "number" ? w.innerWidth : Number.POSITIVE_INFINITY;
     const inView = sliders.filter((el) => {
@@ -446,7 +397,7 @@ function clickByText(wanted, opts) {
   }
   if (!opts?.drag && !(best && best.text === asked)) {
     const holders = [];
-    for (const sel of all("select")) {
+    for (const sel of Array.prototype.slice.call(doc.querySelectorAll("select"))) {
       if (sel.tagName.toLowerCase() !== "select" || typeof sel.querySelectorAll !== "function")
         continue;
       const rect = sel.getBoundingClientRect();
@@ -457,7 +408,7 @@ function clickByText(wanted, opts) {
           return false;
         }
       };
-      if (rect.width < 2 || rect.height < 2 || !usable(sel) || off(sel) || within && within.contains && !encloses(within, sel))
+      if (rect.width < 2 || rect.height < 2 || !usable(sel) || off(sel) || within && within.contains && !within.contains(sel))
         continue;
       const options = Array.prototype.slice.call(sel.querySelectorAll("option"));
       const opt = options.find((o) => o.getAttribute("disabled") === null && !off(o) && (norm(`${o.textContent ?? ""}`) === asked || norm(o.getAttribute("label") ?? "") === asked));
@@ -469,7 +420,7 @@ function clickByText(wanted, opts) {
       const was = sel.getBoundingClientRect();
       sel.scrollIntoView({ block: "center", behavior: "instant" });
       const r = sel.getBoundingClientRect();
-      const own = roots.length ? sel.getRootNode?.() : undefined, labelled = sel.id ? (own?.host && own.querySelector ? own : doc).querySelector(`label[for="${sel.id.replace(/"/g, "")}"]`) : null;
+      const labelled = sel.id ? doc.querySelector(`label[for="${sel.id.replace(/"/g, "")}"]`) : null;
       const selectName = norm(sel.getAttribute("aria-label") ?? "") || norm(`${labelled?.textContent ?? ""}`) || norm(sel.getAttribute("name") ?? "");
       if (!opts?.locateOnly) {
         sel.value = opt.value ?? norm(`${opt.textContent ?? ""}`);
@@ -480,44 +431,6 @@ function clickByText(wanted, opts) {
       return { clicked: norm(`${opt.textContent ?? ""}`).slice(0, 60), exact: true, tag: "option", selector: `select${sel.id ? `#${sel.id}` : ""}${sel.getAttribute("name") ? `[name="${sel.getAttribute("name")}"]` : ""}`, target: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }, point: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }, scrollY: Math.round(w.scrollY), ...typeof w.innerWidth === "number" ? { view: { width: Math.round(w.innerWidth), height: Math.round(w.innerHeight) }, seen: { x: Math.round(was.left), y: Math.round(was.top) } } : {}, chose: { option: norm(`${opt.textContent ?? ""}`).slice(0, 60), select: selectName.slice(0, 60) } };
     }
   }
-  const inSight = (el) => {
-    const r = el.getBoundingClientRect();
-    return r.bottom > 0 && r.top < w.innerHeight && (typeof w.innerWidth !== "number" || r.left + r.width > 0 && r.left < w.innerWidth);
-  };
-  const nthOf = (pool) => {
-    const laid = pool.map((el) => ({ el, r: el.getBoundingClientRect() })).sort((a, b) => Math.abs(a.r.top - b.r.top) > 8 ? a.r.top - b.r.top : a.r.left - b.r.left).map(({ el }) => el);
-    const seen = laid.filter(inSight);
-    return (seen.length >= nth ? seen : laid)[nth - 1];
-  };
-  const sizeOf = (el) => {
-    const b = el.getBoundingClientRect();
-    return `${Math.round(b.width / 8)}x${Math.round(b.height / 8)}`;
-  };
-  const kindWord = /^(?:pictures?|images?|photos?|photographs?|avatars?|thumbnails?|portraits?|pics?)$/;
-  const shots = nth && opts?.any && /\b(?:pictures?|images?|photos?|photographs?|avatars?|thumbnails?|portraits?|pics?)\b/i.test(wanted) && (!best || best.score - (within?.contains && encloses(within, best.el) ? 3 : 0) < 4) ? candidates.filter((el) => {
-    const b = el.getBoundingClientRect();
-    return el.tagName.toLowerCase() === "img" && b.width >= 16 && b.height >= 16 && (!within?.contains || encloses(within, el));
-  }) : [];
-  const altNamed = (el) => words.some((x) => !kindWord.test(x) && ` ${norm(el.getAttribute("alt") ?? "")} `.indexOf(` ${x} `) !== -1);
-  const setOf = (pool) => {
-    const sets = new Map;
-    for (const el of pool)
-      sets.set(sizeOf(el), [...sets.get(sizeOf(el)) ?? [], el]);
-    const largest = [...sets.values()].sort((a, b) => b.length - a.length);
-    return largest[0] && largest[0].length > 1 && largest[0].length !== largest[1]?.length ? largest[0] : undefined;
-  };
-  const alikeShots = setOf(shots.filter(altNamed)) ?? setOf(shots);
-  const picture = alikeShots ? nthOf(alikeShots) : undefined;
-  if (picture)
-    [best, several, ambiguous, one] = [scored.get(picture)?.own ?? { el: picture, score: 0, text: norm(picture.getAttribute("alt") ?? "").slice(0, 60) || "picture" }, 0, false, false];
-  else if (nth && best && scored.has(best.el)) {
-    const name = scored.get(best.el).label, alike = carded ?? [...scored].filter(([el, s]) => s.label === name && (!within?.contains || encloses(within, el))).map(([el]) => el);
-    const taken = alike.length > 1 ? nthOf(alike) : undefined;
-    if (taken)
-      [best, several, ambiguous] = [scored.get(taken).own, 0, false];
-    else if (nth > alike.length)
-      best = null;
-  }
   if (!best)
     return null;
   const was = best.el.getBoundingClientRect();
@@ -527,8 +440,8 @@ function clickByText(wanted, opts) {
   const reached = reach(best.el);
   const point = reached ?? { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
   let covered;
-  const hit = !reached ? hitAt(best.el, point.x, point.y) : null;
-  const around = !!hit && encloses(hit, best.el);
+  const hit = doc.elementFromPoint && !reached ? doc.elementFromPoint(point.x, point.y) : null;
+  const around = !!hit?.contains?.(best.el);
   const stood = best.el.tagName.toLowerCase() === "label" ? best.el.control : best.el;
   const over = hit?.closest?.(clickable);
   const [sb, hb, look] = [stood?.getBoundingClientRect(), over?.getBoundingClientRect(), over ? w.getComputedStyle?.(over) : undefined];
@@ -539,7 +452,7 @@ function clickByText(wanted, opts) {
     const cls = typeof hit.className === "string" ? hit.className.trim().split(/\s+/)[0] : "";
     covered = `${hit.tagName.toLowerCase()}${hit.id ? `#${hit.id}` : cls ? `.${cls}` : ""}`;
   }
-  const landed = !covered ? hitAt(best.el, point.x, point.y) : null;
+  const landed = !covered && doc.elementFromPoint ? doc.elementFromPoint(point.x, point.y) : null;
   if (landed && (/^(?:iframe|frame|object|embed|canvas)$/i.test(landed.tagName) || landed.tagName.includes("-") || !!landed.shadowRoot))
     covered = landed.tagName.toLowerCase();
   if (!opts?.locateOnly)
@@ -550,13 +463,24 @@ function clickByText(wanted, opts) {
   const bare = (s) => s.split(" ").filter((x) => x !== "" && stop.indexOf(x) === -1).join(" ");
   const nameSaid = bare(spoken.join(" "));
   const exact = names.some((n) => n === requested || n.indexOf(requested) === 0 || n.indexOf(` ${requested}`) !== -1 || nameSaid !== "" && bare(n) === nameSaid);
-  const outside = !!within && !!within.contains && !encloses(within, best.el) && within !== best.el;
+  const outside = !!within && !!within.contains && !within.contains(best.el) && within !== best.el;
   const slider = isSlider(best.el);
   const axis = !slider ? undefined : best.el.getAttribute("aria-orientation") === "vertical" ? "y" : best.el.getAttribute("aria-orientation") === "horizontal" || best.el.tagName.toLowerCase() === "input" || r.width >= r.height ? "x" : "y";
   const esc = (t) => t.replace(/([^a-zA-Z0-9_-])/g, "\\$1");
   const ownClasses = typeof best.el.className === "string" ? best.el.className.split(/\s+/).filter(Boolean).slice(0, 8) : [];
-  const selector = `${best.el.tagName.toLowerCase()}${best.el.id ? `#${esc(best.el.id)}` : ""}${ownClasses.map((c) => `.${esc(c)}`).join("")}${best.el.getAttribute("name") ? `[name="${esc(best.el.getAttribute("name"))}"]` : ""}${best.el.getAttribute("data-testid") || best.el.getAttribute("data-test") ? `[data-testid="${esc(best.el.getAttribute("data-testid") ?? best.el.getAttribute("data-test"))}"]` : ""}`;
+  const selectorOf = (el) => {
+    const classes = typeof el.className === "string" ? el.className.split(/\s+/).filter(Boolean).slice(0, 8) : [];
+    return `${el.tagName.toLowerCase()}${el.id ? `#${esc(el.id)}` : ""}${classes.map((c) => `.${esc(c)}`).join("")}${el.getAttribute("name") ? `[name="${esc(el.getAttribute("name"))}"]` : ""}${el.getAttribute("data-testid") || el.getAttribute("data-test") ? `[data-testid="${esc(el.getAttribute("data-testid") ?? el.getAttribute("data-test"))}"]` : ""}`;
+  };
+  const selector = selectorOf(best.el);
   const alike = several > 1 && !one ? { several, ...ambiguous ? { ambiguous: true } : by ? { by } : {} } : {};
+  const alikeShown = several > 1 && !one ? alikeEls.slice(0, 4) : [];
+  if (alikeShown.length && !alikeShown.includes(best.el))
+    alikeShown[alikeShown.length - 1] = best.el;
+  const alikeOnes = alikeShown.map((el) => {
+    const role = el.getAttribute("role"), href = el.closest?.("a[href]")?.getAttribute("href");
+    return { name: scored.get(el)?.own.text ?? "", ...role ? { role: role.slice(0, 40) } : {}, selector: selectorOf(el).slice(0, 160), ...href ? { href: href.slice(0, 2000) } : {}, ...el === best.el ? { picked: true } : {} };
+  });
   const label = norm(best.el.getAttribute("aria-label") ?? best.el.getAttribute("title") ?? "") || undefined, role = best.el.getAttribute("role") ?? undefined;
   const peers = [best.el, ...candidates.filter((el) => el !== best.el).filter((el) => {
     const rect = el.getBoundingClientRect();
@@ -600,7 +524,7 @@ function clickByText(wanted, opts) {
     const picked = all.find((o) => o.selected), current = picked ? siteText(picked) : "";
     options = { names: names.slice(0, 12), count: names.length, ...current ? { current } : {} };
   }
-  return { clicked: best.text, ...options ? { options } : {}, ...shown ? { shown } : {}, ...shownTwins ? { shownTwins } : {}, nameCount: peers.length, ...sameSelector ? { sameSelector } : {}, ...sharedClasses.length ? { sharedClasses } : {}, ...inChange ? { inChange } : {}, ...label ? { label } : {}, ...role ? { role } : {}, href: best.el.closest?.("a[href]")?.getAttribute("href") ?? undefined, exact: !!one || exact, tag: best.el.tagName.toLowerCase(), selector, target, point, scrollY: Math.round(w.scrollY), ...typeof w.innerWidth === "number" ? { view: { width: Math.round(w.innerWidth), height: Math.round(w.innerHeight) }, seen: { x: Math.round(was.left), y: Math.round(was.top) } } : {}, ...covered ? { covered } : {}, ...outside ? { outside: true } : {}, ...slider ? { slider: true, axis } : {}, ...one ? { one } : {}, ...alike };
+  return { clicked: best.text, ...options ? { options } : {}, ...shown ? { shown } : {}, ...shownTwins ? { shownTwins } : {}, nameCount: peers.length, ...sameSelector ? { sameSelector } : {}, ...sharedClasses.length ? { sharedClasses } : {}, ...inChange ? { inChange } : {}, ...label ? { label } : {}, ...role ? { role } : {}, href: best.el.closest?.("a[href]")?.getAttribute("href") ?? undefined, exact: !!one || exact, tag: best.el.tagName.toLowerCase(), selector, ...alikeOnes.length ? { candidates: alikeOnes } : {}, target, point, scrollY: Math.round(w.scrollY), ...typeof w.innerWidth === "number" ? { view: { width: Math.round(w.innerWidth), height: Math.round(w.innerHeight) }, seen: { x: Math.round(was.left), y: Math.round(was.top) } } : {}, ...covered ? { covered } : {}, ...outside ? { outside: true } : {}, ...slider ? { slider: true, axis } : {}, ...one ? { one } : {}, ...alike };
 }
 
 function confirmingControl(at, enter = false, wide = false) {
@@ -609,12 +533,6 @@ function confirmingControl(at, enter = false, wide = false) {
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim(), whole = (raw, short) => wide ? [...short, ...raw.map((s) => s.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80)).filter((s) => s.length > 0 && !short.includes(s))] : short;
   const changes = /\b(?:approve|reject|decline|deny|submit|save|delete|remove|send|pay|confirm|publish|archive|revoke|withdraw|transfer)\b|\bcancel [a-z]/;
   let el = at ? doc.elementFromPoint ? doc.elementFromPoint(at.x, at.y) : null : doc.activeElement ?? null;
-  while (at && el?.shadowRoot?.elementFromPoint) {
-    const inner = el.shadowRoot.elementFromPoint(at.x, at.y);
-    if (!inner || inner === el)
-      break;
-    el = inner;
-  }
   for (;!at; ) {
     if (el?.shadowRoot?.activeElement) {
       el = el.shadowRoot.activeElement;
@@ -671,7 +589,7 @@ function confirmingControl(at, enter = false, wide = false) {
         return "";
       break;
     }
-    el = el.assignedSlot ?? el.parentElement ?? el.getRootNode?.().host ?? null;
+    el = el.parentElement ?? null;
   }
   return null;
 }
@@ -913,43 +831,13 @@ function scrollToSurface(name, scroll = true) {
 function typeInto(wanted, text, keys, noSecrets = false) {
   const w = globalThis;
   const doc = w.document;
-  const every = [], roots = [];
-  const walk = (root) => {
-    for (const el of Array.prototype.slice.call(root.querySelectorAll?.("*") ?? [])) {
-      every.push(el);
-      if (el.shadowRoot?.querySelectorAll) {
-        roots.push(el.shadowRoot);
-        walk(el.shadowRoot);
-      }
-    }
-  };
-  walk(doc);
-  const all = (sel) => {
-    let found = Array.prototype.slice.call(doc.querySelectorAll(sel));
-    if (roots.length === 0)
-      return found;
-    for (const root of roots)
-      found = found.concat(Array.prototype.slice.call(root.querySelectorAll(sel)));
-    const order = new Map(every.map((el, i) => [el, i]));
-    return found.sort((a, b) => order.get(a) - order.get(b));
-  };
   const norm = (s) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
   const words = norm(wanted).split(" ").filter((x) => x.length > 1);
-  const inert = (el) => {
-    if (!roots.length)
-      return !!el.closest?.("[inert]");
-    for (let n = el;n; n = n.assignedSlot ?? n.parentElement ?? n.getRootNode?.().host)
-      if (n.getAttribute("inert") !== null)
-        return true;
-    return false;
-  };
-  const fields = all('input:not([type=hidden]):not([type=submit]), textarea, [contenteditable="true"]').filter((el) => {
+  const fields = Array.prototype.slice.call(doc.querySelectorAll('input:not([type=hidden]):not([type=submit]), textarea, [contenteditable="true"]')).filter((el) => {
     const b = el.getBoundingClientRect();
-    return b.width > 0 && b.height > 0 && !el.disabled && !el.matches?.(":disabled") && !el.readOnly && !inert(el) && w.getComputedStyle?.(el)?.visibility !== "hidden";
+    return b.width > 0 && b.height > 0 && !el.disabled && !el.matches?.(":disabled") && !el.readOnly && !el.closest?.("[inert]") && w.getComputedStyle?.(el)?.visibility !== "hidden";
   });
-  let focused = doc.activeElement ?? null;
-  while (focused?.shadowRoot?.activeElement)
-    focused = focused.shadowRoot.activeElement;
+  const focused = doc.activeElement;
   const secret = (el) => el.tagName === "INPUT" && (el.getAttribute("type") ?? "").toLowerCase() === "password" || el.getAttribute("data-impeccable-secret-field") !== null || (el.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/).some((t) => t === "current-password" || t === "new-password" || t === "one-time-code" || t.startsWith("cc-"));
   const asked = norm(wanted);
   const namedAs = (el) => asked !== "" && [
@@ -986,7 +874,7 @@ function typeInto(wanted, text, keys, noSecrets = false) {
   else if (exact && exact.score === best.score)
     best = exact;
   if (noSecrets && secret(best.el))
-    return { blocked: "secret" };
+    return null;
   const labelled = (el) => Array.prototype.some.call(el.labels ?? [], (l) => l.tagName === "LABEL" && norm(l.textContent ?? "") === asked);
   if (!noSecrets && secret(best.el) && eligible.some((el) => el !== best.el && !secret(el) && (namedAs(el) || labelled(el))))
     return null;
@@ -1008,11 +896,11 @@ function typeInto(wanted, text, keys, noSecrets = false) {
       setter.call(best.el, text);
     else
       best.el.value = text;
-    best.el.dispatchEvent(new w.Event("input", { bubbles: true, composed: true }));
+    best.el.dispatchEvent(new w.Event("input", { bubbles: true }));
     best.el.dispatchEvent(new w.Event("change", { bubbles: true }));
   } else {
     best.el.textContent = text;
-    best.el.dispatchEvent(new w.Event("input", { bubbles: true, composed: true }));
+    best.el.dispatchEvent(new w.Event("input", { bubbles: true }));
   }
   return { typed: text, target, point: { x: Math.round(r.left + 12), y: Math.round(r.top + r.height / 2) }, ...typeof w.innerWidth === "number" ? { view: { width: Math.round(w.innerWidth), height: Math.round(w.innerHeight) }, seen: { x: Math.round(was.left), y: Math.round(was.top) } } : {} };
 }
@@ -1281,6 +1169,329 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
         return false;
     return true;
   };
+  const DIALOG_ROLE = /^(?:dialog|alertdialog)$/i;
+  const bgAlpha = (c) => {
+    const s = (c ?? "").trim().toLowerCase();
+    if (!s || s === "transparent" || s === "none")
+      return 0;
+    const m = /\/\s*([\d.]+%?)\s*\)$/.exec(s) ?? /^(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([\d.]+%?)\s*\)$/.exec(s);
+    if (!m)
+      return 1;
+    const v = parseFloat(m[1]);
+    return Number.isFinite(v) ? m[1].endsWith("%") ? v / 100 : v : 0;
+  };
+  const OPAQUE_IMG_SRC = /\.(?:jpe?g|bmp)(?:[?#]|$)|^data:image\/(?:jpeg|bmp)[;,]/i;
+  const mediaPaintedBox = (el, s) => {
+    if (typeof el.getBoundingClientRect !== "function")
+      return null;
+    const tag = el.tagName ? String(el.tagName).toUpperCase() : "";
+    let iw = 0, ih = 0;
+    if (tag === "VIDEO") {
+      if ((el.readyState ?? 0) < 2 || !((el.videoWidth ?? 0) > 0) || !((el.videoHeight ?? 0) > 0))
+        return null;
+      iw = el.videoWidth;
+      ih = el.videoHeight;
+    } else if (tag === "IMG") {
+      if (!el.complete || !((el.naturalWidth ?? 0) > 0) || !((el.naturalHeight ?? 0) > 0) || !OPAQUE_IMG_SRC.test(el.currentSrc || el.src || ""))
+        return null;
+      iw = el.naturalWidth;
+      ih = el.naturalHeight;
+    } else
+      return null;
+    const rect = el.getBoundingClientRect();
+    const num = (v) => {
+      const n = parseFloat(v ?? "");
+      return Number.isFinite(n) ? n : 0;
+    };
+    const cl = (rect.left ?? 0) + num(s.borderLeftWidth) + num(s.paddingLeft);
+    const ct = (rect.top ?? 0) + num(s.borderTopWidth) + num(s.paddingTop);
+    const cr = (rect.right ?? (rect.left ?? 0) + rect.width) - num(s.borderRightWidth) - num(s.paddingRight);
+    const cb = (rect.bottom ?? (rect.top ?? 0) + rect.height) - num(s.borderBottomWidth) - num(s.paddingBottom);
+    const cw = cr - cl, ch = cb - ct;
+    if (!(cw > 0 && ch > 0))
+      return null;
+    const fit = (s.objectFit || (tag === "VIDEO" ? "contain" : "fill")).toLowerCase();
+    if (fit === "fill" || fit === "cover")
+      return { l: cl, t: ct, r: cr, b: cb };
+    const scale = fit === "none" ? 1 : fit === "scale-down" ? Math.min(1, cw / iw, ch / ih) : Math.min(cw / iw, ch / ih);
+    const dw = iw * scale, dh = ih * scale;
+    const parts = (s.objectPosition || "50% 50%").trim().split(/\s+/);
+    const off = (tok, gap) => {
+      if (!tok || tok === "center")
+        return gap * 0.5;
+      if (tok === "left" || tok === "top")
+        return 0;
+      if (tok === "right" || tok === "bottom")
+        return gap;
+      if (tok.endsWith("%")) {
+        const p = parseFloat(tok);
+        return Number.isFinite(p) ? gap * (p / 100) : gap * 0.5;
+      }
+      const p = parseFloat(tok);
+      return Number.isFinite(p) ? p : gap * 0.5;
+    };
+    const pl = cl + off(parts[0], cw - dw), pt = ct + off(parts[1] ?? parts[0], ch - dh);
+    return { l: Math.max(cl, pl), t: Math.max(ct, pt), r: Math.min(cr, pl + dw), b: Math.min(cb, pt + dh) };
+  };
+  const isOpaqueCover = (el, px, py) => {
+    if (!g.getComputedStyle)
+      return false;
+    const s = g.getComputedStyle(el);
+    if (!s)
+      return false;
+    let op = 1;
+    for (let p = el;p; p = p.parentElement) {
+      const ps = g.getComputedStyle(p);
+      if (ps?.opacity) {
+        const v = Number(ps.opacity);
+        if (Number.isFinite(v))
+          op *= Math.max(0, Math.min(1, v));
+        if (op < 0.9)
+          return false;
+      }
+    }
+    if (s.pointerEvents !== "none" && px !== undefined && py !== undefined) {
+      const box = mediaPaintedBox(el, s);
+      if (box && px >= box.l && px <= box.r && py >= box.t && py <= box.b)
+        return true;
+    }
+    return bgAlpha(s.backgroundColor) * op >= 0.9;
+  };
+  let passThrough = null;
+  const passThroughOf = () => {
+    if (passThrough !== null)
+      return passThrough;
+    passThrough = [];
+    if (!g.getComputedStyle || !doc.body)
+      return passThrough;
+    const all = doc.querySelectorAll("*");
+    for (let i = 0;i < all.length; i++) {
+      const n = all[i];
+      if (n === doc.body || n === doc.documentElement)
+        continue;
+      const s = g.getComputedStyle(n);
+      if (!s || s.pointerEvents !== "none" || s.display === "none" || s.visibility === "hidden" || !isOpaqueCover(n))
+        continue;
+      let layered = false;
+      for (let p = n;p && p !== doc.body && p !== doc.documentElement; p = p.parentElement) {
+        const ps = g.getComputedStyle(p);
+        const tag = p.tagName ? String(p.tagName).toUpperCase() : "";
+        if (tag === "DIALOG" || DIALOG_ROLE.test(p.getAttribute?.("role") ?? "") || p.getAttribute?.("aria-modal") === "true" || ps?.position === "fixed" || ps?.position === "sticky") {
+          layered = true;
+          break;
+        }
+      }
+      if (!layered)
+        continue;
+      const br = n.getBoundingClientRect();
+      if (br.width > 0 && br.height > 0)
+        passThrough.push(n);
+    }
+    return passThrough;
+  };
+  const isUncovered = (el, r) => {
+    const vw = g.innerWidth ?? 0, vh = g.innerHeight ?? 0;
+    if (typeof doc.elementsFromPoint !== "function" || !g.getComputedStyle || !(vw > 0 && vh > 0))
+      return true;
+    const left = r.left ?? 0, right = r.right ?? left + r.width;
+    if (r.bottom <= 0 || r.top >= vh || right <= 0 || left >= vw)
+      return true;
+    const vl = Math.max(0, left), vr = Math.min(vw, right), vt = Math.max(0, r.top), vb = Math.min(vh, r.bottom);
+    if (vr <= vl || vb <= vt)
+      return true;
+    const cx = (vl + vr) / 2, cy = (vt + vb) / 2, dx = (vr - vl) * 0.35, dy = (vb - vt) * 0.35;
+    const pts = passThroughOf();
+    const probe = g.getComputedStyle(el)?.pointerEvents === "none" ? [...pts, el] : pts;
+    const saved = [];
+    try {
+      for (let i = 0;i < probe.length; i++) {
+        const n = probe[i], st = n.style;
+        if (!st || typeof st.setProperty !== "function")
+          continue;
+        saved.push({ el: n, val: st.getPropertyValue?.("pointer-events") ?? "", prio: st.getPropertyPriority?.("pointer-events") ?? "" });
+        st.setProperty("pointer-events", "auto", "important");
+      }
+      for (const [px, py] of [[cx, cy], [cx - dx, cy - dy], [cx + dx, cy - dy], [cx - dx, cy + dy], [cx + dx, cy + dy]]) {
+        let stack;
+        try {
+          stack = doc.elementsFromPoint(px, py) ?? [];
+        } catch {
+          return true;
+        }
+        let hit = false;
+        for (let i = 0;i < stack.length; i++) {
+          const node = stack[i];
+          if (node === el || el.contains?.(node) || node.contains?.(el) || node === doc.body || node === doc.documentElement)
+            break;
+          if (isOpaqueCover(node, px, py)) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit)
+          return true;
+      }
+      return false;
+    } finally {
+      for (let i = saved.length - 1;i >= 0; i--) {
+        const { el: n, val, prio } = saved[i];
+        if (val)
+          n.style?.setProperty?.("pointer-events", val, prio);
+        else
+          n.style?.removeProperty?.("pointer-events");
+      }
+    }
+  };
+  const rawTextRange = (raw, normFrom, normTo) => {
+    const isWs = (ch) => ch === " " || /\s/.test(ch);
+    let i = 0, n = 0, start = -1, end = raw.length;
+    while (i < raw.length && isWs(raw.charAt(i)))
+      i++;
+    while (i < raw.length) {
+      if (n === normFrom && start < 0)
+        start = i;
+      if (isWs(raw.charAt(i))) {
+        while (i < raw.length && isWs(raw.charAt(i)))
+          i++;
+        if (i < raw.length) {
+          n++;
+          if (n === normTo) {
+            end = i;
+            break;
+          }
+        }
+      } else {
+        i++;
+        n++;
+        if (n === normTo) {
+          end = i;
+          break;
+        }
+      }
+    }
+    const s = Math.max(0, Math.min(raw.length, start < 0 ? 0 : start));
+    return [s, Math.max(s, Math.min(raw.length, end))];
+  };
+  const isCopyUncovered = (rootEl, want, clipBox) => {
+    const vw = g.innerWidth ?? 0, vh = g.innerHeight ?? 0;
+    if (typeof doc.createRange !== "function" || typeof doc.elementsFromPoint !== "function" || !g.getComputedStyle || !(vw > 0 && vh > 0) || !rootEl.childNodes) {
+      return isUncovered(rootEl, clipBox);
+    }
+    const SKIP = /^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|TITLE|HEAD)$/;
+    const runs = [];
+    let out = "", pendingSpace = false;
+    const pushSpace = () => {
+      if (out.length > 0)
+        pendingSpace = true;
+    };
+    const pushText = (raw, owner, textNode) => {
+      const clean = raw.replace(/\u00a0/g, " ").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\s+/g, " ").toLowerCase();
+      if (!clean)
+        return;
+      const leadSpace = clean.charAt(0) === " ", trailSpace = clean.charAt(clean.length - 1) === " ", bodyStr = clean.trim();
+      if (!bodyStr) {
+        pushSpace();
+        return;
+      }
+      if ((pendingSpace || leadSpace) && out.length > 0)
+        out += " ";
+      const start = out.length;
+      out += bodyStr;
+      runs.push({ start, end: out.length, el: owner, node: textNode });
+      pendingSpace = trailSpace;
+    };
+    const walk = (n) => {
+      const tag = n.tagName ? String(n.tagName).toUpperCase() : "";
+      if (SKIP.test(tag) || n.hasAttribute?.("hidden"))
+        return;
+      if (tag === "BR") {
+        pushSpace();
+        return;
+      }
+      const st = g.getComputedStyle?.(n);
+      if (st && (st.display === "none" || st.opacity !== undefined && st.opacity !== "" && Number(st.opacity) <= 0))
+        return;
+      const isContents = st?.display === "contents";
+      const disp = st?.display ?? "";
+      const block = !st || disp !== "inline" && !isContents && disp.indexOf("inline-") !== 0;
+      const selfHidden = Boolean(st && (st.visibility === "hidden" || st.visibility === "collapse"));
+      if (block)
+        pushSpace();
+      const kids = n.childNodes;
+      if (kids) {
+        for (let i = 0;i < kids.length; i++) {
+          const child = kids[i];
+          if (child.nodeType === 3) {
+            if (!selfHidden && child.nodeValue)
+              pushText(child.nodeValue, n, child);
+          } else if (child.nodeType === 1)
+            walk(child);
+        }
+      }
+      if (block)
+        pushSpace();
+    };
+    walk(rootEl);
+    if (out.indexOf(want) < 0)
+      return isUncovered(rootEl, clipBox);
+    const cl = clipBox.left ?? 0, cr = clipBox.right ?? cl + clipBox.width, { top: ct, bottom: cb } = clipBox;
+    for (let at = out.indexOf(want);at >= 0; at = out.indexOf(want, at + 1)) {
+      const end = at + want.length;
+      let anyRun = false, anyInView = false, anyUncovered = false;
+      for (let i = 0;i < runs.length; i++) {
+        const run = runs[i];
+        if (run.end <= at)
+          continue;
+        if (run.start >= end)
+          break;
+        anyRun = true;
+        try {
+          const [rs, re] = rawTextRange(run.node.nodeValue || "", Math.max(at, run.start) - run.start, Math.min(end, run.end) - run.start);
+          if (re <= rs)
+            continue;
+          const range = doc.createRange();
+          range.setStart(run.node, rs);
+          range.setEnd(run.node, re);
+          const list = typeof range.getClientRects === "function" ? range.getClientRects() : [range.getBoundingClientRect()];
+          let anyRect = false;
+          for (let j = 0;j < list.length; j++) {
+            const rr = list[j];
+            if (!(rr.width > 0 && rr.height > 0))
+              continue;
+            const rl = Math.max(cl, rr.left ?? 0), rt = Math.max(ct, rr.top), rrRight = Math.min(cr, rr.right ?? (rr.left ?? 0) + rr.width), rb = Math.min(cb, rr.bottom);
+            if (!(rrRight > rl && rb > rt))
+              continue;
+            anyRect = true;
+            if (rb <= 0 || rt >= vh || rrRight <= 0 || rl >= vw)
+              continue;
+            anyInView = true;
+            if (isUncovered(run.el, { left: rl, top: rt, right: rrRight, bottom: rb, width: rrRight - rl, height: rb - rt })) {
+              anyUncovered = true;
+              break;
+            }
+          }
+          if (anyUncovered)
+            break;
+          if (!anyRect) {
+            if (isUncovered(run.el, clipBox)) {
+              anyUncovered = true;
+              break;
+            }
+            anyInView = true;
+          }
+        } catch {
+          if (isUncovered(run.el, clipBox)) {
+            anyUncovered = true;
+            break;
+          }
+          anyInView = true;
+        }
+      }
+      if (!anyRun || anyUncovered || !anyInView)
+        return true;
+    }
+    return false;
+  };
   const push = (el, marker, recordHidden = true) => {
     const raw = el.getBoundingClientRect();
     const shut = shutAbove(el);
@@ -1290,7 +1501,8 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
       return;
     }
     const r = clipToAncestors(el, raw);
-    if (r.width <= 0 || r.height <= 0 || inView && !shownNow(el, r)) {
+    const uncovered = marker.charAt(0) === "~" ? isCopyUncovered(el, marker.slice(1), r) : isUncovered(el, r);
+    if (r.width <= 0 || r.height <= 0 || inView && !shownNow(el, r) || !uncovered) {
       return;
     }
     hits.push({ top: r.top + g.scrollY, bottom: r.bottom + g.scrollY, marker });
@@ -2938,4 +3150,4 @@ export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldR
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = 'a0a892c608cf2941';
+export const HASH = '35215ec11e3263a8';
