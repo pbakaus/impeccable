@@ -89,6 +89,43 @@ b { font-weight: 500; }
 @media (max-width: 440px) { .top:has(> [data-act="from-app"]) > .where { display: none; } }
 /* The persona's part of the home and of Make a persona: centred between the top bar and the box, from the top with a scroll when there is no room. */
 .middle { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; padding: 24px 0 8px; }
+/*
+ * Journeys' home: the question and an example task first, then who does it (the picked persona's two lines and the
+ * faces), the task box at the foot. Its spacing grows with the panel's height; a short or narrow panel gets a smaller
+ * question and example, so the box stays in view.
+ */
+.home-body { flex: 1 0 auto; display: flex; flex-direction: column; text-align: center; }
+.goal { flex: none; margin-top: clamp(14px, 4vh, 40px); }
+.goal-q { max-width: 15em; margin: 0 auto; font-size: 27px; font-weight: 700; line-height: 40px; letter-spacing: -.02em; color: var(--ink); text-wrap: balance; }
+.goal-q em { margin: 0 -.04em; padding: 0 .16em .04em; border-radius: 3px; background: var(--vivid); color: var(--on-gold); font-style: normal; white-space: nowrap; }
+.home-body .label { display: block; font-family: "JetBrains Mono", monospace; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.example { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: clamp(16px, 3.2vh, 30px); }
+/* The example as a message someone typed: grey, its corner at the bottom left. */
+.example .bubble { max-width: 100%; padding: 12px 18px; border-radius: 18px 18px 18px 4px; background: var(--paper-deep); font-size: 18px; line-height: 1.4; color: var(--ink); text-align: left; text-wrap: pretty; }
+.who { flex: none; margin-top: clamp(28px, 7vh, 72px); }
+.home-body .label.ruled { display: flex; align-items: center; gap: 10px; margin: 0 4px clamp(14px, 2.6vh, 24px); }
+.home-body .label.ruled::before, .home-body .label.ruled::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+.who-about { max-width: 34ch; margin: 0 auto; font-size: 15px; line-height: 1.55; color: var(--text); text-wrap: pretty; }
+.who-about b { font-weight: 600; color: var(--ink); }
+.who-about .more { display: inline; padding: 0 2px; border-radius: 4px; white-space: nowrap; font: inherit; font-weight: 600; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--mute-deep); }
+.who-about .more:hover { color: var(--ink); }
+.who-about .more[hidden] { display: none; }
+/* The faces' wrapper is what folds away on See more: flow-root keeps the faces' margin inside it. */
+.cast-wrap { display: flow-root; overflow: hidden; }
+.cast-wrap[hidden] { display: none; }
+.who .cast { margin-top: clamp(20px, 4vh, 40px); }
+.screen-home .box { padding-top: clamp(28px, 6vh, 56px); }
+@media (max-height: 760px) {
+  .goal-q { font-size: 21px; line-height: 30px; }
+  .example .bubble { padding: 10px 16px; font-size: 16px; }
+  .who { margin-top: 22px; }
+  .home-body .label.ruled { margin-bottom: 10px; }
+  .who-about { font-size: 14px; }
+  .who .cast { margin-top: 12px; }
+  .screen-home .box { padding-top: 18px; }
+  .screen-home .text { min-height: calc(2 * 1.45em + 12px); }
+}
+@media (max-width: 380px) { .goal-q { font-size: 21px; line-height: 31px; } .example .bubble { font-size: 16px; } }
 .hero { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
 .hero .face { margin-bottom: 8px; }
 .name { font-family: var(--wordmark); font-weight: 200; font-size: 3.25rem; line-height: .9; color: var(--ink); }

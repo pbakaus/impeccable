@@ -211,6 +211,14 @@ export const COPY = {
 
   home: {
     ask: (name) => `What should ${name} try?`,
+    /** The question over the home, its marked words, and an example task under it, drawn as something typed. */
+    goal: (name) => `What should ${name} try to get done on your site?`, goalMarked: 'try to get done',
+    example: 'For example',
+    exampleTask: 'Find a pair of wireless headphones and check its return policy.',
+    /** Over the picked persona's two lines and the faces; See more opens the rest of their profile. */
+    pick: 'Pick a persona',
+    more: 'See more',
+    less: 'See less',
     who: 'Personas',
     send: 'Start',
     failed: 'Couldn’t load your personas.',
