@@ -2202,7 +2202,7 @@ fn concept_seed_uses_authenticated_pro_roll_and_never_sends_bearer_to_custom_api
 
 #[test]
 fn login_and_pro_say_what_a_paid_plan_adds() {
-    // Catches (REN-4291): a paid sign-in ending without the plan's news, the pro verb not leading with it, or a
+    // Catches: a paid sign-in ending without the plan's news, the pro verb not leading with it, or a
     // Free read saying anything new.
     let fake = Fake::start();
     let env = env_with_path(&fake.env("cli-news"));
@@ -2220,6 +2220,17 @@ fn login_and_pro_say_what_a_paid_plan_adds() {
     );
     let pro = String::from_utf8(impeccable(&env, &["pro"]).current_dir(&home).output().unwrap().stdout).unwrap();
     assert!(pro.starts_with("New in your Impeccable."), "{pro}");
+    assert!(pro.contains("  login "), "{pro}");
+    // A slow service never holds up the help: past the news read's short deadline it prints without the block.
+    let gate = fake.hold("/cli/v1/setup");
+    let started = std::time::Instant::now();
+    let out = impeccable(&env, &["pro"]).current_dir(&home).output().unwrap();
+    let waited = started.elapsed();
+    gate.open();
+    let pro = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{pro}");
+    assert!(waited < std::time::Duration::from_secs(5), "pro waited {waited:?} on a stalled read");
+    assert!(!pro.contains("New in your Impeccable"), "{pro}");
     assert!(pro.contains("  login "), "{pro}");
 
     fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], SETUP);
