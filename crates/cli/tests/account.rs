@@ -542,7 +542,7 @@ fn the_pages_switches_reach_rule_files_and_file_edits_never_go_back() {
     assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), "# mine\n");
     // A line turned on here is restored from the page, never sent.
     let t = std::fs::read_to_string(&codex_md).unwrap();
-    let loop_line = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+    let loop_line = "When loop.post (Impeccable) is among your tools, ask the person through Loop for decisions, approvals and steps only they can do, not chat or a question tool.";
     std::fs::write(&codex_md, t.replace("<!-- impeccable end -->", &format!("{loop_line}\n<!-- impeccable end -->"))).unwrap();
     refresh();
     assert_eq!(fake.hits("/cli/v1/agents/me"), 0);
@@ -645,7 +645,7 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
     assert!(!lines(&codex).contains(loop_line));
     let before = fake.hits("/cli/v1/agents/me");
     assert_eq!(before, 0);
-    let loop_plain = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+    let loop_plain = "When loop.post (Impeccable) is among your tools, ask the person through Loop for decisions, approvals and steps only they can do, not chat or a question tool.";
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":2,"team":null,"me":["taste","loop"]}"#);
     refresh();
     assert!(lines(&codex).contains(loop_plain));
@@ -684,7 +684,7 @@ fn unchanged_switches_refresh_old_wording_without_posting() {
     let old = canonical.lines().map(|line| {
         if line.starts_with("Before UI work: taste.get") {
             "Impeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule."
-        } else if line.starts_with("Ask the person through Loop") {
+        } else if line.starts_with("When loop.post (Impeccable) is among your tools") {
             "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."
         } else { line }
     }).collect::<Vec<_>>().join("\n") + "\n";
@@ -1473,7 +1473,7 @@ fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
     std::fs::create_dir_all(home.join(".gemini")).unwrap();
     let gemini = home.join(".gemini/GEMINI.md");
     let read = || std::fs::read_to_string(&gemini).unwrap_or_default();
-    let loop_line = "Ask the person through Loop: loop.post (Impeccable)";
+    let loop_line = "When loop.post (Impeccable) is among your tools";
     let refresh = || assert!(impeccable(&env, &["switches-refresh", "--now"]).current_dir(&project).status().unwrap().success());
     // The page holds the Loop switch: still no line before Antigravity is connected, since Gemini CLI has no Loop.
     fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste","loop"]}"#);
@@ -1634,7 +1634,7 @@ exit 0
             let p = e.path();
             if p.is_dir() { loop_traces(&p, out); continue; }
             let text = std::fs::read_to_string(&p).unwrap_or_default();
-            if text.contains("loop-hook") || text.contains("Ask the person through Loop") || p.file_name().is_some_and(|n| n.to_string_lossy().contains("impeccable-loop")) {
+            if text.contains("loop-hook") || text.contains("When loop.post (Impeccable) is among your tools") || p.file_name().is_some_and(|n| n.to_string_lossy().contains("impeccable-loop")) {
                 out.push(p.display().to_string());
             }
         }
@@ -1682,7 +1682,7 @@ exit 0
     }
     // Claude Code stays hook-only and never writes Loop's line into ~/.claude/CLAUDE.md.
     let claude_md = std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap_or_default();
-    if claude_md.contains("Ask the person through Loop") { wrong.push("CLAUDE.md has the Loop line".into()); }
+    if claude_md.contains("When loop.post (Impeccable) is among your tools") { wrong.push("CLAUDE.md has the Loop line".into()); }
     // Claude Code, connected, still hears Loop's line: once, from its session hook.
     let mut child = impeccable(&env, &["hook"]).current_dir(&home)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -1690,7 +1690,7 @@ exit 0
         "hook_event_name": "SessionStart", "session_id": "walk", "cwd": home, "source": "startup"
     }).to_string().as_bytes()).unwrap();
     let session = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
-    if session.matches("Ask the person through Loop").count() != 1 { wrong.push(format!("Claude Code's session hook: {session:?}")); }
+    if session.matches("When loop.post (Impeccable) is among your tools").count() != 1 { wrong.push(format!("Claude Code's session hook: {session:?}")); }
     table.push(format!("claude session hook | {}", session.trim()));
     // The proxy's client allowlist matches the harnesses the catalog offers non-blocking Loop wake for.
     let mut offered_clients: Vec<String> = harnesses.iter().filter(|h| h["loop"]["offered"] == true)

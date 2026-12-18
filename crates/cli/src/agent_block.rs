@@ -16,12 +16,12 @@ pub(crate) const END: &str = "<!-- impeccable end -->";
 const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:taste -->");
 
 /// Ask through Loop rather than in a terminal.
-pub(crate) const LOOP: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+pub(crate) const LOOP: &str = "When loop.post (Impeccable) is among your tools, ask the person through Loop for decisions, approvals and steps only they can do, not chat or a question tool.";
 /// Loop instruction for Claude Code, where a background `designer --wait` wakes the agent.
-pub(crate) const LOOP_DESIGNER: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. When you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+pub(crate) const LOOP_DESIGNER: &str = "When loop.post (Impeccable) is among your tools, ask the person through Loop for decisions, approvals and steps only they can do, not chat or a question tool. When you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 /// Loop instruction for Antigravity: written into `~/.gemini/GEMINI.md`, which Gemini CLI also
 /// reads, so the `designer --wait` sentence stays scoped to Antigravity.
-pub(crate) const LOOP_ANTIGRAVITY: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+pub(crate) const LOOP_ANTIGRAVITY: &str = "When loop.post (Impeccable) is among your tools, ask the person through Loop for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 /// Matches the MCP server's own instruction text.
 pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
 
@@ -53,6 +53,9 @@ type Result<T> = std::result::Result<T, String>;
 /// current line on the next write, so a copy edit never strands an old line. When a
 /// line in CATALOG changes, its previous text goes here.
 const ALIASES: &[(&str, &str)] = &[
+    // Before the line asked only when Loop's tool is there: without it, Codex spent the turn looking for Loop.
+    ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."),
+    ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again."),
     // Shared wording before per-harness Loop lines.
     ("loop", "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again."),
     // Before the agent kept `designer --wait` running beside its dev server (REN-2916, 9 Dec).
@@ -827,7 +830,7 @@ mod tests {
         assert!(present(&agents_md, "loop"));
 
         // An older AGENTS.md carrying the shared wording migrates cleanly to plain LOOP.
-        let old_shared = ALIASES[0].1;
+        let old_shared = ALIASES.iter().find(|(_, l)| l.contains("In Claude Code or Antigravity")).unwrap().1;
         fs::write(&agents_md, format!("{START}\n{old_shared}\n{END}\n")).unwrap();
         assert!(set_for(&agents_md, "loop", true, Some("codex")).unwrap());
         let migrated = fs::read_to_string(&agents_md).unwrap();
