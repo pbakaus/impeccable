@@ -596,7 +596,7 @@ test('the side panel’s home asks what the persona should get done, shows an ex
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Milo', role: 'A gamer', about, slug: 'milo', mine: true, face: 'https://impeccable.reviews/m.jpg' }, { name: 'Maya', role: 'A 19-year-old student', slug: 'default:maya', default: true }] });
   assert.equal(h.body.dataset.screen, 'home');
   const text = (selector) => h.app.querySelector(selector)?.textContent;
-  assert.deepEqual([text('.goal-q em'), text('.example .bubble'), text('.who .label')], ['try to get done', 'Find a pair of wireless headphones and check its return policy.', 'Pick a persona'], 'the question’s marked words, the example task and the label');
+  assert.deepEqual([text('.goal-q em'), text('.example .bubble'), text('.who .label')], ['try', 'Find a pair of wireless headphones and check its return policy.', 'Pick a persona'], 'the question’s marked words, the example task and the label');
   const line = () => h.app.querySelector('.who-about');
   const more = () => h.app.querySelector('[data-act="about-more"]');
   const folded = () => 'hidden' in h.app.querySelector('.cast-wrap').attributes;

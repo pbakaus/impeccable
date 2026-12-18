@@ -1269,7 +1269,9 @@ function home() {
   box.value = pre.task;
   const send = () => { hush(); pre.task = (box.value ?? pre.task).trim(); if (pre.task) void plan(); else box.focus(); };
   box.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
-  const [before, after] = COPY.home.goal(person.name).split(COPY.home.goalMarked);
+  // Split at the last match: a name such as Dmitry holds the marked word too.
+  const goal = COPY.home.goal(person.name), at = goal.lastIndexOf(COPY.home.goalMarked);
+  const [before, after] = [goal.slice(0, at), goal.slice(at + COPY.home.goalMarked.length)];
   return [
     top(hereUrl, { tools: true, back: leaveJourneys, act: 'out-back' }),
     // What to do first: the question, and an example of a task as if typed. Then who does it: the picked persona's
