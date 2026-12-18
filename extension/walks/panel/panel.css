@@ -532,8 +532,6 @@ button.hist-row:focus-visible { outline-offset: -2px; }
    right padding gives back the space the letter spacing leaves after the "O". */
 .out-chip { position: relative; top: -.3px; padding: 5.5px calc(7px - .06em) 5.5px 7px; border-radius: 6px; background: var(--lacquer); color: var(--gold);
   font-size: 10.5px; font-weight: 700; line-height: 1; letter-spacing: .06em; text-box: trim-both cap alphabetic; }
-.t-journeys .pic { flex: 1; min-height: 0; width: 100%; margin: 12px 0; }
-.t-journeys .w { fill: #fff; }
 /* Sign in with Pro: its mark, words and arrow centred together. */
 .out-cta { display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; height: 52px; margin: 0 -18px; padding: 0 18px;
   background: var(--lacquer); color: var(--inst-text); font-size: 14px; font-weight: 500; }
@@ -541,22 +539,39 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .out-cta .dots i { background: var(--gold); }
 .out-ar { color: var(--gold); transition: transform .2s var(--ease); }
 .t-journeys:is(:hover, :focus-visible) .out-ar { transform: translateX(4px); }
-.t-journeys .mv { transition: transform .7s var(--ease); }
-.t-journeys .tg { width: var(--w0); height: 14px; rx: 3.5px; transition: width .3s var(--ease), height .3s var(--ease), rx .3s var(--ease); }
-.t-journeys .nm { transition: opacity .15s .15s; }
-.t-journeys .say { opacity: 0; transition: opacity .15s; }
-.t-journeys.run .mv { transform: translate(var(--dx), var(--dy)); }
-.t-journeys.run .m2 { transition-delay: .12s; }
-.t-journeys.run .m3 { transition-delay: .24s; }
-.t-journeys.run .sp { width: var(--w1); height: 25px; rx: 12.5px; transition-delay: .75s; }
-.t-journeys.run .sp ~ .nm { opacity: 0; transition: opacity .12s .7s; }
-.t-journeys.run .say { opacity: 1; transition: opacity .2s .95s; }
-.t-journeys.run .m1 .arw { animation: out-click .3s .72s both; }
-.t-journeys.run .jbtn { animation: out-press .3s .78s both; }
+/* Maya's walk (tiles.js): the pages run edge to edge, the ones she isn't on faded back; each slide and glide takes the same
+   second, her bubble grows out of the cursor, and Buy turns gold (white on the gold tile). `.still` draws a moment at once. */
+.t-journeys .pic.jp { flex: 1; min-height: 0; width: calc(100% + 36px); margin: 8px -18px 4px; overflow: hidden; transition: opacity .45s var(--ease); }
+.t-journeys .jp.hide { opacity: 0; }
+.t-journeys .jp * { transform-box: view-box; transform-origin: 0 0; } /* the windows' drawings scale from their corner */
+.t-journeys .jp .jstrip { transition: transform 1s cubic-bezier(.65, 0, .35, 1); }
+.t-journeys .jp .jcur { opacity: 0; transition: transform 1s cubic-bezier(.65, 0, .35, 1), opacity .35s var(--ease); }
+.t-journeys .jp .jwin { transition: opacity .6s var(--ease); }
+.t-journeys .jp .jwin:not(.now) { opacity: .3; }
+.t-journeys .jp :is(.arw, .jbub) { transform-box: fill-box; }
+.t-journeys .jp .arw.press { animation: out-click .32s var(--ease) both; }
+.t-journeys .jp .jbub { opacity: 0; transform: scale(.7); transition: opacity .22s var(--ease), transform .38s cubic-bezier(.2, 1.3, .4, 1); }
+.t-journeys .jp .jbub.show { opacity: 1; transform: scale(1); }
+.t-journeys .jp .jbuy { transition: fill .25s var(--ease); }
+.t-journeys .jp .jbuy.on { fill: var(--gold); }
+.t-journeys:is(:hover, :focus-visible) .jp .jbuy.on { fill: #fff; }
+.t-journeys .jp .jring { transform-box: fill-box; transform-origin: center; fill: none; stroke: var(--gold); stroke-width: 2.2; opacity: 0; }
+.t-journeys .jp .jring.go { animation: out-ring .8s ease-out both; }
+.t-journeys.still :is(.jp, .jp *, .jrow *) { transition: none !important; }
+/* Under the pages, her photo and the line that follows her: where she is, then what she has found. */
+.jrow { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; margin: 0 -2px 6px; font-size: 13.5px; text-align: left; white-space: nowrap; }
+.jface { position: relative; flex: none; width: 30px; height: 30px; overflow: hidden; border-radius: 50%; box-shadow: 0 0 0 1.25px var(--ink); }
+.jface img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .3s var(--ease); }
+.jface[data-mood="calm"] .calm, .jface[data-mood="puzzled"] .puzzled, .jface[data-mood="happy"] .happy { opacity: 1; }
+.jname { font-size: 14.5px; font-weight: 700; }
+.jline { position: relative; min-width: 0; height: 20px; overflow: hidden; line-height: 20px; font-weight: 500; text-overflow: ellipsis; }
+.jline > span { display: block; transition: transform .35s var(--ease), opacity .25s var(--ease); }
+.jline > .up { transform: translateY(-14px); opacity: 0; }
+.jline > .down { transform: translateY(14px); opacity: 0; transition: none; }
+@keyframes out-ring { 0% { opacity: 1; transform: scale(.6); } 100% { opacity: 0; transform: scale(2.3); } }
 @keyframes out-ping { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(2.8); } }
 @keyframes out-click { 50% { transform: scale(.82); } }
-@keyframes out-press { 50% { transform: scale(.94); } }
-@media (prefers-reduced-motion: reduce) { .out-tile .pic * { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .out-tile :is(.pic, .jrow) * { animation: none !important; transition: none !important; } }
 /* A narrow panel (Chrome's side panel goes down to 360px): a little less room around the column and inside each tile, and
    the lines a half point smaller, so every name, line and Sign in with Pro stays on one line. */
 @media (max-width: 440px) {
@@ -565,6 +580,9 @@ button.hist-row:focus-visible { outline-offset: -2px; }
   .out-tile { padding-inline: 12px; }
   .out-tile small { font-size: 12.5px; }
   .out-cta { margin: 0 -12px; padding: 0 12px; }
+  .t-journeys .pic.jp { width: calc(100% + 24px); margin-inline: -12px; }
+  .jrow { font-size: 12.5px; }
+  .jname { font-size: 13.5px; }
 }
 
 /* A tool's screen: Back and the page, the tool's name in the home's headline voice, then what it found. */

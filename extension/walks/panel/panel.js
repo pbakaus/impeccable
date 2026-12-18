@@ -7,7 +7,7 @@
 //   panel.html                      the live panel
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
-import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS, HEAT_PAIR, HEAT_NONE, OUT, NO_JOURNEYS } from './tiles.js';
+import { PICTURES, READING, playJourneys, showJourneys, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS, HEAT_PAIR, HEAT_NONE, OUT, NO_JOURNEYS } from './tiles.js';
 import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
@@ -1940,12 +1940,12 @@ function signedOut() {
   const [name, line] = COPY.out.journeys;
   const signedIn = account?.signedIn === true;
   const noPro = signedIn && account.pro === false;
-  const journeys = el('button', { class: `out-tile t-journeys${journeysRunning ? ' run' : ''}`, type: 'button', 'data-act': noPro ? 'out-get-pro' : signedIn ? 'out-journeys' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (noPro) getPro(); else if (signedIn) openJourneys(); else void signIn(journeys); } },
+  const journeys = el('button', { class: 'out-tile t-journeys', type: 'button', 'data-act': noPro ? 'out-get-pro' : signedIn ? 'out-journeys' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (noPro) getPro(); else if (signedIn) openJourneys(); else void signIn(journeys); } },
     el('span', { class: 'out-head' }, el('b', { text: name }), el('span', { class: 'out-chip', text: COPY.out.pro })), el('small', { text: line }));
   journeys.insertAdjacentHTML?.('beforeend', PICTURES.journeys);
   journeys.append(el('span', { class: 'out-cta' }, mark('mark'), el('span', { text: noPro ? COPY.notPro.getPro : signedIn ? COPY.out.start : COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'out-ar', text: '→' })));
-  // The cursor tags fit their names once the tile is in the panel and its font is in.
-  queueMicrotask(() => document.fonts?.ready.then(() => sizeTags(journeys)));
+  // Maya's walk shows where it is now once the tile is in the panel and its font is in (her bubble is measured in it).
+  queueMicrotask(() => document.fonts?.ready.then(() => showJourneys(journeys)));
   playJourneys(() => app.querySelector('.t-journeys'));
   return [scanTop(),
     el('h1', { class: 'hd out-hd', text: COPY.out.headline }),

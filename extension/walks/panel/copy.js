@@ -33,6 +33,18 @@ export const COPY = {
     heat: ['Heat map', 'Where eyes go'],
     journeys: ['Journeys', 'How your users find their way'],
     pro: 'PRO',
+    /**
+     * The Journeys tile's picture (tiles.js, locked 18 December 2026): Maya walks four pages, her cursor says the one
+     * problem she hits on each, and the line under the pages follows her: "Maya is on Pricing", "Maya found 2 issues".
+     */
+    walk: {
+      name: 'Maya',
+      pages: ['Home', 'Pricing', 'Sign up', 'Checkout'],
+      says: ['Where’s pricing?', 'Which plan is mine?', 'What’s this field for?'],
+      buy: 'Buy',
+      on: (page) => `is on ${page}`,
+      found: (n) => `found ${n} issue${n === 1 ? '' : 's'}`,
+    },
     /** The Journeys tile's foot, signed in. */
     start: 'Start a journey',
     /** Under the picture of a page being read, while a check works (panel.js `read`). Squint and Notan test open at once and have none. */

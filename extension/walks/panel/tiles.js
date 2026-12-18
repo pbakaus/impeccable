@@ -5,6 +5,8 @@
  * plays by itself (`playJourneys`).
  */
 
+import { COPY } from './copy.js';
+
 const I = '#171614';
 const svg = (cls, viewBox, body, extra = '') => `<svg class="${cls}" viewBox="${viewBox}" aria-hidden="true" fill="none" stroke="${I}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"${extra}>${body}</svg>`;
 
@@ -45,23 +47,40 @@ const DOTS = [...Array(17)].flatMap((_, row) => [...Array(9)].map((_, col) => {
 const HEAT = `<rect x="22" y="6" width="106" height="200" rx="9" fill="#fff"/><clipPath id="out-hc"><rect x="22" y="6" width="106" height="200" rx="9"/></clipPath>
   <g clip-path="url(#out-hc)">${DOTS}</g><rect x="22" y="6" width="106" height="200" rx="9"/>`;
 
-/* Journeys: a page like Squint test's with three persona cursors drawn like FigJam's (a dart and a plain name tag). Each
-   run they move; Milo clicks the gold button and his tag turns into his question. All ink, the button the only gold. */
+/* Journeys (locked 18 December 2026, build/journeys-tile): Maya walks a site. Big outline windows (Home, Pricing, Sign up,
+   Checkout) slide past one by one; her cursor glides to each, and its bubble says only the problem she hits there. Under
+   the pages, her photo and one running line: where she is, then how many issues she has found. At Checkout she clicks
+   Buy, the picture's only gold, and smiles; the line keeps her count. `playJourneys` runs it. */
 const ARROW = 'M0 0L12.4 4.8L6.9 6.9L4.8 12.4Z';
-const cursor = ({ n, x, y, dx, dy, name, say }) => `<g transform="translate(${x} ${y})" style="transform-box:view-box;transform-origin:0 0"><g class="mv m${n}" style="--dx:${dx}px;--dy:${dy}px">
-  <path class="arw" d="${ARROW}" fill="${I}" stroke="#fff" stroke-width="2.2" paint-order="stroke"/>
-  <g transform="translate(9 13)" style="transform-box:view-box;transform-origin:0 0">
-    <rect class="tg${say ? ' sp' : ''}" x="0" y="0" fill="${I}" stroke="none"/>
-    <text class="nm" x="5" y="10.3" font-size="10" font-weight="600" fill="#fff" stroke="none">${name}</text>
-    ${say ? `<text class="say" x="10" y="16.7" font-size="11.5" font-weight="600" fill="#fff" stroke="none">${say}</text>` : ''}
-  </g></g></g>`;
-const JOURNEYS = `<rect class="w" x="18" y="14" width="234" height="180" rx="10"/>
-  <rect x="38" y="36" width="104" height="15" rx="2" fill="${I}" stroke="none"/><path d="M38 66h128M38 78h96"/>
-  <rect class="gold jbtn" x="38" y="100" width="58" height="20" rx="10"/>
-  <rect class="w" x="150" y="98" width="82" height="64" rx="5"/><circle cx="214" cy="113" r="5"/><path d="M150 155l22-20 15 13 12-9 33 22"/>
-  <path d="M38 146h70M38 157h50"/>
-  ${[{ n: 3, x: 22, y: 128, dx: 78, dy: -84, name: 'Robert' }, { n: 2, x: 128, y: 174, dx: -68, dy: -16, name: 'Maya' },
-    { n: 1, x: 176, y: 62, dx: -84, dy: 50, name: 'Milo', say: 'Where does this go?' }].map(cursor).join('')}`;
+/* Each page drawn in a 104 by 60 box, outlines only; `at` is where her cursor goes in that box. */
+const JPAGES = [
+  { at: [93, 3], body: `<path d="M70 3h10M86 3h16"/><path d="M0 16h50M0 25h60M0 32h42"/><rect x="0" y="42" width="26" height="10" rx="5"/>
+    <rect x="68" y="13" width="36" height="34" rx="3"/><path d="M68 42l11-10 8 7 6-5 11 8"/><circle cx="96" cy="21" r="2.5"/>` },
+  { at: [52, 49], body: [0, 36, 72].map((x) => `<rect x="${x}" y="2" width="32" height="56" rx="3"/>
+    <path d="M${x + 7} 11h18M${x + 7} 22h12M${x + 7} 30h16M${x + 7} 36h10"/><rect x="${x + 7}" y="45" width="18" height="8" rx="4"/>`).join('') },
+  { at: [60, 19], body: '<path d="M0 4h36"/><rect x="0" y="13" width="82" height="11" rx="3"/><rect x="0" y="29" width="82" height="11" rx="3"/><rect x="0" y="46" width="40" height="12" rx="6"/>' },
+  { at: [68, 46], body: `<path d="M0 4h54M0 12h36M84 4h20M0 22h104"/>
+    <rect class="jbuy" x="30" y="32" width="44" height="18" rx="9" fill="#fff"/><text x="52" y="44.6" font-size="10" font-weight="600" text-anchor="middle" fill="${I}" stroke="none">${COPY.out.walk.buy}</text>` },
+];
+const JW = 184, JH = 166, JGAP = 196, JX = 28, JY = 4, JVW = 240, JVH = 190;
+const jwin = (p) => {
+  const x = JX + p * JGAP, cx = x + 10, cy = JY + 30, cw = JW - 20, ch = JH - 38, s = Math.min(cw / 104, ch / 60);
+  const ox = cx + (cw - 104 * s) / 2, oy = cy + (ch - 60 * s) / 2, page = JPAGES[p];
+  return {
+    at: [+(ox + page.at[0] * s - p * JGAP).toFixed(1), +(oy + page.at[1] * s).toFixed(1)],
+    svg: `<g class="jwin"><rect x="${x}" y="${JY}" width="${JW}" height="${JH}" rx="9" fill="#fff"/><path d="M${x} ${JY + 21}h${JW}"/>
+      ${[10, 17, 24].map((d) => `<circle cx="${x + d}" cy="${JY + 10.5}" r="1.8" fill="${I}" stroke="none"/>`).join('')}
+      <text x="${x + 34}" y="${JY + 15}" font-size="11.5" font-weight="600" fill="${I}" stroke="none">${COPY.out.walk.pages[p]}</text>
+      <g transform="translate(${ox.toFixed(2)} ${oy.toFixed(2)}) scale(${s.toFixed(4)})" stroke-width="${(1.25 / s).toFixed(3)}">${page.body}</g></g>`,
+  };
+};
+const JWINS = JPAGES.map((_, p) => jwin(p));
+const JOURNEYS = `<svg class="pic jp" viewBox="0 0 ${JVW} ${JVH}" aria-hidden="true" fill="none" stroke="${I}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+  <g class="jstrip">${JWINS.map((w) => w.svg).join('')}</g><circle class="jring" cx="0" cy="0" r="10"/>
+  <g class="jcur"><path class="arw" d="${ARROW}" transform="scale(1.45)" fill="${I}" stroke="#fff" stroke-width="1.6" paint-order="stroke"/>
+    <g class="jbpos"><g class="jbub"><rect class="jbb" x="0" y="0" height="24" rx="7" fill="${I}" stroke="none"/>
+    <text class="jsay" x="9" y="16.4" font-size="13.5" font-weight="600" fill="#fff" stroke="none"></text></g></g></g></svg>
+  <span class="jrow" aria-hidden="true"><span class="jface" data-mood="calm">${['calm', 'puzzled', 'happy'].map((m) => `<img class="${m}" src="maya/${m}.webp" alt="">`).join('')}</span><span class="jname">${COPY.out.walk.name}</span><span class="jline"><span></span></span></span>`;
 
 /* Slop check while it scans: a long page in pale line; what the gold line has just passed is in ink, then pale again.
    The ink is a second page seen through a window that fades at its top (panel.css). `read` in panel.js moves them. */
@@ -78,40 +97,98 @@ export const PICTURES = {
   notan: svg('pic', '0 0 170 100', NOTAN),
   align: svg('pic', '0 0 170 100', ALIGN),
   heat: svg('pic', '0 0 150 230', HEAT),
-  journeys: svg('pic', '0 0 270 250', JOURNEYS, ' preserveAspectRatio="xMidYMid meet"'),
+  journeys: JOURNEYS,
 };
 
-/** Sizes each cursor tag to its name, and Milo's to his line: only once the picture is in the page and the font is in. */
-export function sizeTags(root) {
-  for (const tag of root.querySelectorAll('.tg')) {
-    const g = tag.parentNode, say = g.querySelector('.say');
-    tag.style.setProperty('--w0', `${g.querySelector('.nm').getComputedTextLength() + 10}px`);
-    if (say) tag.style.setProperty('--w1', `${say.getComputedTextLength() + 20}px`);
+/**
+ * Journeys plays by itself, hover or not, one loop for the panel's life. The loop keeps where Maya is (`walk`) and each
+ * step draws it on whichever Journeys tile is in the panel then (`find`), as the panel draws its screens again and again;
+ * a tile drawn mid-run takes the moment at once (`showJourneys`), with nothing sliding in.
+ */
+const walk = { page: 0, at: [JWINS[0].at[0] - 30, JVH - 8], say: -1, mood: 'calm', line: '', buy: false, hide: false, cursor: false };
+const W = COPY.out.walk;
+/** Her line: where she is, or once she hits a problem on that page, how many she has found so far. */
+const lineFor = (page, found) => (found > page ? W.found(found) : W.on(W.pages[page]));
+
+function draw(tile, still) {
+  const pic = tile?.querySelector?.('.jp');
+  if (!pic?.querySelector) return;
+  const $ = (sel) => pic.querySelector(sel);
+  if (still) tile.classList.add('still');
+  pic.classList.toggle('hide', walk.hide);
+  $('.jstrip').style.transform = `translateX(${-JGAP * walk.page}px)`;
+  pic.querySelectorAll('.jwin').forEach((w, i) => w.classList.toggle('now', i === walk.page));
+  const cur = $('.jcur');
+  cur.style.transform = `translate(${walk.at[0]}px, ${walk.at[1]}px)`;
+  cur.style.opacity = walk.cursor ? 1 : 0;
+  // Her bubble: laid out while hidden, under the cursor, slid left as far as it must to stay in the picture.
+  const say = $('.jsay'), bub = $('.jbub');
+  if (walk.say >= 0 && say.textContent !== W.says[walk.say] && say.getComputedTextLength) {
+    say.textContent = W.says[walk.say];
+    const w = say.getComputedTextLength() + 18, x = walk.at[0];
+    const bx = Math.max(4 - x, Math.min(-10, JVW - 4 - x - w));
+    $('.jbb').setAttribute('width', w);
+    $('.jbpos').setAttribute('transform', `translate(${bx.toFixed(1)} 21)`);
+    bub.style.transformOrigin = `${-bx}px 0`;
   }
+  bub.classList.toggle('show', walk.say >= 0);
+  $('.jbuy').classList.toggle('on', walk.buy);
+  const row = tile.querySelector('.jrow');
+  row.querySelector('.jface').dataset.mood = walk.mood;
+  roll(row.querySelector('.jline'), walk.line, still);
+  if (still) { void tile.offsetWidth; setTimeout(() => tile.classList.remove('still'), 30); }
+}
+/* The running line rolls: the old words slide up and out, the new ones come up from below. */
+function roll(box, text, still) {
+  const old = box.lastElementChild;
+  if (old?.textContent === text) return;
+  if (still || !old?.textContent) { box.replaceChildren(Object.assign(document.createElement('span'), { textContent: text })); return; }
+  old.classList.add('up');
+  setTimeout(() => {
+    const next = Object.assign(document.createElement('span'), { textContent: text, className: 'down' });
+    box.replaceChildren(next);
+    void next.offsetWidth; // laid out below first, so it slides up into place
+    next.classList.remove('down');
+  }, 180);
 }
 
-/**
- * Journeys plays by itself, hover or not (locked 4 December): the cursors move and Milo asks his question, it holds a
- * moment, everything drifts back, then it rests five seconds. One loop for the panel's life; each run plays on whichever
- * Journeys tile is drawn then (`find`), as the panel draws its screens again and again.
- */
-const RUN = 3200, BACK = 700, REST = 5000;
+/** Draws the moment on a tile just put in the panel, once its font is in (her bubble is measured in it). */
+export function showJourneys(tile) { draw(tile, true); }
+
 let playing = false;
-/** Whether a run is on now: a tile drawn mid-run starts in it, so a redraw doesn't snap the cursors home. */
-export let journeysRunning = false;
 export function playJourneys(find) {
   // Only where it can be seen: a page without matchMedia (the tests' stand-in DOM) never starts it.
   if (playing || typeof matchMedia !== 'function') return;
   playing = true;
-  const run = () => {
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      journeysRunning = true;
-      find()?.classList.add('run');
-      setTimeout(() => { journeysRunning = false; find()?.classList.remove('run'); }, RUN);
+  const step = (change) => { Object.assign(walk, change); draw(find()); };
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    // Still: the end of her walk, the whole story in one picture.
+    Object.assign(walk, { page: 3, at: JWINS[3].at, cursor: true, buy: true, mood: 'happy', line: W.found(3) });
+    return;
+  }
+  walk.line = lineFor(0, 0);
+  const run = async () => {
+    step({ hide: true }); await wait(450);
+    Object.assign(walk, { page: 0, at: [JWINS[0].at[0] - 30, JVH - 8], say: -1, mood: 'calm', buy: false, line: lineFor(0, 0) });
+    draw(find(), true);
+    await wait(60);
+    step({ hide: false, cursor: true }); await wait(500);
+    for (let i = 0; i < 4; i++) {
+      // The page slides in while she glides to it; a problem, her face, and the count go up together.
+      step({ page: i, at: JWINS[i].at, line: lineFor(i, i) }); await wait(1050);
+      if (i === 3) break;
+      step({ say: i, mood: 'puzzled', line: lineFor(i, i + 1) }); await wait(1900);
+      step({ say: -1, mood: 'calm' }); await wait(350);
     }
-    setTimeout(run, RUN + BACK + REST);
+    const tile = find(), arw = tile?.querySelector('.jcur .arw'), ring = tile?.querySelector('.jring');
+    arw?.classList.remove('press'); void arw?.getBBox?.(); arw?.classList.add('press');
+    await wait(150);
+    if (ring) { ring.setAttribute('cx', walk.at[0]); ring.setAttribute('cy', walk.at[1]); ring.classList.remove('go'); void ring.getBBox?.(); ring.classList.add('go'); }
+    step({ buy: true, mood: 'happy', line: W.found(3) }); await wait(3200);
+    run();
   };
-  setTimeout(run, 1200);
+  setTimeout(run, 600);
 }
 
 /** The box under a look before a pick: a pointer about to press what is framed. */
