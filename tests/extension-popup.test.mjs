@@ -592,7 +592,7 @@ test('the side panel’s Sees figures follow a profile that arrives after the pe
 // Catches the home losing what tells a person what to do: the question with the persona's name, an example task, and the
 // picked persona's line, whose See more folds the faces away and See less brings them back.
 test('the side panel’s home asks what the persona should get done, shows an example, and folds the faces for the full profile', async () => {
-  const about = 'Milo uses mobile apps and gaming interfaces daily, so he expects fast pages and gives up on long forms.';
+  const about = 'Uses mobile apps and gaming interfaces daily, so expects fast pages and gives up on long forms.';
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Milo', role: 'A gamer', about, slug: 'milo', mine: true, face: 'https://impeccable.reviews/m.jpg' }, { name: 'Maya', role: 'A 19-year-old student', slug: 'default:maya', default: true }] });
   assert.equal(h.body.dataset.screen, 'home');
   const text = (selector) => h.app.querySelector(selector)?.textContent;
@@ -600,7 +600,7 @@ test('the side panel’s home asks what the persona should get done, shows an ex
   const line = () => h.app.querySelector('.who-about');
   const more = () => h.app.querySelector('[data-act="about-more"]');
   const folded = () => 'hidden' in h.app.querySelector('.cast-wrap').attributes;
-  assert.deepEqual([line().attributes['data-full'], more().attributes['aria-expanded'], folded()], [' uses mobile apps and gaming interfaces daily, so he expects fast pages and gives up on long forms.', 'false', false], 'a profile that starts with the name goes on from it, the faces shown');
+  assert.deepEqual([line().attributes['data-full'], more().attributes['aria-expanded'], folded()], [' uses mobile apps and gaming interfaces daily, so expects fast pages and gives up on long forms.', 'false', false], 'the profile reads on from the name (“Milo uses…”), the faces shown');
   await h.press('about-more');
   assert.deepEqual([more().attributes['aria-expanded'], folded(), text('[data-act="about-more"]')], ['true', true, 'See less'], 'See more: the faces fold away');
   await h.press('about-more');
@@ -750,7 +750,7 @@ test('the side panel asks for the personas again until each of the person’s ow
   assert.deepEqual([asks(h), faces(h, 'nora'), h.app.querySelector('[data-act="confirm"]')], [made + 2, [[true, 0]], confirm], 'the photo is swapped in, nothing redrawn');
   await h.press('confirm');
   const homeAbout = () => h.app.querySelector('.who-about[data-slug="nora"]')?.attributes['data-full'];
-  assert.deepEqual([faces(h, 'nora'), String(h.app.querySelector('[data-act="pick-0"]').children[0].attributes.style).includes(photo), homeAbout()], [[], true, ', works nights; checks forms on a phone between rounds.'], 'the home’s tile wears the photo, its persona line the profile');
+  assert.deepEqual([faces(h, 'nora'), String(h.app.querySelector('[data-act="pick-0"]').children[0].attributes.style).includes(photo), homeAbout()], [[], true, ' works nights; checks forms on a phone between rounds.'], 'the home’s tile wears the photo, its persona line the profile');
   await wait(60_000);
   assert.equal(asks(h), made + 2, 'every own persona has a face: no more asks');
 

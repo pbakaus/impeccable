@@ -99,9 +99,9 @@ export const STUBS = {
 };
 
 /** The six every app has, as the personas read lists them: no faces yet, so their initials. */
-/** A full profile, as the server gives one: longer than the home's two lines, so its See more shows. */
+/** A full profile, as the server writes one (without the name): longer than the home's two lines, so its See more shows. */
 const ABOUT = {
-  Robert: 'Robert is 72 and reads with large text and zoom turned on. He shops online a few times a month, mostly for his garden, and calls his daughter when a checkout asks for something he doesn’t understand. Small grey text, and buttons that move when he zooms, make him give up.',
+  Robert: 'Reads with large text and zoom turned on. Shops online a few times a month, mostly for his garden, and calls his daughter when a checkout asks for something he doesn’t understand. Gives up on small grey text, and on buttons that move when he zooms.',
 };
 const PERSONAS = [
   ['Maya', 'A 19-year-old student on her phone, always in a hurry'],

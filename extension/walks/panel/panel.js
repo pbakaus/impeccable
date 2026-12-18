@@ -1273,14 +1273,18 @@ function home() {
     top(hereUrl, { tools: true, back: leaveJourneys, act: 'out-back' }),
     // What to do first: the question, and an example of a task as if typed. Then who does it: the picked persona's
     // two lines (See more opens the rest) and the faces. The task box stays at the foot.
+    // The gaps share the panel's spare height (panel.css): a short panel closes them first, a tall one opens them.
     el('div', { class: 'home-body' },
+      el('div', { class: 'gap gap-top' }),
       el('div', { class: 'goal' },
         el('h2', { class: 'goal-q' }, before, el('em', { text: COPY.home.goalMarked }), after),
         el('div', { class: 'example' }, el('span', { class: 'label', text: COPY.home.example }), el('p', { class: 'bubble', text: COPY.home.exampleTask }))),
+      el('div', { class: 'gap gap-mid' }),
       el('div', { class: 'who' },
         el('p', { class: 'label ruled', text: COPY.home.pick }),
         whoAbout(person),
-        el('div', { class: 'cast-wrap', hidden: pre.aboutOpen === true }, cast()))),
+        el('div', { class: 'cast-wrap', hidden: pre.aboutOpen === true }, cast())),
+      el('div', { class: 'gap gap-end' })),
     el('div', { class: 'box' },
       pre.note ? el('p', { class: 'err', role: 'alert', text: pre.note }) : null,
       // A copy Chrome won't update (loaded from the app's download): one quiet line when a newer one is out.
@@ -1297,15 +1301,16 @@ function home() {
 }
 
 /**
- * The picked persona in a line, their name in bold: a profile that starts with the name goes on from it ("Milo uses…");
- * any other profile or role follows a comma ("Robert, a 72-year-old…"). On the panel it is cut to two lines, See more
- * at the end of the second (`trimAbout`); opened, the whole of it with See less at its end, and the faces fold away.
+ * The picked persona in a line, their name in bold. A profile reads on from the name ("Milo uses…": the server writes
+ * it without the name, "Uses…", or with it); a role follows a comma ("Maya, a 19-year-old…"). On the panel it is cut to
+ * two lines, See more at the end of the second (`trimAbout`); opened, all of it with See less, and the faces fold away.
  */
+const lowFirst = (text) => (/^[A-Z](?![A-Z])/.test(text) ? text[0].toLowerCase() + text.slice(1) : text);
 function aboutWords(person) {
   const text = (person.about || person.role || '').trim();
   if (!text) return '';
   if (person.name && text.startsWith(person.name) && /^[\s,:]/.test(text.slice(person.name.length))) return text.slice(person.name.length);
-  return `, ${/^[A-Z](?![A-Z])/.test(text) ? text[0].toLowerCase() + text.slice(1) : text}`;
+  return person.about ? ` ${lowFirst(text)}` : `, ${lowFirst(text)}`;
 }
 function whoAbout(person) {
   const more = el('button', { type: 'button', class: 'more', 'data-act': 'about-more', 'aria-controls': 'who-about', 'aria-expanded': pre.aboutOpen ? 'true' : 'false', text: pre.aboutOpen ? COPY.home.less : COPY.home.more, onclick: () => { void foldAbout(); } });
@@ -1330,7 +1335,7 @@ function trimAbout() {
   if (!(lineHeight > 0) || typeof height() !== 'number') return;
   const lines = () => Math.round(height() / lineHeight);
   more.hidden = true;
-  if (lines() <= 2) return;
+  if (lines() <= 2) { if (pre.aboutOpen) { pre.aboutOpen = false; const faces = app.querySelector('.cast-wrap'); if (faces) faces.hidden = false; } return; }
   more.hidden = false;
   if (pre.aboutOpen) return;
   const words = full.split(' ');
