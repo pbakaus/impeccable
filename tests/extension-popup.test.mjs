@@ -597,6 +597,8 @@ test('the side panel’s home asks what the persona should get done, shows an ex
   assert.equal(h.body.dataset.screen, 'home');
   const text = (selector) => h.app.querySelector(selector)?.textContent;
   assert.deepEqual([text('.goal-q em'), text('.example .bubble'), text('.who .label')], ['try', 'Find a pair of wireless headphones and check its return policy.', 'Pick a persona'], 'the question’s marked words, the example task and the label');
+  const { COPY } = await import('../extension/walks/panel/copy.js');
+  assert.deepEqual(COPY.home.goal('Dmitry'), ['What should Dmitry ', 'try', ' on your site?'], 'a name holding the marked word leaves the question whole, with only its own word marked');
   const line = () => h.app.querySelector('.who-about');
   const more = () => h.app.querySelector('[data-act="about-more"]');
   const folded = () => 'hidden' in h.app.querySelector('.cast-wrap').attributes;

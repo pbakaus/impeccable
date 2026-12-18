@@ -1269,9 +1269,7 @@ function home() {
   box.value = pre.task;
   const send = () => { hush(); pre.task = (box.value ?? pre.task).trim(); if (pre.task) void plan(); else box.focus(); };
   box.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
-  // Split at the last match: a name such as Dmitry holds the marked word too.
-  const goal = COPY.home.goal(person.name), at = goal.lastIndexOf(COPY.home.goalMarked);
-  const [before, after] = [goal.slice(0, at), goal.slice(at + COPY.home.goalMarked.length)];
+  const [before, marked, after] = COPY.home.goal(person.name);
   return [
     top(hereUrl, { tools: true, back: leaveJourneys, act: 'out-back' }),
     // What to do first: the question, and an example of a task as if typed. Then who does it: the picked persona's
@@ -1280,7 +1278,7 @@ function home() {
     el('div', { class: 'home-body' },
       el('div', { class: 'gap gap-top' }),
       el('div', { class: 'goal' },
-        el('h2', { class: 'goal-q' }, before, el('em', { text: COPY.home.goalMarked }), after),
+        el('h2', { class: 'goal-q' }, before, el('em', { text: marked }), after),
         el('div', { class: 'example' }, el('span', { class: 'label', text: COPY.home.example }), el('p', { class: 'bubble', text: COPY.home.exampleTask }))),
       el('div', { class: 'gap gap-mid' }),
       el('div', { class: 'who' },
