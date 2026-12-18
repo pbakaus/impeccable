@@ -107,6 +107,21 @@ fn a_band_scores_nothing_and_what_is_on_it_stands_out() {
     }
 }
 
+/// One scale for every screen: a faint thing scores the same alone as with a strong one far from it.
+#[test]
+fn a_thing_scores_the_same_whatever_else_is_on_the_page() {
+    let left_half = |button: bool| {
+        let mut img = raster::create_image(1280, 800, [255, 255, 255, 255]);
+        raster::fill_rect(&mut img, 120.0, 140.0, 240.0, 40.0, [240.0, 241.0, 243.0, 255.0]);
+        if button { raster::fill_rect(&mut img, 1040.0, 640.0, 140.0, 44.0, [20.0, 90.0, 230.0, 255.0]); }
+        let s = views::weight_scores(&img, 4);
+        s.data.chunks(s.cols).flat_map(|row| row[..s.cols / 2].to_vec()).collect::<Vec<u8>>()
+    };
+    let (alone, beside) = (left_half(false), left_half(true));
+    let top = |s: &[u8]| s.iter().copied().max().unwrap();
+    assert!(top(&alone) > 0 && alone == beside, "alone {}, beside a button {}", top(&alone), top(&beside));
+}
+
 /// A surface is one to its very edge: a card that floats on the page gets no frame, and no line where its lower edge
 /// fades into a shadow.
 #[test]

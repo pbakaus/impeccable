@@ -41,8 +41,6 @@ const SOFTEN: i64 = 5;
 /// over the lower part; the upper part rises slowly so a large picture keeps its shading instead of filling up.
 const STEADY: f32 = 0.24;
 const FULL: f32 = 0.7;
-/// A picture whose softened differences are all within this of each other has nothing on it.
-const FLAT: f32 = 0.03;
 
 const NONE: u32 = u32::MAX;
 
@@ -529,16 +527,9 @@ pub(crate) fn field(img: &Image) -> Field {
     }
     let center = if sum > 1e-6 { (sum_x / sum, sum_y / sum) } else { (img.width as f64 / 2.0, img.height as f64 / 2.0) };
     let soft = metrics::blur_gray(&metrics::blur_gray(&Gray { width: w, height: h, data: raw }, SOFTEN), SOFTEN);
-    let (lo, hi) = soft.data.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
     let mut data = soft.data;
     for v in data.iter_mut() {
-        *v = if hi - lo < FLAT {
-            0.0
-        } else if *v <= STEADY {
-            0.6 * *v / STEADY
-        } else {
-            (0.6 + 0.4 * (*v - STEADY) / (FULL - STEADY)).min(1.0)
-        };
+        *v = if *v <= STEADY { 0.6 * *v / STEADY } else { (0.6 + 0.4 * (*v - STEADY) / (FULL - STEADY)).min(1.0) };
     }
     Field { width: w, data, center }
 }
