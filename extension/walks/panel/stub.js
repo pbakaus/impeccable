@@ -99,6 +99,10 @@ export const STUBS = {
 };
 
 /** The six every app has, as the personas read lists them: no faces yet, so their initials. */
+/** A full profile, as the server writes one (without the name): longer than the home's two lines, so its See more shows. */
+const ABOUT = {
+  Robert: 'Reads with large text and zoom turned on. Shops online a few times a month, mostly for his garden, and calls his daughter when a checkout asks for something he doesn’t understand. Gives up on small grey text, and on buttons that move when he zooms.',
+};
 const PERSONAS = [
   ['Maya', 'A 19-year-old student on her phone, always in a hurry'],
   ['Daniel', 'A 34-year-old busy professional, good with tech'],
@@ -106,7 +110,7 @@ const PERSONAS = [
   ['Robert', 'A 72-year-old retiree with low vision, using large text and zoom', 'older-eyes'],
   ['Sam', 'A 28-year-old daily user who is red-green colour-blind', 'colour-blind'],
   ['Grace', 'A 58-year-old office manager with a hand tremor'],
-].map(([name, role, sees]) => ({ name, role, slug: `default:${name.toLowerCase()}`, default: true, ...(sees ? { sees } : {}) }));
+].map(([name, role, sees]) => ({ name, role, slug: `default:${name.toLowerCase()}`, default: true, ...(sees ? { sees } : {}), ...(ABOUT[name] ? { about: ABOUT[name] } : {}) }));
 /** An app of the person's at the tab's address: its own cast, and one the person made. */
 const APP_CAST = [
   ['Mira', 'Studio manager, opens this first every morning'],

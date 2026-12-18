@@ -415,7 +415,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
       runtime: { id: 'ext', onMessage: { addListener: (listener) => messaged.push(listener) }, getManifest: () => ({ version: '9.9.9' }), async openOptionsPage() { opened.push('options'); }, async sendMessage(message) { sent.push(message); if (message.action === 'align') return typeof align === 'function' ? align() : align; if (message.action === 'views') return typeof views === 'function' ? views() : views; if (message.action === 'check') return typeof check === 'function' ? check() : check; if (message.action === 'focus') return typeof focusCheck === 'function' ? focusCheck() : focusCheck; if (message.action === 'heat-open') return { ok: true }; if (message.action === 'heat') return typeof heat === 'function' ? heat() : heat; if (message.control) return control[message.control]; await hold[message.account]; if (message.account === 'create' && create.ok) personas.push(create.persona); if (message.account === 'remove' && remove.ok) personas.splice(personas.findIndex((p) => p.mine && p.slug === message.slug) >>> 0, 1); return { status: status && { ...status }, 'sign-in': signIn, personas: message.app ? { ok: true, personas: cast } : { ok: true, personas }, apps, plan, walk, create, remove, journeys }[message.account]; } },
       storage: { local: area(local), session: { ...area(session), onChanged: { addListener: (listener) => changed.push(listener) } } },
       action: { async openPopup() { opened.push('popup'); } },
-      // Focus check's or Heat map's hold on a page: every look sent over it, whether the panel has let go, and what the page says back.
+      // Squint, Notan or Heat map's hold on a page: every look sent over it, whether the panel has let go, and what the page says back.
       tabs: { connect(id, { name }) { const port = { id, name, looks: [], held: true, postMessage(look) { this.looks.push(look); }, disconnect() { this.held = false; }, onMessage: { addListener(callback) { port.tell = async (message) => { callback(message); await tick(); }; } }, onDisconnect: { addListener(callback) { port.gone = async () => { port.held = false; callback(); for (let n = 0; n < 5; n += 1) await tick(); }; } } }; ports.push(port); return port; }, async create(made) { opened.push(made); }, async query() { return [{ id: front, url: at, status: load }]; }, onActivated: { addListener: (listener) => activated.push(listener) }, onUpdated: { addListener: (listener) => updated.push(listener) } },
     },
   });
@@ -589,6 +589,27 @@ test('the side panel’s Sees figures follow a profile that arrives after the pe
   assert.deepEqual([fact().match(/\d+ in \d+/)[0], fact().includes('Nora')], ['5 in 10', true]);
 });
 
+// Catches the home losing what tells a person what to do: the question with the persona's name, an example task, and the
+// picked persona's line, whose See more folds the faces away and See less brings them back.
+test('the side panel’s home asks what the persona should get done, shows an example, and folds the faces for the full profile', async () => {
+  const about = 'Uses mobile apps and gaming interfaces daily, so expects fast pages and gives up on long forms.';
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Milo', role: 'A gamer', about, slug: 'milo', mine: true, face: 'https://impeccable.reviews/m.jpg' }, { name: 'Maya', role: 'A 19-year-old student', slug: 'default:maya', default: true }] });
+  assert.equal(h.body.dataset.screen, 'home');
+  const text = (selector) => h.app.querySelector(selector)?.textContent;
+  assert.deepEqual([text('.goal-q em'), text('.example .bubble'), text('.who .label')], ['try to get done', 'Find a pair of wireless headphones and check its return policy.', 'Pick a persona'], 'the question’s marked words, the example task and the label');
+  const line = () => h.app.querySelector('.who-about');
+  const more = () => h.app.querySelector('[data-act="about-more"]');
+  const folded = () => 'hidden' in h.app.querySelector('.cast-wrap').attributes;
+  assert.deepEqual([line().attributes['data-full'], more().attributes['aria-expanded'], folded()], [' uses mobile apps and gaming interfaces daily, so expects fast pages and gives up on long forms.', 'false', false], 'the profile reads on from the name (“Milo uses…”), the faces shown');
+  await h.press('about-more');
+  assert.deepEqual([more().attributes['aria-expanded'], folded(), text('[data-act="about-more"]')], ['true', true, 'See less'], 'See more: the faces fold away');
+  await h.press('about-more');
+  assert.deepEqual([more().attributes['aria-expanded'], folded()], ['false', false], 'See less: the faces come back');
+  await h.press('about-more');
+  await h.press('pick-1');
+  assert.deepEqual([line().attributes['data-full'], more().attributes['aria-expanded'], folded()], [', a 19-year-old student', 'false', false], 'another persona: their role after a comma, and the line closed again');
+});
+
 test('the side panel plans before it walks: Send asks for a plan, a risky one asks to go ahead, Start walk sends its id, Edit brings the words back', async (t) => {
   // Alex, their own, has no face yet: the panel's waits for it run on these timers.
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -728,7 +749,8 @@ test('the side panel asks for the personas again until each of the person’s ow
   const confirm = h.app.querySelector('[data-act="confirm"]');
   assert.deepEqual([asks(h), faces(h, 'nora'), h.app.querySelector('[data-act="confirm"]')], [made + 2, [[true, 0]], confirm], 'the photo is swapped in, nothing redrawn');
   await h.press('confirm');
-  assert.deepEqual([faces(h, 'nora'), String(h.app.querySelector('[data-act="pick-0"]').children[0].attributes.style).includes(photo), about()], [[], true, personas[1].about], 'the home’s hero and tile wear the photo, the hero the profile');
+  const homeAbout = () => h.app.querySelector('.who-about[data-slug="nora"]')?.attributes['data-full'];
+  assert.deepEqual([faces(h, 'nora'), String(h.app.querySelector('[data-act="pick-0"]').children[0].attributes.style).includes(photo), homeAbout()], [[], true, ' works nights; checks forms on a phone between rounds.'], 'the home’s tile wears the photo, its persona line the profile');
   await wait(60_000);
   assert.equal(asks(h), made + 2, 'every own persona has a face: no more asks');
 
@@ -920,7 +942,7 @@ for (const [label, status, offers] of [
     const h = await sidePanel({ view: STUBS['signed-out'], status, signIn: { ...signedIn, ok: true }, personas: [{ name: 'Mira', role: '', slug: 'mira' }] });
     // Signed out, the home of tools (locked 4 December 2026): its four tools, Journeys' Sign in with Pro, and no Scan
     // until Slop check is opened.
-    const tools = ['signed-out', 'not-pro'].includes(h.body.dataset.screen) ? ['out-slop', 'out-focus', 'out-align', 'out-heat'] : [];
+    const tools = ['signed-out', 'not-pro'].includes(h.body.dataset.screen) ? ['out-slop', 'out-squint', 'out-notan', 'out-align', 'out-heat'] : [];
     assert.deepEqual(h.acts(), ['settings', ...tools, ...offers]);
     if (!tools.length) assert.equal(h.app.querySelector('section[id="panel-scan"]')?.hidden, false, 'Scan is on the screen');
     if (offers[0] === 'out-get-pro') {
@@ -928,9 +950,9 @@ for (const [label, status, offers] of [
       // The Journeys tile opens the checkout as Get Pro does, and the home stays.
       await h.press('out-get-pro');
       assert.deepEqual([h.sent.filter((m) => m.account === 'get-pro').length, h.body.dataset.screen], [1, 'not-pro']);
-      // Its tools open as signed out: Focus check, then Back to the home.
-      await h.press('out-focus');
-      assert.equal(h.app.querySelector('.out-hd')?.textContent, 'Focus check');
+      // Its tools open as signed out: Align check, then Back to the home.
+      await h.press('out-align');
+      assert.equal(h.app.querySelector('.out-hd')?.textContent, 'Align check');
       await h.press('out-back');
       assert.ok(h.acts().includes('out-get-pro'), 'back on the home of tools');
       const asked = (panel) => panel.sent.filter((m) => m.account === 'status').length;
@@ -1310,33 +1332,35 @@ test('Align check tries once a load, a reload too, not as the page moves its #fr
   assert.equal(checks(h).length, 2);
 });
 
-test('Focus check holds one look on the page: Squint, Notan, the page as it is, and nothing once it is left', async () => {
+test('Squint test and Notan test each hold their own look on the page, the page as it is, and nothing once left', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, focusCheck: { ok: true, tones: [70, 160] } });
-  await h.press('out-focus');
+  await h.press('out-squint');
   const looks = () => h.ports.map((port) => [port.name, port.id, port.held, port.looks.map((look) => look.view)]);
-  const seen = () => h.app.querySelectorAll('[data-for]').filter((each) => each.classList.contains('on')).map((each) => each.dataset.for);
-  const pressed = () => ['squint', 'notan'].map((kind) => h.app.querySelector(`[data-act="focus-${kind}"]`).attributes['aria-pressed']);
-  assert.deepEqual([looks(), pressed(), seen()], [[['impeccable-focus', 1, true, ['squint']]], ['true', 'false'], ['squint', 'squint']]);
-  await h.press('focus-notan');
-  assert.deepEqual([looks()[0][3], pressed(), seen(), h.ports[0].looks.at(-1).tones], [['squint', 'notan'], ['false', 'true'], ['notan', 'notan'], [70, 160]]);
+  const heading = () => [h.app.querySelectorAll('.fc-goal').map((each) => `${each.tagName} ${each.querySelector('em').textContent}`), h.app.querySelectorAll('.out-hd').length];
+  // No title: the question is the heading, and No leads to what to do (their marked words; the stand-in keeps no bare text).
+  assert.deepEqual([looks(), heading()], [[['impeccable-focus', 1, true, ['squint']]], [['H1 main message', 'H2 notice first'], 0]]);
+  assert.deepEqual(['focus-squint', 'focus-notan'].map((act) => h.acts().includes(act)), [false, false], 'no switch between the looks');
   await h.press('focus-off');
-  assert.deepEqual([h.ports[0].looks.at(-1).view, pressed(), h.app.querySelector('[data-act="focus-off"]').textContent], [null, ['false', 'false'], 'Turn check back on']);
+  assert.deepEqual([h.ports[0].looks.at(-1).view, h.app.querySelector('[data-act="focus-off"]').textContent], [null, 'Turn check back on']);
   await h.press('focus-off');
-  assert.equal(h.ports[0].looks.at(-1).view, 'notan', 'back to the look it had');
+  assert.equal(h.ports[0].looks.at(-1).view, 'squint', 'back to its look');
   assert.deepEqual([h.ports.length, h.sent.filter((m) => m.action === 'focus').length, h.sent.some((m) => String(m.action).startsWith('views'))], [1, 1, false], 'one hold, one capture, no picture laid over');
   await h.press('out-back');
-  assert.deepEqual([h.ports[0].held, h.ports.length, h.acts().includes('out-focus')], [false, 1, true]);
+  assert.deepEqual([h.ports[0].held, h.ports.length, h.acts().includes('out-squint')], [false, 1, true]);
+  // Notan test, after Squint test: Notan, with its cut-offs.
+  await h.press('out-notan');
+  assert.deepEqual([h.ports.length, h.ports[1].looks, heading()[0]], [2, [{ view: 'notan', tones: [70, 160] }], ['H1 main button', 'H2 main button']]);
 });
 
 /** What the box under a check says: what to click, or what was and what comes next, with its button. */
 const asked = (h) => [...h.app.querySelector('.fc-next').nodes()].filter((node) => ['B', 'P', 'BUTTON', 'SMALL'].includes(node.tagName) && node.textContent).map((node) => node.textContent);
 const clipboard = (fails = false) => { const copied = []; navigator.clipboard = { async writeText(text) { if (fails) throw new Error('no'); copied.push(text); } }; return copied; };
 
-test('Focus check asks for a click on the page, then says what was picked, with a request to copy; each look has its own', async () => {
+test('Squint test asks for a click on the page, then says what was picked, with a request to copy', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, focusCheck: { ok: true, tones: [70, 160] } });
-  await h.press('out-focus');
+  await h.press('out-squint');
   const [port] = h.ports;
-  assert.deepEqual(asked(h), ['What should people notice first?', 'Click it on your page. Your agent can help it stand out.']);
+  assert.deepEqual(asked(h), ['Click on your page.']);
   const pick = { kind: 'Button', text: 'See the lamps', selector: 'button.buy', now: '140 × 44px' };
   await port.tell({ look: 'squint', pick });
   assert.deepEqual(asked(h), ['Button', '“See the lamps”', 'Ask your agent to make this the first thing people notice.', 'Copy for your agent']);
@@ -1346,13 +1370,13 @@ test('Focus check asks for a click on the page, then says what was picked, with 
   clipboard(true);
   await h.press('focus-copy');
   assert.equal(asked(h)[2], 'Couldn’t copy it. Try again.');
-  await h.press('focus-notan');
-  assert.deepEqual(asked(h)[0], 'Which one is your main button?');
-  await h.press('focus-squint');
+  // A pick for the other look is kept for its own screen, not shown here.
+  await port.tell({ look: 'notan', pick: { ...pick, text: 'Buy' } });
+  assert.deepEqual(asked(h).slice(1, 3), ['“See the lamps”', 'Ask your agent to make this the first thing people notice.']);
   await h.press('focus-clear');
-  assert.deepEqual([port.looks.at(-1), asked(h)[0]], [{ clear: 'squint' }, 'What should people notice first?']);
+  assert.deepEqual([port.looks.at(-1), asked(h)], [{ clear: 'squint' }, ['Click on your page.']]);
   await h.press('focus-off');
-  assert.equal(asked(h)[1], 'Turn the check back on to pick something.');
+  assert.deepEqual(asked(h), ['Click on your page.', 'Turn the check back on to pick something.']);
 });
 
 // Heat map: the panel holds it on the page and asks for the scores; the page says what is pointed at and picked.
@@ -1461,7 +1485,7 @@ test('a page that changes its own address is checked once it has had time to dra
 for (const found of [true, false]) {
   test(`a check that failed ${found ? 'on one tab' : 'with no tab to be found'} is tried on the next one that comes to the front`, async () => {
     const rows = { ok: true, rows: [], missed: [], url: 'https://tidy.example/' };
-    const tools = { focus: ['focusCheck', 'focus', { ok: true, tones: [70, 160] }], heat: ['heat', 'heat-open', { ok: true }], align: ['check', 'check', rows] };
+    const tools = { squint: ['focusCheck', 'focus', { ok: true, tones: [70, 160] }], heat: ['heat', 'heat-open', { ok: true }], align: ['check', 'check', rows] };
     for (const [tool, [answers, action, good]] of Object.entries(tools)) {
       let works = false;
       const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, [answers]: () => (works ? good : { ok: false, why: 'origin' }) });
@@ -1471,7 +1495,7 @@ for (const found of [true, false]) {
       if (tool === 'heat') globalThis.chrome.runtime.sendMessage = async (message) => (message.action === 'heat-open' && !works ? (h.sent.push(message), { ok: false }) : send(message));
       await h.press(`out-${tool}`);
       for (let n = 0; n < 5; n += 1) await tick();
-      const again = `${tool === 'align' ? 'check' : tool}-again`;
+      const again = `${{ align: 'check', squint: 'focus' }[tool] ?? tool}-again`;
       const failed = () => h.app.querySelectorAll('[data-state="failed"]').length > 0;
       assert.deepEqual([tool, failed(), h.acts().includes(again)], [tool, true, true]);
       works = true;
@@ -1564,7 +1588,7 @@ test('Align check and Heat map show the same scanning screen while they work, ea
 // Every screen with a way back has the home's top row: the chevron, the site, then the cog.
 test('each signed-out check has the chevron, the site and the cog, and its chevron goes home', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, focusCheck: { ok: true, tones: [70, 160] } });
-  for (const tool of ['slop', 'focus', 'align', 'heat']) {
+  for (const tool of ['slop', 'squint', 'notan', 'align', 'heat']) {
     await h.press(`out-${tool}`);
     const row = h.app.querySelector('div.top');
     assert.deepEqual([tool, row.querySelectorAll('[data-act]').map((each) => each.attributes['data-act']), where(h)], [tool, ['out-back', 'settings'], 'tidy.example']);
@@ -1574,7 +1598,7 @@ test('each signed-out check has the chevron, the site and the cog, and its chevr
 });
 
 test('on a page no extension can read, each check shows the detector’s Open a web page and asks nothing of the page', async () => {
-  for (const tool of ['focus', 'align', 'heat']) {
+  for (const tool of ['squint', 'notan', 'align', 'heat']) {
     const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, url: 'chrome://extensions/', focusCheck: { ok: true, tones: [70, 160] } });
     h.scanBox.dataset.state = 'blocked';
     await h.press(`out-${tool}`);
@@ -2127,7 +2151,7 @@ test('the store build’s Options page shows no account while production offers 
 test('the store build’s side panel opens the signed-out home once production offers sign-in', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: { ok: true, available: true, signedIn: false }, root: stagedStore() });
   assert.equal(h.body.dataset.screen, 'signed-out');
-  assert.deepEqual(h.acts().filter((act) => /^out-|^sign-in$/.test(act)).sort(), ['out-align', 'out-focus', 'out-heat', 'out-slop', 'sign-in']);
+  assert.deepEqual(h.acts().filter((act) => /^out-|^sign-in$/.test(act)).sort(), ['out-align', 'out-heat', 'out-notan', 'out-slop', 'out-squint', 'sign-in']);
   assert.match(words(h.body), /Before you ship.*Sign in with Pro/s);
 });
 
