@@ -130,7 +130,7 @@ new Intl.DateTimeFormat('ar-SA-u-ca-islamic').format(new Date());
 
 **Character set support**:
 - Use UTF-8 encoding everywhere
-- Test with Chinese/Japanese/Korean (CJK) characters
+- Test with Chinese/Japanese/Korean (CJK) characters; set explicit `lang` (`ja`, `zh-Hans`, `zh-Hant`, `ko`) and avoid `system-ui` before `sans-serif`/`serif` or one shared CJK face so browsers pick regional glyph shapes
 - Test with emoji (they can be 2-4 bytes)
 - Handle different scripts (Latin, Cyrillic, Arabic, etc.)
 
