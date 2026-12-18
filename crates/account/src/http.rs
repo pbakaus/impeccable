@@ -78,9 +78,21 @@ impl std::fmt::Display for ApiError {
 /// from `state.json` or from metadata is checked here, at the boundary,
 /// before any code, token or verifier is attached to it.
 pub struct Client {
-    agent: ureq::Agent,
+    /// The agent and when it last started a request. Its pool keeps connections between requests.
+    agent: std::sync::Mutex<(ureq::Agent, std::time::Instant)>,
+    build: Box<dyn Fn() -> ureq::Agent + Send + Sync>,
+    /// How long a pooled connection may sit unused before the next request opens a new one instead.
+    idle: Duration,
     origin: String,
 }
+
+/// A connection the pool has held longer than this is never reused. A server closes an idle connection after a few
+/// seconds to a few minutes, and the system (or a router, VPN or proxy on the way) can then reset it: macOS does
+/// about a minute after the close. ureq's check of a pooled connection fails the whole request on a reset instead of
+/// opening a new one, so a request after a long pause (a person reading the consent page before the code exchange,
+/// an MCP server idle between tool calls) could fail without ever reaching the service. Within this window a
+/// server's close is seen as a clean close, which ureq handles.
+const POOL_IDLE: Duration = Duration::from_secs(20);
 
 /// Largest JSON answer read from the service.
 const MAX_JSON: u64 = 1024 * 1024;
@@ -94,31 +106,54 @@ impl Client {
     }
 
     pub fn with_deadline(account: &Account, deadline: Duration) -> Client {
+        Client::with_pool_idle(account, deadline, POOL_IDLE)
+    }
+
+    fn with_pool_idle(account: &Account, deadline: Duration, idle: Duration) -> Client {
+        let (loopback, issuer) = (account.is_loopback(), account.issuer.clone());
+        let build = move || Client::agent_for(loopback, &issuer, deadline);
+        Client {
+            agent: std::sync::Mutex::new((build(), std::time::Instant::now())),
+            build: Box::new(build),
+            idle,
+            origin: account.issuer.clone(),
+        }
+    }
+
+    /// The agent for this request: a new one, with an empty pool, when the last request started longer ago than
+    /// [`POOL_IDLE`].
+    fn agent(&self) -> ureq::Agent {
+        let mut held = self.agent.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if now.duration_since(held.1) > self.idle {
+            held.0 = (self.build)();
+        }
+        held.1 = now;
+        held.0.clone()
+    }
+
+    fn agent_for(loopback: bool, issuer: &str, deadline: Duration) -> ureq::Agent {
         // A loopback rehearsal must not be sent to a corporate proxy, and
         // its names never reach a resolver: plain HTTP is allowed for them
         // only because they cannot leave the machine.
-        let builder = if account.is_loopback() {
+        let builder = if loopback {
             ureq::AgentBuilder::new().resolver(resolve_loopback)
         } else {
             // Every request stays on the issuer's origin (`checked`), so its
             // host decides the NO_PROXY match for the whole client.
-            impeccable_context::http::agent_builder(&account.issuer)
+            impeccable_context::http::agent_builder(issuer)
         };
         // ureq 2 gives timeout_connect precedence over its overall timeout.
         // DNS remains synchronous and unbounded in ureq; this cap bounds the
         // connect operation, not resolution. Never move a report upload to a detached
         // worker: it could transmit after the caller's timeout or opt-out.
-        let agent = builder
+        builder
             .timeout_connect(deadline.min(Duration::from_secs(10)))
             .timeout_read(deadline.min(Duration::from_secs(30)))
             .timeout(deadline)
             .user_agent(concat!("impeccable/", env!("CARGO_PKG_VERSION")))
             .redirects(0)
-            .build();
-        Client {
-            agent,
-            origin: account.issuer.clone(),
-        }
+            .build()
     }
 
     fn checked(&self, url: &str) -> Result<(), ApiError> {
@@ -143,7 +178,7 @@ impl Client {
         headers: &[(&str, &str)],
     ) -> Result<serde_json::Value, ApiError> {
         self.checked(url)?;
-        let mut req = self.agent.get(url).set("accept", "application/json");
+        let mut req = self.agent().get(url).set("accept", "application/json");
         for (name, value) in headers {
             req = req.set(name, value);
         }
@@ -184,7 +219,7 @@ impl Client {
         max_bytes: u64,
     ) -> Result<(u16, Option<String>, serde_json::Value), ApiError> {
         self.checked(url)?;
-        let mut req = self.agent.get(url)
+        let mut req = self.agent().get(url)
             .set("accept", "application/json")
             .set("authorization", &bearer_header(bearer)?);
         if let Some(etag) = etag { req = req.set("if-none-match", etag); }
@@ -216,14 +251,14 @@ impl Client {
         form: &[(&str, &str)],
     ) -> Result<serde_json::Value, ApiError> {
         self.checked(url)?;
-        let req = self.agent.post(url).set("accept", "application/json");
+        let req = self.agent().post(url).set("accept", "application/json");
         json_body(req.send_form(form))
     }
 
     /// A form POST whose answer has no body worth reading (revocation).
     pub fn post_form_empty(&self, url: &str, form: &[(&str, &str)]) -> Result<(), ApiError> {
         self.checked(url)?;
-        self.agent
+        self.agent()
             .post(url)
             .send_form(form)
             .map(|_| ())
@@ -249,7 +284,7 @@ impl Client {
     ) -> Result<serde_json::Value, ApiError> {
         self.checked(url)?;
         let mut req = self
-            .agent
+            .agent()
             .post(url)
             .set("accept", "application/json")
             .set("authorization", &bearer_header(bearer)?);
@@ -263,7 +298,7 @@ impl Client {
     /// its exact length and type; the JSON answer. An artifact asset's upload (REN-2123).
     pub fn put_bytes(&self, url: &str, content_type: &str, body: &[u8]) -> Result<serde_json::Value, ApiError> {
         self.checked(url)?;
-        let req = self.agent.put(url).set("accept", "application/json").set("content-type", content_type);
+        let req = self.agent().put(url).set("accept", "application/json").set("content-type", content_type);
         json_body(req.send_bytes(body))
     }
 
@@ -275,7 +310,7 @@ impl Client {
     /// Critique frame upload: authenticated, same-origin, exact byte length.
     pub fn post_capture(&self, url: &str, bearer: &str, body: &[u8]) -> Result<serde_json::Value, ApiError> {
         self.checked(url)?;
-        json_body(self.agent.post(url)
+        json_body(self.agent().post(url)
             .set("authorization", &bearer_header(bearer)?)
             .set("content-type", "image/webp")
             .set("content-length", &body.len().to_string())
@@ -292,7 +327,7 @@ impl Client {
     ) -> Result<(Vec<u8>, Option<String>), ApiError> {
         self.checked(url)?;
         let resp = self
-            .agent
+            .agent()
             .get(url)
             .set("authorization", &bearer_header(bearer)?)
             .call()
@@ -408,6 +443,18 @@ pub fn valid_token(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
 }
 
+/// An agent for a loopback service other than the account service (a local
+/// dev server's own pages): loopback names only, no proxy, no redirects.
+pub fn loopback_agent(deadline: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .resolver(resolve_loopback)
+        .timeout_connect(deadline)
+        .timeout(deadline)
+        .user_agent(concat!("impeccable/", env!("CARGO_PKG_VERSION")))
+        .redirects(0)
+        .build()
+}
+
 /// Loopback rehearsal names resolve to loopback, without a resolver
 /// (RFC 6761 section 6.3); any other name is refused rather than looked up.
 fn resolve_loopback(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
@@ -485,6 +532,90 @@ pub fn get_loopback_no_redirect(raw: &str, timeout: Duration) -> Result<(), &'st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A service that answers its first connection and leaves it to the pool, then resets that connection (as a
+    /// system, router or proxy does to one left idle), and answers every later connection once. The requests it
+    /// was asked, in order.
+    #[cfg(unix)]
+    fn resetting_service() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::io::AsRawFd;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        // Two connections at most: the pooled one and the one a fresh pool opens. The caller wakes it with an empty
+        // connection when fewer come, and joins it.
+        let server = std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().flatten().take(2).enumerate() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let mut len = 0;
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; len];
+                let _ = reader.read_exact(&mut body);
+                log.lock().unwrap().push(line.trim().to_string());
+                let mut s = stream;
+                let close = if n == 0 { "" } else { "connection: close\r\n" };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n{close}\r\n{{}}");
+                let _ = s.flush();
+                if n == 0 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    // A linger of zero makes the close a reset.
+                    let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+                    unsafe {
+                        libc::setsockopt(
+                            s.as_raw_fd(),
+                            libc::SOL_SOCKET,
+                            libc::SO_LINGER,
+                            &linger as *const _ as *const libc::c_void,
+                            std::mem::size_of::<libc::linger>() as libc::socklen_t,
+                        );
+                    }
+                    drop(reader);
+                    drop(s);
+                }
+            }
+        });
+        (origin, seen, server)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_request_after_a_pause_never_rides_a_connection_reset_while_idle() {
+        // Catches: `login` failing when the person spends a minute in the browser before Connect. The metadata read
+        // left a connection in the pool; the system reset it about a minute after the server closed it; ureq's check
+        // of that pooled connection then failed the code exchange, which never reached the service.
+        let exchange = |idle: Duration| {
+            let (origin, seen, server) = resetting_service();
+            let account = Account { issuer: origin.clone(), home: std::path::PathBuf::from("/unused") };
+            let client = Client::with_pool_idle(&account, REQUEST_DEADLINE, idle);
+            let meta = client.get_json(&format!("{origin}/meta"), None);
+            std::thread::sleep(Duration::from_millis(400));
+            let answer = client.post_form(&format!("{origin}/token"), &[("grant_type", "authorization_code")]);
+            // Ends the server: an empty connection when the second never came (refused once it has).
+            let _ = std::net::TcpStream::connect(origin.trim_start_matches("http://"));
+            server.join().unwrap();
+            assert!(meta.is_ok(), "{meta:?}");
+            let reached = seen.lock().unwrap().iter().any(|l| l == "POST /token HTTP/1.1");
+            (answer, reached)
+        };
+        // The fix: past the idle window, a new connection.
+        let (answer, reached) = exchange(Duration::from_millis(200));
+        assert!(answer.is_ok() && reached, "{answer:?}");
+        // The test reproduces the failure: reusing the reset connection fails before the request is sent.
+        let (answer, reached) = exchange(Duration::from_secs(3600));
+        assert!(answer.is_err() && !reached, "{answer:?}");
+    }
 
     #[test]
     fn loopback_names_never_reach_a_resolver() {

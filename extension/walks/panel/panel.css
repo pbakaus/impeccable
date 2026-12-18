@@ -89,6 +89,46 @@ b { font-weight: 500; }
 @media (max-width: 440px) { .top:has(> [data-act="from-app"]) > .where { display: none; } }
 /* The persona's part of the home and of Make a persona: centred between the top bar and the box, from the top with a scroll when there is no room. */
 .middle { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; padding: 24px 0 8px; }
+/*
+ * Journeys' home: the question and an example task first, then who does it (the picked persona's two lines and the
+ * faces), the task box at the foot. The three gaps share the spare height: they open on a tall panel and close to
+ * their least on a short one, which also gets a smaller question and example, so the box stays in view.
+ */
+.home-body { flex: 1 0 auto; display: flex; flex-direction: column; text-align: center; }
+.home-body .gap { flex: 1 1 0; }
+.gap-top { min-height: 4px; max-height: 32px; }
+.gap-mid { flex-grow: 2; min-height: 22px; max-height: 72px; }
+.gap-end { flex-grow: 2; min-height: 22px; }
+.goal, .who { flex: none; }
+.goal-q { max-width: 15em; margin: 0 auto; font-size: 27px; font-weight: 700; line-height: 40px; letter-spacing: -.02em; color: var(--ink); text-wrap: balance; }
+.goal-q em { margin: 0 -.04em; padding: 0 .16em .04em; border-radius: 3px; background: var(--vivid); color: var(--on-gold); font-style: normal; white-space: nowrap; }
+.home-body .label { display: block; font-family: "JetBrains Mono", monospace; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.example { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 24px; }
+/* The example as a message someone typed: grey, its corner at the bottom left. */
+.example .bubble { max-width: 100%; padding: 12px 18px; border-radius: 18px 18px 18px 4px; background: var(--paper-deep); font-size: 18px; line-height: 1.4; color: var(--ink); text-align: left; text-wrap: pretty; }
+.home-body .label.ruled { display: flex; align-items: center; gap: 10px; margin: 0 4px 18px; }
+.home-body .label.ruled::before, .home-body .label.ruled::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+.who-about { max-width: 34ch; margin: 0 auto; font-size: 15px; line-height: 1.55; color: var(--text); text-wrap: pretty; }
+.who-about b { font-weight: 600; color: var(--ink); }
+.who-about .more { display: inline; padding: 0 2px; border-radius: 4px; white-space: nowrap; font: inherit; font-weight: 600; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--mute-deep); }
+.who-about .more:hover { color: var(--ink); }
+.who-about .more[hidden] { display: none; }
+/* The faces' wrapper is what folds away on See more: flow-root keeps the faces' margin inside it. */
+.cast-wrap { display: flow-root; overflow: hidden; }
+.cast-wrap[hidden] { display: none; }
+.who .cast { margin-top: 24px; }
+@media (max-height: 820px) {
+  .goal-q { font-size: 21px; line-height: 30px; }
+  .example { margin-top: 12px; }
+  .example .bubble { padding: 10px 16px; font-size: 16px; }
+  .gap-mid { min-height: 14px; }
+  .gap-end { min-height: 12px; }
+  .home-body .label.ruled { margin-bottom: 10px; }
+  .who-about { font-size: 14px; }
+  .who .cast { margin-top: 12px; }
+  .screen-home .text { min-height: calc(2 * 1.45em + 12px); }
+}
+@media (max-width: 380px) { .goal-q { font-size: 21px; line-height: 31px; } .example .bubble { font-size: 16px; } }
 .hero { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
 .hero .face { margin-bottom: 8px; }
 .name { font-family: var(--wordmark); font-weight: 200; font-size: 3.25rem; line-height: .9; color: var(--ink); }
@@ -436,7 +476,7 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .seg button:hover { color: var(--ink); }
 .seg button[aria-pressed="true"] { background: var(--paper-raised); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px oklch(13% 0 0 / .12); }
 
-/* Align check (`align`) and Focus check (`views`) when they couldn't run. */
+/* Align check (`align`) and the looks (`views`) when they couldn't run. */
 .align { flex: 1 0 auto; display: flex; flex-direction: column; }
 .align-hd { margin: 40px 0 20px; }
 .align-acts { display: flex; margin-top: 12px; }
@@ -466,7 +506,7 @@ button.hist-row:focus-visible { outline-offset: -2px; }
    The top row spans the panel like Chrome's header above it, so the cog stays under Chrome's pin (".top", 45px in). */
 #app:is(.screen-signed-out, .screen-not-pro) > :not(.top) { width: 100%; max-width: 520px; margin-inline: auto; }
 .hd.out-hd { flex: none; font-size: 50px; line-height: 1; margin: 8px 0 18px; text-wrap: initial; }
-/* Everything on the home sits on the centre line: the headline (and Slop check's, Focus check's, and any tool's on a page it can't read),
+/* Everything on the home sits on the centre line: the headline (and Slop check's, Heat map's, and any tool's on a page it can't read),
    each group's name between two rules, and every tile's words. */
 .out-hd, .out-line { text-align: center; }
 .out-hd:has(+ .out-body:not(.out-slop, .out-focus, .out-align, .out-heat)):not(:has(+ .out-body .scan)) { text-align: left; }
@@ -508,12 +548,13 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .t-slop:is(:hover, :focus-visible) :is(.mag, .halo) { opacity: 1; transition: opacity .25s .45s; }
 .t-slop .ping { opacity: 0; }
 .t-slop:is(:hover, :focus-visible) .ping { animation: out-ping .9s .7s ease-out 2 both; }
-/* Focus check: the viewfinder corners snap onto the gold button. */
-.t-focus :is(.b1, .b2, .b3, .b4) { transition: transform .7s var(--ease); }
-.t-focus:is(:hover, :focus-visible) .b1 { transform: translate(2px, 40px); }
-.t-focus:is(:hover, :focus-visible) .b2 { transform: translate(-72px, 40px); }
-.t-focus:is(:hover, :focus-visible) .b3 { transform: translate(2px, -15px); }
-.t-focus:is(:hover, :focus-visible) .b4 { transform: translate(-72px, -15px); }
+/* Squint test: the viewfinder corners snap onto the gold button. Its picture and Notan test's sit a little lower. */
+.out-tile:is(.t-squint, .t-notan) .pic { top: 14px; }
+.t-squint :is(.c1, .c2, .c3, .c4) { transition: transform .7s var(--ease); }
+.t-squint:is(:hover, :focus-visible) .c1 { transform: translate(2px, 40px); }
+.t-squint:is(:hover, :focus-visible) .c2 { transform: translate(-72px, 40px); }
+.t-squint:is(:hover, :focus-visible) .c3 { transform: translate(2px, -15px); }
+.t-squint:is(:hover, :focus-visible) .c4 { transform: translate(-72px, -15px); }
 /* Align check: the block slides into line and the gold gap closes. */
 .t-align .off { transition: transform .6s .1s var(--ease); }
 .t-align:is(:hover, :focus-visible) .off { transform: translateX(-8px); }
@@ -531,8 +572,6 @@ button.hist-row:focus-visible { outline-offset: -2px; }
    right padding gives back the space the letter spacing leaves after the "O". */
 .out-chip { position: relative; top: -.3px; padding: 5.5px calc(7px - .06em) 5.5px 7px; border-radius: 6px; background: var(--lacquer); color: var(--gold);
   font-size: 10.5px; font-weight: 700; line-height: 1; letter-spacing: .06em; text-box: trim-both cap alphabetic; }
-.t-journeys .pic { flex: 1; min-height: 0; width: 100%; margin: 12px 0; }
-.t-journeys .w { fill: #fff; }
 /* Sign in with Pro: its mark, words and arrow centred together. */
 .out-cta { display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; height: 52px; margin: 0 -18px; padding: 0 18px;
   background: var(--lacquer); color: var(--inst-text); font-size: 14px; font-weight: 500; }
@@ -540,22 +579,39 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .out-cta .dots i { background: var(--gold); }
 .out-ar { color: var(--gold); transition: transform .2s var(--ease); }
 .t-journeys:is(:hover, :focus-visible) .out-ar { transform: translateX(4px); }
-.t-journeys .mv { transition: transform .7s var(--ease); }
-.t-journeys .tg { width: var(--w0); height: 14px; rx: 3.5px; transition: width .3s var(--ease), height .3s var(--ease), rx .3s var(--ease); }
-.t-journeys .nm { transition: opacity .15s .15s; }
-.t-journeys .say { opacity: 0; transition: opacity .15s; }
-.t-journeys.run .mv { transform: translate(var(--dx), var(--dy)); }
-.t-journeys.run .m2 { transition-delay: .12s; }
-.t-journeys.run .m3 { transition-delay: .24s; }
-.t-journeys.run .sp { width: var(--w1); height: 25px; rx: 12.5px; transition-delay: .75s; }
-.t-journeys.run .sp ~ .nm { opacity: 0; transition: opacity .12s .7s; }
-.t-journeys.run .say { opacity: 1; transition: opacity .2s .95s; }
-.t-journeys.run .m1 .arw { animation: out-click .3s .72s both; }
-.t-journeys.run .jbtn { animation: out-press .3s .78s both; }
+/* Maya's walk (tiles.js): the pages run edge to edge, the ones she isn't on faded back; each slide and glide takes the same
+   second, her bubble grows out of the cursor, and Buy turns gold (white on the gold tile). `.still` draws a moment at once. */
+.t-journeys .pic.jp { flex: 1; min-height: 0; width: calc(100% + 36px); margin: 8px -18px 4px; overflow: hidden; transition: opacity .45s var(--ease); }
+.t-journeys .jp.hide { opacity: 0; }
+.t-journeys .jp * { transform-box: view-box; transform-origin: 0 0; } /* the windows' drawings scale from their corner */
+.t-journeys .jp .jstrip { transition: transform 1s cubic-bezier(.65, 0, .35, 1); }
+.t-journeys .jp .jcur { opacity: 0; transition: transform 1s cubic-bezier(.65, 0, .35, 1), opacity .35s var(--ease); }
+.t-journeys .jp .jwin { transition: opacity .6s var(--ease); }
+.t-journeys .jp .jwin:not(.now) { opacity: .3; }
+.t-journeys .jp :is(.arw, .jbub) { transform-box: fill-box; }
+.t-journeys .jp .arw.press { animation: out-click .32s var(--ease) both; }
+.t-journeys .jp .jbub { opacity: 0; transform: scale(.7); transition: opacity .22s var(--ease), transform .38s cubic-bezier(.2, 1.3, .4, 1); }
+.t-journeys .jp .jbub.show { opacity: 1; transform: scale(1); }
+.t-journeys .jp .jbuy { transition: fill .25s var(--ease); }
+.t-journeys .jp .jbuy.on { fill: var(--gold); }
+.t-journeys:is(:hover, :focus-visible) .jp .jbuy.on { fill: #fff; }
+.t-journeys .jp .jring { transform-box: fill-box; transform-origin: center; fill: none; stroke: var(--gold); stroke-width: 2.2; opacity: 0; }
+.t-journeys .jp .jring.go { animation: out-ring .8s ease-out both; }
+.t-journeys.still :is(.jp, .jp *, .jrow *) { transition: none !important; }
+/* Under the pages, her photo and the line that follows her: where she is, then what she has found. */
+.jrow { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; margin: 0 -2px 6px; font-size: 13.5px; text-align: left; white-space: nowrap; }
+.jface { position: relative; flex: none; width: 30px; height: 30px; overflow: hidden; border-radius: 50%; box-shadow: 0 0 0 1.25px var(--ink); }
+.jface img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .3s var(--ease); }
+.jface[data-mood="calm"] .calm, .jface[data-mood="puzzled"] .puzzled, .jface[data-mood="happy"] .happy { opacity: 1; }
+.jname { font-size: 14.5px; font-weight: 700; }
+.jline { position: relative; min-width: 0; height: 20px; overflow: hidden; line-height: 20px; font-weight: 500; text-overflow: ellipsis; }
+.jline > span { display: block; transition: transform .35s var(--ease), opacity .25s var(--ease); }
+.jline > .up { transform: translateY(-14px); opacity: 0; }
+.jline > .down { transform: translateY(14px); opacity: 0; transition: none; }
+@keyframes out-ring { 0% { opacity: 1; transform: scale(.6); } 100% { opacity: 0; transform: scale(2.3); } }
 @keyframes out-ping { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(2.8); } }
 @keyframes out-click { 50% { transform: scale(.82); } }
-@keyframes out-press { 50% { transform: scale(.94); } }
-@media (prefers-reduced-motion: reduce) { .out-tile .pic * { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .out-tile :is(.pic, .jrow) * { animation: none !important; transition: none !important; } }
 /* A narrow panel (Chrome's side panel goes down to 360px): a little less room around the column and inside each tile, and
    the lines a half point smaller, so every name, line and Sign in with Pro stays on one line. */
 @media (max-width: 440px) {
@@ -564,38 +620,24 @@ button.hist-row:focus-visible { outline-offset: -2px; }
   .out-tile { padding-inline: 12px; }
   .out-tile small { font-size: 12.5px; }
   .out-cta { margin: 0 -12px; padding: 0 12px; }
+  .t-journeys .pic.jp { width: calc(100% + 24px); margin-inline: -12px; }
+  .jrow { font-size: 12.5px; }
+  .jname { font-size: 13.5px; }
 }
 
 /* A tool's screen: Back and the page, the tool's name in the home's headline voice, then what it found. */
 .out-body { flex: 1 0 auto; display: flex; flex-direction: column; }
 .out-body :is(.views-hd, .align-hd) { margin: 0 0 16px; font-family: var(--font); font-size: 15px; font-weight: 400; line-height: 1.45; color: var(--text); }
 
-/* Focus check (variation A, "Already on", build/extension-captures/focus-check): the goal, the two looks as tiles, the one
-   on the page in gold with an ink edge, and what to do next. */
+/* A check that asks for a click on the page (Squint test, Notan test, Heat map, Align check): its question, marked as
+   with a highlighter, and the box that asks for the click. */
 .fc { display: flex; flex-direction: column; align-items: center; }
 .fc > div { width: 100%; }
-.fc-one { display: grid; }
-.fc-one > * { grid-area: 1 / 1; visibility: hidden; }
-.fc-one > .on { visibility: visible; }
-.fc.moves .fc-one > .on { animation: fc-in .26s var(--ease); }
 @keyframes fc-in { from { opacity: .35; transform: translateY(5px); } }
 .fc-goal { width: 100%; max-width: 15em; margin: -9px auto 0; font-size: 27px; font-weight: 700; line-height: 40px; letter-spacing: -.02em; color: var(--ink); text-align: center; text-wrap: balance; }
 /* The lines are apart enough for air over the mark, and the question is as far from the heading as its mark is from the tiles.
-   What to look for, marked as with a highlighter: nearly square ends, so it isn't taken for a button. */
+   What to look for, marked with nearly square ends, so it isn't taken for a button. */
 .fc-goal em { margin: 0 -.04em; padding: 0 .16em .04em; border-radius: 3px; background: linear-gradient(var(--vivid), var(--vivid)) 0 0 / 100% 100% no-repeat; color: var(--on-gold); font-style: normal; white-space: nowrap; }
-.fc.moves .fc-one > .fc-goal.on { animation: none; }
-.fc.turned .on em { animation: fc-mark .45s .05s var(--ease) both; }
-@keyframes fc-mark { from { background-size: 0 100%; } }
-.fc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 23px; }
-.fc .out-tile { height: 196px; padding: 16px 10px; }
-.fc .out-tile b { font-size: 16px; text-wrap: balance; }
-.fc .out-tile[aria-pressed="true"] { background: var(--vivid); color: var(--on-gold); box-shadow: inset 0 0 0 2px var(--ink); }
-.fc .out-tile[aria-pressed="true"] small { color: oklch(30% .03 85); }
-.fc-squint :is(.c1, .c2, .c3, .c4) { transition: transform .6s var(--ease); }
-.fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c1 { transform: translate(2px, 40px); }
-.fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c2 { transform: translate(-72px, 40px); }
-.fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c3 { transform: translate(2px, -15px); }
-.fc-squint:is(:hover, :focus-visible, [aria-pressed="true"]) .c4 { transform: translate(-72px, -15px); }
 /* Why the look matters: its picture (tiles.js `PAIRS`), at rest on the finished frame, then the fact, who says it, and ours. */
 /* Both looks' text takes the same lines at every width, so the space around it is the same too. */
 .fc-why { margin-top: 32px; }
@@ -613,11 +655,6 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .fc-by a:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 3px; }
 .fc-blur { filter: blur(1.1px); }
 .fc-gray { filter: grayscale(1); }
-.fc.moves:not(.turned) .fc-why > .on { animation: none; }
-.fc.turned .on .fc-blur { animation: fc-blur .9s .25s var(--ease) both; }
-.fc.turned .on .fc-gray { animation: fc-gray .9s .25s var(--ease) both; }
-@keyframes fc-blur { from { filter: blur(0); } }
-@keyframes fc-gray { from { filter: grayscale(0); } }
 /* The box: what to click on the page, then what was clicked, on one row however long its text, and Copy. */
 .fc-next { display: flex; flex-direction: column; min-height: 146px; padding: 16px 18px; border-radius: 16px; background: var(--paper-deep); font-size: 15px; line-height: 22px; color: var(--text); text-wrap: pretty; transition: background-color .2s var(--ease), box-shadow .2s var(--ease); }
 .fc-next.has { background: var(--paper-raised); box-shadow: var(--edge); }
@@ -639,7 +676,7 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .fc-next .btn-gold:hover { background: var(--vivid); }
 .fc > .btn { width: 280px; max-width: 100%; height: 40px; margin-top: 20px; border-radius: 12px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .14), 0 1px 1px oklch(13% 0 0 / .05); color: var(--ink); font-size: 13.5px; transition: background-color .2s var(--ease); }
 .fc > .btn:hover { background: var(--paper-deep); }
-@media (max-width: 530px) { .fc .out-tile { height: 178px; } .fc .out-tile b { font-size: 15px; } .fc-goal { margin-top: -8px; font-size: 23.5px; line-height: 35px; } .fc-next { min-height: 164px; } }
+@media (max-width: 530px) { .fc-goal { margin-top: -8px; font-size: 23.5px; line-height: 35px; } .fc-next { min-height: 164px; } }
 @media (max-width: 530px) {
   .fc-why, .fc-why + .fc-next { margin-top: 24px; }
   .fc-why > div { gap: 12px; }
@@ -652,7 +689,37 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 }
 @media (max-width: 389px) { .fc-say strong { max-width: 152px; } }
 @media (max-width: 359px) { .fc-why > div { gap: 10px; } .fc-pict { width: 126px; } }
-/* Heat map: Focus check's page, with a bar of the page's colors (content/heat-overlay.js `STOPS`) in the tiles' place. */
+/* Squint test and Notan test (locked 18 December 2026, build/extension-captures/focus-emphasis): no title, the question,
+   a Yes that ends at once and a No in gold that runs down to what to do, the box, then Did you know?. */
+.out-focus { margin-top: 28px; }
+.out-focus .fc-goal { margin-bottom: 0; }
+.fc-flow { position: relative; align-self: stretch; height: 118px; margin-top: 6px; }
+/* No: gold dots straight down to the next question, an arrow at their end. */
+.fc-down { position: absolute; left: calc(50% - 1.75px); top: 2.25px; bottom: 13px; width: 3.5px; background: radial-gradient(circle closest-side, var(--gold) 98%, transparent) 0 0 / 3.5px 7px repeat-y; }
+.fc-down::after { content: ""; position: absolute; left: -4.25px; bottom: -9px; width: 12px; height: 10px; background: var(--gold); clip-path: polygon(0 0, 100% 0, 50% 100%); }
+/* Yes: gray dots off to the right, to "You're good." */
+.fc-yes { position: absolute; top: 34px; left: 50%; right: 0; display: flex; align-items: center; margin: 0; transform: translateY(-50%); }
+.fc-yes > i { flex: 1; min-width: 12px; height: 2px; background: radial-gradient(circle closest-side, oklch(13% 0 0 / .42) 98%, transparent) 0 0 / 7px 2px repeat-x; }
+.fc-yes > i:first-child { margin-left: -1px; }
+.fc-yes > i:nth-child(3) { position: relative; margin-right: 18px; }
+.fc-yes > i:nth-child(3)::after { content: ""; position: absolute; right: -10px; top: -5px; width: 10px; height: 12px; background: oklch(13% 0 0 / .42); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.fc-tag { flex: none; padding: 4px 8px; border-radius: 6px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .25); font-family: var(--mono); font-size: 11px; line-height: 1; letter-spacing: .12em; text-transform: uppercase; color: var(--ink); }
+.fc-tag.fc-no { position: absolute; top: 74px; left: 50%; background: var(--vivid); box-shadow: none; color: var(--on-gold); transform: translate(-50%, -50%); }
+.fc-good { flex: none; padding: 6px 12px; border-radius: 999px; background: var(--paper-raised); box-shadow: var(--edge); font-size: 13.5px; font-weight: 600; line-height: 18px; color: var(--ink); white-space: nowrap; }
+.fc-goal.fc-step { max-width: 13em; margin-top: 14px; }
+.out-focus .fc-next { margin-top: 26px; }
+.out-focus .fc-next:not(.has) { min-height: 190px; }
+.out-focus .fc-idle svg { width: 64px; height: 64px; stroke-width: 1; }
+.out-focus .fc-idle b { margin: 14px 0 0; font-size: 17px; line-height: 24px; }
+.out-focus .fc-idle p { margin-top: 3px; }
+/* Did you know?: a card with its name in a gap of its top edge. */
+.fc-know { position: relative; align-self: stretch; margin-top: 40px; padding: 30px 20px 22px; border: 1.5px solid oklch(13% 0 0 / .24); border-radius: 16px; background: var(--paper-raised);
+  box-shadow: 0 1px 1px oklch(13% 0 0 / .05), 0 2px 3px oklch(13% 0 0 / .04), 0 6px 12px oklch(13% 0 0 / .05); }
+.fc-know > h2 { position: absolute; top: 0; left: 50%; margin: 0; padding: 0 12px; background: var(--paper-raised); font-family: var(--mono); font-weight: 400; font-size: 12px; line-height: 1.4; letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; color: var(--text); transform: translate(-50%, -50%); }
+.fc-know .fc-why { margin-top: 0; }
+.fc-know .fc-say { flex: 0 1 240px; }
+@media (max-width: 530px) { .fc-know { padding: 28px 14px 20px; } }
+/* Heat map: the looks' page, with a bar of the page's colors (content/heat-overlay.js `STOPS`) in the tiles' place. */
 .hm-key { margin-top: 23px; }
 .hm-bar { position: relative; height: 26px; border-radius: 13px; background: linear-gradient(90deg, #dfe3e6, rgb(20 122 152) 25%, rgb(238 190 44) 50%, rgb(236 96 34) 75%, rgb(246 32 56)); }
 .hm-key.off .hm-bar { filter: grayscale(1); opacity: .45; }
@@ -676,7 +743,7 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .hm-none .btn { margin-top: 20px; min-width: 140px; }
 @media (max-width: 530px) { .hm-key { margin-top: 18px; } .hm-ends { margin-top: 9px; } .hm :is(.fc-why, .fc-why + .fc-next) { margin-top: 22px; } }
 @media (prefers-reduced-motion: reduce) { .hm-ring, .hm-pin { transition: none; } }
-/* Align check: Focus check's question and box, then Slop check's cards in two groups. */
+/* Align check: the looks' question and box, then Slop check's cards in two groups. */
 .ac .fc-goal { max-width: none; }
 .ac .fc-next { margin-top: 23px; }
 .ac .fc-next.has { min-height: 0; }
@@ -696,7 +763,7 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .out-align .align[data-state="failed"] { text-align: center; }
 .out-align .align-acts { justify-content: center; }
 .out-align .align-acts .grow { display: none; }
-@media (prefers-reduced-motion: reduce) { .fc.moves .fc-one > .on, .fc-next.in > *, .fc-idle .cur { animation: none; } .fc-next { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .fc-next.in > *, .fc-idle .cur { animation: none; } .fc-next { transition: none; } }
 
 /* Slop check: the detector, restyled to the home. The count in the headline's voice, Copy for your agent the only gold,
    the quiet row, and the findings grouped like the home's groups, each rule a card (issue-cards.css). */

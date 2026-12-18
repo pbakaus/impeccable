@@ -812,7 +812,8 @@ Options:
 
 /// Start the system browser on `url`. Never through a shell: the URL is an
 /// argument, so `&` and quotes in it are inert.
-pub(crate) fn open_browser(url: &str) -> bool {
+#[doc(hidden)]
+pub fn open_browser(url: &str) -> bool {
     let mut cmd = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {

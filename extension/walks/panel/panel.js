@@ -7,7 +7,7 @@
 //   panel.html                      the live panel
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
-import { PICTURES, READING, playJourneys, sizeTags, journeysRunning, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS, HEAT_PAIR, HEAT_NONE, OUT, NO_JOURNEYS } from './tiles.js';
+import { PICTURES, READING, playJourneys, showJourneys, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS, HEAT_PAIR, HEAT_NONE, OUT, NO_JOURNEYS } from './tiles.js';
 import { resultLink } from '../handoff.js';
 import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
@@ -518,24 +518,25 @@ function alignPage() {
 /** A jump within a page keeps its check; another page does not, nor an app's own route (shared/findings-report.js). */
 const { pageOf } = globalThis.ImpeccableReport;
 
-/* ------------------------------ focus check ------------------------------ */
+/* ------------------------------ squint and notan test ------------------------------ */
 
 /**
- * Focus check: the whole page seen through Squint, from the moment it opens, or Notan (content/focus-overlay.js).
- * `{ tab, path, state, view, last, port, tones }`: state `opening`, `on` or `failed`; `view` the look held on the page,
- * null for the page as it is, and `last` the one to go back to; `port` holds it there, and closing it takes it off.
- * `tones` are Notan's cut-offs, of the page at `path`. A tile hovered shows its look until the pointer leaves.
+ * Squint test and Notan test: the whole page seen through the look the screen is (`focusLook`), from the moment it
+ * opens (content/focus-overlay.js). `{ tab, path, state, view, last, port, tones }`: state `opening`, `on` or `failed`;
+ * `view` the look held on the page, null for the page as it is, and `last` the one to go back to; `port` holds it there,
+ * and closing it takes it off. `tones` are Notan's cut-offs, of the page at `path`.
  * While a look is on, a click on the page picks what it is about, one for each look (`picks`): the page sends what it is
  * over the port, and says when it has gone. `copied`: how the last press of Copy went, until something else happens.
  */
 let focus = null;
 let focusTurn = 0;
-let peek = null;
-/** Draws Focus check's screen as it now is. */
+/** Draws the look's screen as it now is. */
 let drawFocus = null;
 let focusCopied = null;
 /** As content/select.js has it. */
 const pathOf = (url) => pageOf(url).replace(/\?[^#]*/, '');
+/** The look of the screen that is open: Notan test's, else Squint test's. */
+const focusLook = () => (pre.out === 'notan' ? 'notan' : 'squint');
 
 async function openFocus() {
   if (unread()) return;
@@ -543,7 +544,7 @@ async function openFocus() {
   const loads = pageLoads;
   const was = focus;
   was?.port?.disconnect();
-  focus = { tab: null, seen: here, path: pathOf(hereUrl), state: 'opening', view: was ? was.view : 'squint', last: was?.last ?? 'squint', port: null, tones: null, picks: {}, copied: null };
+  focus = { tab: null, seen: here, path: pathOf(hereUrl), state: 'opening', view: was ? was.view : focusLook(), last: focusLook(), port: null, tones: null, picks: {}, copied: null };
   drawFocus?.();
   if (was?.state === 'failed') render();
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
@@ -579,7 +580,7 @@ async function openFocus() {
 /** The look on the page as the panel has it. Notan on another page than its cut-offs are of finds that page's own. */
 function lookOver() {
   if (!focus?.port) return;
-  const view = peek ?? focus.view;
+  const { view } = focus;
   if (view === 'notan' && focus.path !== pathOf(hereUrl)) { void openFocus(); return; }
   focus.port.postMessage({ view, tones: focus.tones });
 }
@@ -590,16 +591,14 @@ function setPick(look, pick) {
   focus.copied = null;
   drawFocus?.(true);
 }
-/** The look the screen is about: the one seen, or with neither on, the last. */
-const focusGoal = () => peek ?? focus?.view ?? focus?.last ?? 'squint';
 function unpick() {
-  const look = focusGoal();
+  const look = focusLook();
   if (!focus?.picks[look]) return;
   focus.port?.postMessage({ clear: look });
   setPick(look, null);
 }
 async function copyPick() {
-  const look = focusGoal();
+  const look = focusLook();
   const pick = focus?.picks[look];
   if (!pick) return;
   const said = await navigator.clipboard.writeText(COPY.focus.forAgent(pageOf(hereUrl), look, pick)).then(() => 'copied', () => 'uncopied');
@@ -615,11 +614,11 @@ document.addEventListener?.('keydown', (event) => { if (event.key !== 'Escape' |
 function leaveFocus() {
   focusTurn += 1;
   focus?.port?.disconnect();
-  focus = peek = drawFocus = null;
+  focus = drawFocus = null;
 }
 
 /**
- * The box under a check that asks for a click on the page (Focus check, Heat map): what to click, or what was, with its
+ * The box under a check that asks for a click on the page (Squint test, Notan test, Heat map): what to click, or what was, with its
  * request. Answers how to draw it, which it does again only when it says something else: `what` it is about (a new one
  * comes in with a move), the `pick` if there is one and what it `says`, how the last press of Copy went (`copied`), else
  * what to `ask` and `how`. `rest`: a button that is always there, for the focus of one that goes.
@@ -645,7 +644,7 @@ function pickBox(next, box, rest, name, onCopy, onClear) {
         el('p', { class: 'fc-msg', text: copied === 'copied' ? words.paste : copied === 'uncopied' ? words.uncopied : says }),
         button(`${name}-copy`, copied === 'copied' ? words.copied : words.copy, 'gold', () => { void onCopy(); }));
     } else {
-      const idle = el('div', { class: 'fc-idle' }, el('b', { text: ask }), el('p', { text: how }));
+      const idle = el('div', { class: 'fc-idle' }, el('b', { text: ask }), how ? el('p', { text: how }) : null);
       idle.insertAdjacentHTML?.('afterbegin', POINT);
       next.replaceChildren(idle);
     }
@@ -662,50 +661,28 @@ function focusBox() {
       el('div', { class: 'align-acts' }, el('span', { class: 'grow' }), button('focus-again', COPY.home.retry, 'quiet', () => { void openFocus(); })));
   }
   const words = COPY.focus;
-  const kinds = ['squint', 'notan'];
-  // Every wording is there, in one place, and one is seen: the room is the longest's, so nothing moves between them.
-  const asks = el('div', { class: 'fc-one' }, kinds.map((kind) => {
-    const { question, marked } = words[kind];
-    const [before, after] = question.split(marked);
-    return el('h2', { class: 'fc-goal', 'data-for': kind }, before, el('em', { text: marked }), after);
-  }));
-  const off = button('focus-off', '', 'sec', () => { focus.view = focus.view ? null : focus.last; peek = null; paint(); });
-  const tiles = kinds.map((kind) => {
-    const over = () => { peek = kind; paint(); };
-    const away = () => { if (peek === kind) { peek = null; paint(); } };
-    const made = el('button', { class: `out-tile half fc-${kind}`, type: 'button', 'data-act': `focus-${kind}`,
-      onpointerenter: (event) => { if (event.pointerType !== 'touch') over(); }, onpointerleave: away,
-      onfocus: () => { if (made.matches(':focus-visible')) over(); }, onblur: away,
-      onclick: () => { focus.view = focus.view === kind ? null : kind; focus.last = kind; peek = null; paint(); } },
-    el('b', { text: words[kind].tile }), el('small', { text: words[kind].name }));
-    made.insertAdjacentHTML?.('afterbegin', PICTURES[kind]);
-    return made;
-  });
-  const why = el('div', { class: 'fc-why fc-one' }, kinds.map((kind) => {
-    const { fact, by, link, role, ours } = words[kind].why;
-    const picture = el('div', { class: 'fc-pict', 'aria-hidden': 'true' }, el('div', { class: 'fc-lab' }, el('b', { text: words.stands }), el('span', { text: words.lost })));
-    picture.insertAdjacentHTML?.('afterbegin', PAIRS[kind]);
-    return el('div', { 'data-for': kind }, picture, el('div', { class: 'fc-say' }, el('strong', { text: fact }),
-      el('span', { class: 'fc-by' }, el('a', { href: link, target: '_blank', rel: 'noreferrer', text: by }), role), el('p', { text: ours })));
-  }));
+  const look = focusLook();
+  const marked = (tag, cls, text, part) => { const [before, after] = text.split(part); return el(tag, { class: cls }, before, el('em', { text: part }), after); };
+  const { question, marked: part, step, stepMarked } = words[look];
+  // Yes ends at "You're good."; No, in gold, runs down to what to do (panel.css draws the dotted lines and arrows).
+  const flow = el('div', { class: 'fc-flow' }, el('i', { class: 'fc-down', 'aria-hidden': 'true' }),
+    el('p', { class: 'fc-yes' }, el('i', { 'aria-hidden': 'true' }), el('span', { class: 'fc-tag', text: words.yes }), el('i', { 'aria-hidden': 'true' }), el('span', { class: 'fc-good', text: words.good })),
+    el('span', { class: 'fc-tag fc-no', text: words.no }));
+  const off = button('focus-off', '', 'sec', () => { focus.view = focus.view ? null : focus.last; paint(); });
+  const { fact, by, link, role, ours } = words[look].why;
+  const picture = el('div', { class: 'fc-pict', 'aria-hidden': 'true' }, el('div', { class: 'fc-lab' }, el('b', { text: words.stands }), el('span', { text: words.lost })));
+  picture.insertAdjacentHTML?.('afterbegin', PAIRS[look]);
+  const know = el('section', { class: 'fc-know', 'aria-labelledby': 'fc-know' }, el('h2', { id: 'fc-know', text: words.know }),
+    el('div', { class: 'fc-why' }, el('div', {}, picture, el('div', { class: 'fc-say' }, el('strong', { text: fact }),
+      el('span', { class: 'fc-by' }, el('a', { href: link, target: '_blank', rel: 'noreferrer', text: by }), role), el('p', { text: ours })))));
   const next = el('div', { class: 'fc-next', 'aria-live': 'polite' });
-  const box = el('div', { class: 'fc' },
-    el('div', { 'aria-live': 'polite' }, asks),
-    el('div', { class: 'fc-tiles' }, tiles), why, next, off);
-  let goalWas = null;
+  const box = el('div', { class: 'fc' }, marked('h1', 'fc-goal', question, part), flow, marked('h2', 'fc-goal fc-step', step, stepMarked), next, know, off);
   const drawNext = pickBox(next, box, off, 'focus', copyPick, unpick);
   const draw = () => {
-    const held = focus ? focus.view : 'squint';
-    const seen = peek ?? held;
-    const goal = focusGoal();
-    // The pictures move only from one look to the other: not as the screen opens, nor at a pick.
-    if (goalWas && goalWas !== goal) box.classList.add('turned');
-    goalWas = goal;
-    for (const text of box.querySelectorAll('[data-for]')) text.classList.toggle('on', text.dataset.for === goal);
-    tiles.forEach((made, i) => made.setAttribute('aria-pressed', held === kinds[i] ? 'true' : 'false'));
-    off.textContent = held ? words.hide : words.show;
-    const pick = focus?.picks?.[goal];
-    drawNext({ what: [goal, pick ?? !!seen], pick, says: words[goal].next, copied: focus?.copied, ask: words[goal].ask, how: seen ? words[goal].how : words.off });
+    const seen = focus ? focus.view : look;
+    off.textContent = seen ? words.hide : words.show;
+    const pick = focus?.picks?.[look];
+    drawNext({ what: [look, pick ?? !!seen], pick, says: words[look].next, copied: focus?.copied, ask: words.click, how: seen ? null : words.off });
   };
   const paint = () => { box.classList.add('moves'); if (focus) focus.copied = null; draw(); lookOver(); };
   drawFocus = (moves) => { if (moves) box.classList.add('moves'); draw(); };
@@ -883,6 +860,8 @@ const picked = () => pre.personas?.[pre.pick] ?? null;
 /** Picks a persona, and with it how it sees the page and its screen, from its card: the person may change both for this journey. */
 function choose(i) {
   pre.pick = i;
+  pre.aboutOpen = false;
+  foldRun += 1;
   pre.sees = SEES_OF[pre.personas?.[i]?.sees] ?? 'normal';
   pre.width = SCREEN_OF[pre.personas?.[i]?.device] ?? ownWidth;
 }
@@ -984,6 +963,11 @@ function waitForFaces(round = 0, run = (faceRun += 1)) {
       const size = Number(/width:(\d+)px/.exec(node.getAttribute('style'))?.[1]);
       node.setAttribute('style', face({ face: faces.get(slug) }, size, node.getAttribute('data-mood')).getAttribute('style'));
       node.replaceChildren();
+    }
+    for (const line of app.querySelectorAll('.who-about[data-slug]')) {
+      const card = cards.get(line.getAttribute('data-slug'));
+      const person = card && (pre.personas ?? []).find((each) => each.slug === line.getAttribute('data-slug'));
+      if (person && line.getAttribute('data-full') !== aboutWords(person)) { line.setAttribute('data-full', aboutWords(person)); trimAbout(); }
     }
     for (const hero of app.querySelectorAll('.hero[data-slug]')) {
       const card = cards.get(hero.getAttribute('data-slug'));
@@ -1285,11 +1269,23 @@ function home() {
   box.value = pre.task;
   const send = () => { hush(); pre.task = (box.value ?? pre.task).trim(); if (pre.task) void plan(); else box.focus(); };
   box.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
+  const [before, after] = COPY.home.goal(person.name).split(COPY.home.goalMarked);
   return [
     top(hereUrl, { tools: true, back: leaveJourneys, act: 'out-back' }),
-    el('div', { class: 'middle' },
-      el('div', { class: 'hero', 'data-slug': person.mine ? person.slug : undefined }, face(person, 112), el('span', { class: 'name', text: person.name }), el('p', { class: 'about', text: person.about || person.role })),
-      cast()),
+    // What to do first: the question, and an example of a task as if typed. Then who does it: the picked persona's
+    // two lines (See more opens the rest) and the faces. The task box stays at the foot.
+    // The gaps share the panel's spare height (panel.css): a short panel closes them first, a tall one opens them.
+    el('div', { class: 'home-body' },
+      el('div', { class: 'gap gap-top' }),
+      el('div', { class: 'goal' },
+        el('h2', { class: 'goal-q' }, before, el('em', { text: COPY.home.goalMarked }), after),
+        el('div', { class: 'example' }, el('span', { class: 'label', text: COPY.home.example }), el('p', { class: 'bubble', text: COPY.home.exampleTask }))),
+      el('div', { class: 'gap gap-mid' }),
+      el('div', { class: 'who' },
+        el('p', { class: 'label ruled', text: COPY.home.pick }),
+        whoAbout(person),
+        el('div', { class: 'cast-wrap', hidden: pre.aboutOpen === true }, cast())),
+      el('div', { class: 'gap gap-end' })),
     el('div', { class: 'box' },
       pre.note ? el('p', { class: 'err', role: 'alert', text: pre.note }) : null,
       // A copy Chrome won't update (loaded from the app's download): one quiet line when a newer one is out.
@@ -1304,6 +1300,101 @@ function home() {
     ),
   ];
 }
+
+/**
+ * The picked persona in a line, their name in bold. A profile reads on from the name ("Milo uses…": the server writes
+ * it without the name, "Uses…", or with it); a role follows a comma ("Maya, a 19-year-old…"). On the panel it is cut to
+ * two lines, See more at the end of the second (`trimAbout`); opened, all of it with See less, and the faces fold away.
+ */
+const lowFirst = (text) => (/^[A-Z](?![A-Z])/.test(text) ? text[0].toLowerCase() + text.slice(1) : text);
+function aboutWords(person) {
+  const text = (person.about || person.role || '').trim();
+  if (!text) return '';
+  if (person.name && text.startsWith(person.name) && /^[\s,:]/.test(text.slice(person.name.length))) return text.slice(person.name.length);
+  return person.about ? ` ${lowFirst(text)}` : `, ${lowFirst(text)}`;
+}
+function whoAbout(person) {
+  const more = el('button', { type: 'button', class: 'more', 'data-act': 'about-more', 'aria-controls': 'who-about', 'aria-expanded': pre.aboutOpen ? 'true' : 'false', text: pre.aboutOpen ? COPY.home.less : COPY.home.more, onclick: () => { void foldAbout(); } });
+  return el('p', { class: 'who-about', id: 'who-about', 'data-slug': person.slug, 'data-full': aboutWords(person) },
+    el('b', { text: person.name }), el('span', { class: 'said', text: aboutWords(person) }), ' ', more);
+}
+/**
+ * The two-line cut, made once the home is on the page (it needs the panel's width): the most words that leave
+ * "… See more" on the second line, found by halving. All of it, and no button, when it fits in two; all of it with
+ * See less when opened. Nothing to measure (no layout): all of it, the button as it is.
+ */
+function trimAbout() {
+  const line = app.querySelector('.who-about');
+  const said = line?.querySelector('.said');
+  const more = line?.querySelector('.more');
+  if (!said || !more) return;
+  const full = line.getAttribute('data-full') ?? '';
+  const height = () => line.getBoundingClientRect?.().height;
+  const lineHeight = parseFloat(globalThis.getComputedStyle?.(line)?.lineHeight);
+  more.hidden = false;
+  said.textContent = full;
+  if (!(lineHeight > 0) || typeof height() !== 'number') return;
+  const lines = () => Math.round(height() / lineHeight);
+  more.hidden = true;
+  if (lines() <= 2) { if (pre.aboutOpen) { pre.aboutOpen = false; const faces = app.querySelector('.cast-wrap'); if (faces) faces.hidden = false; } return; }
+  more.hidden = false;
+  if (pre.aboutOpen) return;
+  const words = full.split(' ');
+  const cut = (n) => { said.textContent = `${words.slice(0, n).join(' ')}…`; };
+  let low = 1;
+  let high = words.length - 1;
+  while (low < high) { const mid = Math.ceil((low + high) / 2); cut(mid); if (lines() <= 2) low = mid; else high = mid - 1; }
+  cut(low);
+}
+/**
+ * See more: the faces fade out, then fold away while the profile opens to its full height. See less: the profile
+ * closes to two lines while the faces' room opens, then the faces fade back in. Instant where motion is reduced or
+ * nothing animates; either way it ends on a redraw, so a redraw in the middle can't leave it half done.
+ */
+let folding = false;
+/** Bumped by another pick (`choose`): a fold still under way then leaves the new persona's line alone. */
+let foldRun = 0;
+async function foldAbout() {
+  if (folding) return;
+  const line = app.querySelector('.who-about');
+  const faces = app.querySelector('.cast-wrap');
+  const opening = !pre.aboutOpen;
+  if (still() || typeof line?.animate !== 'function' || typeof faces?.animate !== 'function') { pre.aboutOpen = opening; render(); app.querySelector('[data-act="about-more"]')?.focus(); return; }
+  folding = true;
+  const run = (foldRun += 1);
+  const stale = () => run !== foldRun || !line.isConnected;
+  // Held at the end (`fill`) until the redraw below, so nothing springs back for a frame.
+  const fold = { duration: 360, easing: 'cubic-bezier(.2, 0, 0, 1)', fill: 'forwards' };
+  const grow = (from, to) => line.animate([{ height: `${from}px`, overflow: 'hidden' }, { height: `${to}px`, overflow: 'hidden' }], fold).finished;
+  try {
+    if (opening) {
+      // The two lines stay while the faces fade; only then does the rest of the profile open.
+      await faces.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: 'ease-out', fill: 'forwards' }).finished;
+      if (stale()) return;
+      const from = line.offsetHeight;
+      pre.aboutOpen = true;
+      trimAbout();
+      line.querySelector('.more').textContent = COPY.home.less;
+      const tall = faces.offsetHeight;
+      await Promise.all([grow(from, line.offsetHeight), faces.animate([{ height: `${tall}px`, opacity: 0 }, { height: '0px', opacity: 0 }], fold).finished]);
+    } else {
+      const from = line.offsetHeight;
+      pre.aboutOpen = false;
+      trimAbout();
+      const to = line.offsetHeight;
+      line.querySelector('.more').textContent = COPY.home.more;
+      faces.hidden = false;
+      const tall = faces.offsetHeight;
+      await Promise.all([grow(from, to), faces.animate([{ height: '0px', opacity: 0 }, { height: `${tall}px`, opacity: 0 }], fold).finished]);
+      await faces.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' }).finished;
+    }
+  } catch { /* A redraw took the nodes away: the redraw below settles it. */ } finally {
+    folding = false;
+    if (!stale() && screen() === 'home') { render(); app.querySelector('[data-act="about-more"]')?.focus(); }
+  }
+}
+// The cut follows the panel's width.
+globalThis.addEventListener?.('resize', () => { if (screen() === 'home') trimAbout(); });
 
 /** Reduced motion: the bars hold a still, gentle arch, and listening still shows. */
 const still = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
@@ -1908,11 +1999,11 @@ const connected = () => [el('div', { class: 'mid connected', role: 'status' },
 
 /**
  * Signed out: the home of tools, "Before you ship" (locked 4 December 2026, build/extension-captures/styles/panel-mock.html),
- * and the screen each tool opens (`pre.out`). The look: Slop check (the detector, scanning at once), Focus check (the
- * page seen through Squint or Notan), Align check (the align and optical instruments). The feel: Heat map (the page's scores as colors) and Journeys, which
+ * and the screen each tool opens (`pre.out`). The look: Slop check (the detector, scanning at once), Squint test and
+ * Notan test (the page seen through that look), Align check (the align and optical instruments). The feel: Heat map (the page's scores as colors) and Journeys, which
  * is Pro: its dark foot is the panel's own Sign in with Pro; signed in, it opens the personas (`openJourneys`).
  */
-const OUT_TOOLS = { slop: 'design', focus: 'focus', align: 'check', heat: 'heat' };
+const OUT_TOOLS = { slop: 'design', squint: 'focus', notan: 'focus', align: 'check', heat: 'heat' };
 /** A tool's screen that draws on the page while it is open, beside the detector's. */
 const outLens = () => (['check', 'focus', 'heat'].includes(OUT_TOOLS[pre.out]) ? OUT_TOOLS[pre.out] : null);
 
@@ -1923,7 +2014,7 @@ function openTool(tool) {
   // Slop check scans the front tab at once, through the detector's own Scan this page (popup/popup.js), which knows the
   // pages it can't scan. The lenses check or draw as they open.
   if (tool === 'slop') document.getElementById('btn-scan')?.click();
-  if (tool === 'focus') void openFocus();
+  if (OUT_TOOLS[tool] === 'focus') void openFocus();
   if (tool === 'heat') void openHeat();
 }
 function leaveTool() {
@@ -1963,16 +2054,16 @@ function signedOut() {
   const [name, line] = COPY.out.journeys;
   const signedIn = account?.signedIn === true;
   const noPro = signedIn && account.pro === false;
-  const journeys = el('button', { class: `out-tile t-journeys${journeysRunning ? ' run' : ''}`, type: 'button', 'data-act': noPro ? 'out-get-pro' : signedIn ? 'out-journeys' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (noPro) getPro(); else if (signedIn) openJourneys(); else void signIn(journeys); } },
+  const journeys = el('button', { class: 'out-tile t-journeys', type: 'button', 'data-act': noPro ? 'out-get-pro' : signedIn ? 'out-journeys' : 'sign-in', disabled: pre.signingIn, onclick: () => { if (noPro) getPro(); else if (signedIn) openJourneys(); else void signIn(journeys); } },
     el('span', { class: 'out-head' }, el('b', { text: name }), el('span', { class: 'out-chip', text: COPY.out.pro })), el('small', { text: line }));
   journeys.insertAdjacentHTML?.('beforeend', PICTURES.journeys);
   journeys.append(el('span', { class: 'out-cta' }, mark('mark'), el('span', { text: noPro ? COPY.notPro.getPro : signedIn ? COPY.out.start : COPY.signedOut.pro }), pre.signingIn ? dots() : el('span', { class: 'out-ar', text: '→' })));
-  // The cursor tags fit their names once the tile is in the panel and its font is in.
-  queueMicrotask(() => document.fonts?.ready.then(() => sizeTags(journeys)));
+  // Maya's walk shows where it is now once the tile is in the panel and its font is in (her bubble is measured in it).
+  queueMicrotask(() => document.fonts?.ready.then(() => showJourneys(journeys)));
   playJourneys(() => app.querySelector('.t-journeys'));
   return [scanTop(),
     el('h1', { class: 'hd out-hd', text: COPY.out.headline }),
-    group(COPY.out.look), el('div', { class: 'out-look' }, tile('slop', 'wide'), tile('focus', 'half'), tile('align', 'half')),
+    group(COPY.out.look), el('div', { class: 'out-look' }, tile('slop', 'half'), tile('squint', 'half'), tile('notan', 'half'), tile('align', 'half')),
     group(COPY.out.feel), el('div', { class: 'out-feel' }, tile('heat', 'tall'), journeys),
     signInFailed && !pre.signingIn ? el('p', { class: 'err out-line', role: 'alert', text: signInWhy === 'copy' ? COPY.signedOut.copy : COPY.signedOut.failed }) : null,
     pre.signingIn ? el('p', { class: 'task out-line', role: 'status', text: COPY.signedOut.signingIn }) : null,
@@ -1985,9 +2076,11 @@ function outScreen() {
   // scanBox takes the detector out of the page and into this screen).
   const list = document.getElementById('findings-list');
   if (list) list.dataset.labelSlop = COPY.out.slopGroup;
-  const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? checkBox() : pre.out === 'focus' ? focusBox() : heatBox();
-  return [top(hereUrl, { back: leaveTool, act: 'out-back', none: null }), el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
-  el('div', { class: `out-body out-${pre.out}` }, box)];
+  // Squint and Notan test open on their question, which is their heading; their name shows only if the look can't open.
+  const looks = OUT_TOOLS[pre.out] === 'focus' && !unread();
+  const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? checkBox() : looks ? focusBox() : heatBox();
+  return [top(hereUrl, { back: leaveTool, act: 'out-back', none: null }), looks && focus?.state !== 'failed' ? null : el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
+  el('div', { class: `out-body out-${looks ? 'focus' : pre.out}` }, box)];
 }
 
 /**
@@ -2204,6 +2297,7 @@ function render() {
   stepMoves = [];
   if (steps >= 0) drawn[steps] = keepSteps(list, drawn[steps]);
   app.replaceChildren(...drawn);
+  if (shown === 'home') trimAbout();
   wait(drawn.length === 0);
   // While Slop check is open the detector scans each page it comes to by itself (popup/popup.js `auto`).
   const detector = document.getElementById('panel-scan');

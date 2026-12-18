@@ -41,6 +41,14 @@ mod setup_report;
 mod engine_cleanup;
 mod install_sign_in;
 mod walkthrough;
+mod try_target;
+
+/// Applies a leading hidden `--local` or `--staging` (strips it, sets the rehearsal target's environment in
+/// `env` and in this process). Call before anything reads the environment; [`run`] applies it too.
+#[doc(hidden)]
+pub fn take_target_flag(args: &mut Vec<String>, env: &mut std::collections::HashMap<String, String>) -> Result<bool, String> {
+    try_target::take_flag(args, env, true)
+}
 
 /// Schedule the setup worker after an open binary's Pro scan dispatch.
 #[doc(hidden)]

@@ -338,6 +338,10 @@ const cases = [
   ...[
     ['context-update-stable-unchanged-notice', { lastCheck: 0, latestVersion: '4.14.1' }],
     ['context-update-stable-unchanged-quiet', null],
+    // Below World Builder's minimum (`minVersions` from /api/version): the stop
+    // leads the output instead of the soft note at the end, and the cache gets no
+    // notified mark.
+    ['context-update-required-below-min', { lastCheck: 0, latestVersion: '4.15.0', minVersions: { 'world-builder': '4.15.0' } }],
   ].map(([id, cache]) => ({
     id,
     verb: 'context',
@@ -1061,6 +1065,27 @@ const cases = [
   { id: 'csp-proxy-helper-ignored', verb: 'detect-csp', workspace: 'ctx-csp-none', setup: (ws) => write(ws, 'lib/network/proxy.ts', PROXY_CSP_SOURCE), env: env() },
 
   // ======================================================================
+  // Below World Builder's minimum, concept-seed refuses before any roll: the
+  // update question on stdout, exit 1, and no roll record or seed ledger.
+  {
+    id: 'seed-below-world-builder-min',
+    verb: 'concept-seed',
+    workspace: 'ctx-product-only',
+    args: ['--scope', 'direction', '--mode', 'persuade'],
+    setup: (ws) => {
+      write(ws, 'skill/SKILL.md', '---\nname: impeccable\nversion: 4.14.0\n---\n# Impeccable\n');
+      write(ws, 'update-check.json', JSON.stringify({ lastCheck: 1, latestVersion: '4.15.0', minVersions: { 'world-builder': '4.15.0' } }));
+      saidYes(ws);
+    },
+    env: seedEnv({
+      IMPECCABLE_NO_UPDATE_CHECK: null,
+      IMPECCABLE_OFFLINE: null,
+      IMPECCABLE_CHANNEL: null,
+      IMPECCABLE_SKILL_DIR: `${WS}/skill`,
+      IMPECCABLE_UPDATE_CACHE: `${WS}/update-check.json`,
+    }),
+    files: ['.impeccable/questions/**'],
+  },
   // concept-seed (local catalog or offline degraded only)
   // ======================================================================
   { id: 'seed-scope-invalid', verb: 'concept-seed', workspace: 'ctx-product-only', args: ['--scope', 'world', '--from', 'k1'], env: seedEnv() },
