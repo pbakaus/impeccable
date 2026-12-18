@@ -167,7 +167,10 @@ export function playJourneys(find) {
   const STILL = Symbol('still');
   const step = (change) => { Object.assign(walk, change); draw(find()); };
   const wait = (ms) => new Promise((done) => setTimeout(done, ms)).then(() => { if (reduced.matches) throw STILL; });
+  // One walk at a time: `walking` while one runs, `queued` while one waits to start.
   let walking = false;
+  let queued = null;
+  const start = () => { if (walking || queued) return; queued = setTimeout(() => { queued = null; run(); }, 600); };
   const run = async () => {
     walking = true;
     try {
@@ -198,10 +201,10 @@ export function playJourneys(find) {
     }
     run();
   };
-  reduced.addEventListener?.('change', () => { if (!reduced.matches && !walking) setTimeout(run, 600); });
+  reduced.addEventListener?.('change', () => { if (!reduced.matches) start(); });
   if (reduced.matches) { Object.assign(walk, END()); return; }
   walk.line = lineFor(0, 0);
-  setTimeout(run, 600);
+  start();
 }
 
 /** The box under a look before a pick: a pointer about to press what is framed. */
