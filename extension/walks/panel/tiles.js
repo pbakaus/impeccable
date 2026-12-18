@@ -18,7 +18,7 @@ const SLOP = `<rect x="28" y="22" width="118" height="76" rx="8" fill="#fff"/>${
   <g class="mag" clip-path="url(#out-lc)"><g transform="translate(150 78) scale(1.7) translate(-50 -34.5)" style="transform-box:view-box;transform-origin:0 0">${PILL}</g></g>
   <circle cx="150" cy="78" r="19"/><path d="M163.5 91.5 176 104" stroke-width="4.2"/></g>`;
 
-/* Focus check's own two tiles: its page gone soft but for the gold button, the corners on it while that look is on or
+/* Squint test's and Notan test's tiles on the home: its page gone soft but for the gold button, the corners on it while
    hovered; and a page in black and white, its button as easy to find on either. */
 const SQUINT = `<defs><filter id="out-soft" x="-.3" y="-.6" width="1.6" height="2.2"><feGaussianBlur stdDeviation="2"/></filter></defs><rect x="22" y="6" width="126" height="86" rx="7" fill="#fff"/>
   <g filter="url(#out-soft)"><rect x="34" y="17" width="56" height="9" rx="2" fill="${I}" stroke="none"/><path d="M34 34h70M34 42h54"/><rect x="98" y="52" width="38" height="28" rx="3"/></g>
@@ -27,13 +27,6 @@ const NOTAN = `<rect x="22" y="6" width="126" height="86" rx="7" fill="#fff"/><p
   <rect x="34" y="17" width="56" height="9" rx="2" fill="${I}" stroke="none"/><rect x="102" y="17" width="34" height="22" rx="3" fill="${I}" stroke="none"/><rect x="34" y="34" width="40" height="5" rx="2" fill="${I}" stroke="none"/>
   <rect class="gold" x="34" y="62" width="44" height="15" rx="7.5"/><rect x="96" y="60" width="40" height="20" rx="3" fill="#fff"/>`;
 
-/* Focus check, "camera focus": a page with a gold button; on hover the viewfinder corners snap onto the button. */
-const FOCUS = `<rect x="22" y="6" width="126" height="86" rx="7" fill="#fff"/><rect x="34" y="17" width="56" height="9" rx="2" fill="${I}" stroke="none"/>
-  <path d="M34 34h70M34 42h54"/><rect x="98" y="52" width="38" height="28" rx="3" fill="#fff"/><path d="M98 76l11-10 8 7 7-6 13 10"/>
-  <rect class="gold" x="34" y="56" width="32" height="11" rx="5.5"/>
-  <g stroke-width="2.2"><path class="b1" d="M28 20v-8h8"/><path class="b2" d="M142 20v-8h-8"/><path class="b3" d="M28 78v8h8"/><path class="b4" d="M142 78v8h-8"/></g>`;
-
-/* Align check, "gap closes": a block a few pixels off the guide, the gap gold; on hover it slides into line. */
 const ALIGN = `<path d="M40 4v92" stroke-dasharray="3 3"/>
   <rect x="40" y="12" width="98" height="32" rx="4" fill="#fff"/><rect x="50" y="21" width="40" height="7" rx="1.5" fill="${I}" stroke="none"/><path d="M50 35h58"/>
   <rect class="acc gap" x="40" y="54" width="8" height="34" stroke="none"/>
@@ -52,7 +45,7 @@ const DOTS = [...Array(17)].flatMap((_, row) => [...Array(9)].map((_, col) => {
 const HEAT = `<rect x="22" y="6" width="106" height="200" rx="9" fill="#fff"/><clipPath id="out-hc"><rect x="22" y="6" width="106" height="200" rx="9"/></clipPath>
   <g clip-path="url(#out-hc)">${DOTS}</g><rect x="22" y="6" width="106" height="200" rx="9"/>`;
 
-/* Journeys: a page like Focus check's with three persona cursors drawn like FigJam's (a dart and a plain name tag). Each
+/* Journeys: a page like Squint test's with three persona cursors drawn like FigJam's (a dart and a plain name tag). Each
    run they move; Milo clicks the gold button and his tag turns into his question. All ink, the button the only gold. */
 const ARROW = 'M0 0L12.4 4.8L6.9 6.9L4.8 12.4Z';
 const cursor = ({ n, x, y, dx, dy, name, say }) => `<g transform="translate(${x} ${y})" style="transform-box:view-box;transform-origin:0 0"><g class="mv m${n}" style="--dx:${dx}px;--dy:${dy}px">
@@ -81,7 +74,6 @@ export const READING = `<div class="page">${long('var(--gray-2)')}<div class="in
 
 export const PICTURES = {
   slop: svg('pic', '22 14 160 96', SLOP),
-  focus: svg('pic', '0 0 170 100', FOCUS),
   squint: svg('pic', '0 0 170 100', SQUINT),
   notan: svg('pic', '0 0 170 100', NOTAN),
   align: svg('pic', '0 0 170 100', ALIGN),
@@ -122,7 +114,7 @@ export function playJourneys(find) {
   setTimeout(run, 1200);
 }
 
-/** Focus check's box before a pick: a pointer about to press what is framed. */
+/** The box under a look before a pick: a pointer about to press what is framed. */
 export const POINT = '<svg viewBox="0 0 34 34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8V2h6M22 2h6v6M2 18v6h6"/><path class="cur" d="M15 12l15 6-6.500 2.500L21 27z" fill="var(--gold)"/></svg>';
 
 /* Why each look matters: two small pages that differ in one thing, the first one's easy to see and the second one's not.

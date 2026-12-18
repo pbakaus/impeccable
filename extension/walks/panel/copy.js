@@ -27,29 +27,29 @@ export const COPY = {
     look: 'The look',
     feel: 'The feel',
     slop: ['Slop check', 'See what looks vibe coded'],
-    focus: ['Focus check', 'See what stands out'],
+    squint: ['Squint test', 'See what stands out'],
+    notan: ['Notan test', 'Find your main button'],
     align: ['Align check', 'See what’s off'],
     heat: ['Heat map', 'Where eyes go'],
     journeys: ['Journeys', 'How your users find their way'],
     pro: 'PRO',
     /** The Journeys tile's foot, signed in. */
     start: 'Start a journey',
-    /** Under the picture of a page being read, while a check works (panel.js `read`). Focus check opens at once and has none. */
+    /** Under the picture of a page being read, while a check works (panel.js `read`). Squint and Notan test open at once and have none. */
     scanning: { slop: 'Scanning', align: 'Checking edges, icons and corners', heat: 'Finding what stands out' },
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
     slopGroup: 'Vibe coded',
   },
   /**
-   * Focus check: each look's one question (picked 8 December 2026), its tile and the look's own name, then the box under
-   * them: what to click on the page, and once it is, what to ask of the agent. `why`, between the two (locked 8 December
-   * 2026): the fact, who says it (the link, then the rest of the credit), and what it means for their page, in our words.
+   * Squint test and Notan test, each its own page (18 December 2026): the look's one question, a Yes that ends there and
+   * a No that leads to the `step` (its `stepMarked` part marked), the box that asks for a click on the page and, once
+   * there is one, what to ask of the agent. `why`, under them in Did you know? (locked 8 December 2026): the fact, who
+   * says it (the link, then the rest of the credit), and what it means for their page, in our words.
    */
   focus: {
     squint: {
       question: 'Can you spot your main message\u00a0at\u00a0a\u00a0glance?', marked: 'main message',
-      tile: 'First look', name: 'Squint',
-      ask: 'What should people notice first?',
-      how: 'Click it on your page. Your agent can help it stand out.',
+      step: 'Select what people should notice first.', stepMarked: 'notice first',
       next: 'Ask your agent to make this the first thing people notice.',
       request: 'Make this the first thing people notice on the page. Make it bigger or bolder, or tone down what competes with it.',
       proof: 'To check, blur a screenshot of the page: it should be what stands out first.',
@@ -61,9 +61,7 @@ export const COPY = {
     },
     notan: {
       question: 'Can you spot your main button without color?', marked: 'main button',
-      tile: 'Main button', name: 'Notan',
-      ask: 'Which one is your main button?',
-      how: 'Click it on your page. Your agent can make it easier to spot.',
+      step: 'Select your main button.', stepMarked: 'main button',
       next: 'Ask your agent to make this easy to spot, even without color.',
       request: 'This is the main button. Make it easy to spot without relying on color: clearly darker or lighter than what’s around it.',
       proof: 'To check, turn a screenshot of the page gray: the button should still be easy to find.',
@@ -76,8 +74,13 @@ export const COPY = {
     /** Under the two small pages of each look's picture. */
     stands: 'Stands out',
     lost: 'Gets lost',
-    /** With neither on, and nothing picked: in place of how. */
+    yes: 'Yes',
+    good: 'You’re good.',
+    no: 'No',
+    /** The box, before anything is picked; with the look off, `off` under it. */
+    click: 'Click on your page.',
     off: 'Turn the check back on to pick something.',
+    know: 'Did you know?',
     hide: 'Show original page',
     show: 'Turn check back on',
     clear: 'Clear',
@@ -91,7 +94,7 @@ export const COPY = {
       COPY.focus[kind].request, 'Keep the wording and the rest of the design as they are.', COPY.focus[kind].proof,
     ].join('\n'),
   },
-  /** Heat map, signed out: what stands out on screen, in colors over the page. Its picked box is Focus check's, and its words for copying. */
+  /** Heat map, signed out: what stands out on screen, in colors over the page. Its picked box is the looks', and their words for copying. */
   heat: {
     question: ['Does your best part', 'blend in or ', 'stand\u00a0out?'],
     from: 'Blends in',
@@ -174,7 +177,7 @@ export const COPY = {
     forAgent: (url, rows) => [`Page: ${url}`, '', 'Small fixes to make things line up:', ...rows.map(({ miss, detail }, i) => `${i + 1}. ${miss.name} (${miss.say}). ${detail.replace('optical text centre', 'visual text center')}`), '',
       'Keep the wording and the rest of the design as they are.'].join('\n'),
   },
-  /** Focus check, when it couldn't open. */
+  /** Squint test or Notan test, when it couldn’t open. */
   views: { failed: 'Couldn’t draw this page.' },
   /**
    * The cog's popover: who is signed in, Report an issue, and Sign out. `noAccount` is the cog's name where there is no
