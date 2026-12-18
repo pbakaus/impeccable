@@ -451,12 +451,14 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
     let mut encoded = None;
     let mut last_error = String::new();
     for (max_width, crf) in ATTEMPTS {
-        // Even dimensions (yuv420p needs them), within the card's width and height, never
-        // upscaled past the source. The height follows the rounded-down width, so it fits too.
-        // Square pixels: rounding a size to even otherwise leaves a sample aspect ratio, and
-        // the card refuses a film whose display size differs from its coded size.
+        // The card refuses a film whose display size differs from its coded size, so the film
+        // has square pixels, sized from the recording's display shape (`iw*sar` wide): a
+        // recording with non-square pixels keeps the proportions it plays at. Even dimensions
+        // (yuv420p needs them), within the card's width and height, and never larger than the
+        // recording's display size. Rounding the height can't pass the cap: the cap is even.
+        let fit = format!("min(1,min({max_width}/(iw*sar),{MAX_FILM_HEIGHT}/ih))");
         let scale = format!(
-            "scale='trunc(min(1,min({max_width}/iw,{MAX_FILM_HEIGHT}/ih))*iw/2)*2':-2,setsar=1"
+            "scale=w='trunc({fit}*iw*sar/2)*2':h='round({fit}*ih/2)*2',setsar=1"
         );
         let crf = crf.to_string();
         let result = run_tool(
