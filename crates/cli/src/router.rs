@@ -239,7 +239,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 // "the formatting and line breaks in the cli are all over the place").
                 let setup = impeccable_account::setup_status::after_login_here(io, tools_added);
                 sign_in_summary(io, setup.as_ref());
-                // What the plan adds, each with the words that use it (REN-4291): the agent that ran login reads it too.
+                // What the plan adds, each with the words that use it: the agent that ran login reads it too.
                 if let Some(v) = setup.as_ref() {
                     impeccable_account::setup_status::print_news(io, v);
                 }
@@ -313,11 +313,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         // before launch it is unknown, as every other verb that would reveal Pro.
         "pro" => {
             if rest.is_empty() && impeccable_account::sign_in_offered(io) {
-                // Signed in on a paid plan: what it adds comes first, as login said it (REN-4291).
+                // Signed in on a paid plan: what it adds comes first, as login said it. Read quietly and briefly, so
+                // the help never waits on a Keychain prompt or a slow service.
                 let news = impeccable_account::config::Account::from_env(&io.env)
                     .ok()
-                    .and_then(|account| impeccable_account::setup_status::read_for(io, &account))
-                    .and_then(|v| impeccable_account::setup_status::news_text(&v));
+                    .and_then(|account| impeccable_account::setup_status::news_quietly(io, &account));
                 if let Some(text) = news {
                     io.out(&format!("{text}\n"));
                 }
