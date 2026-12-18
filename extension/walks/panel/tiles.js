@@ -156,38 +156,51 @@ function roll(box, text, still) {
 export function showJourneys(tile) { draw(tile, true); }
 
 let playing = false;
+/** The end of her walk, the whole story in one picture: what reduced motion shows. */
+const END = () => ({ page: 3, at: JWINS[3].at, cursor: true, say: -1, hide: false, buy: true, mood: 'happy', line: W.found(3) });
 export function playJourneys(find) {
   // Only where it can be seen: a page without matchMedia (the tests' stand-in DOM) never starts it.
   if (playing || typeof matchMedia !== 'function') return;
   playing = true;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  // Reduced motion turned on mid-walk stops it at the next beat, on the still end; turned off, the walk starts again.
+  const STILL = Symbol('still');
   const step = (change) => { Object.assign(walk, change); draw(find()); };
-  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    // Still: the end of her walk, the whole story in one picture.
-    Object.assign(walk, { page: 3, at: JWINS[3].at, cursor: true, buy: true, mood: 'happy', line: W.found(3) });
-    return;
-  }
-  walk.line = lineFor(0, 0);
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms)).then(() => { if (reduced.matches) throw STILL; });
+  let walking = false;
   const run = async () => {
-    step({ hide: true }); await wait(450);
-    Object.assign(walk, { page: 0, at: [JWINS[0].at[0] - 30, JVH - 8], say: -1, mood: 'calm', buy: false, line: lineFor(0, 0) });
-    draw(find(), true);
-    await wait(60);
-    step({ hide: false, cursor: true }); await wait(500);
-    for (let i = 0; i < 4; i++) {
-      // The page slides in while she glides to it; a problem, her face, and the count go up together.
-      step({ page: i, at: JWINS[i].at, line: lineFor(i, i) }); await wait(1050);
-      if (i === 3) break;
-      step({ say: i, mood: 'puzzled', line: lineFor(i, i + 1) }); await wait(1900);
-      step({ say: -1, mood: 'calm' }); await wait(350);
+    walking = true;
+    try {
+      if (reduced.matches) throw STILL;
+      step({ hide: true }); await wait(450);
+      Object.assign(walk, { page: 0, at: [JWINS[0].at[0] - 30, JVH - 8], say: -1, mood: 'calm', buy: false, line: lineFor(0, 0) });
+      draw(find(), true);
+      await wait(60);
+      step({ hide: false, cursor: true }); await wait(500);
+      for (let i = 0; i < 4; i++) {
+        // The page slides in while she glides to it; a problem, her face, and the count go up together.
+        step({ page: i, at: JWINS[i].at, line: lineFor(i, i) }); await wait(1050);
+        if (i === 3) break;
+        step({ say: i, mood: 'puzzled', line: lineFor(i, i + 1) }); await wait(1900);
+        step({ say: -1, mood: 'calm' }); await wait(350);
+      }
+      const tile = find(), arw = tile?.querySelector('.jcur .arw'), ring = tile?.querySelector('.jring');
+      arw?.classList.remove('press'); void arw?.getBBox?.(); arw?.classList.add('press');
+      await wait(150);
+      if (ring) { ring.setAttribute('cx', walk.at[0]); ring.setAttribute('cy', walk.at[1]); ring.classList.remove('go'); void ring.getBBox?.(); ring.classList.add('go'); }
+      step({ buy: true, mood: 'happy', line: W.found(3) }); await wait(3200);
+    } catch (stop) {
+      if (stop !== STILL) throw stop;
+      walking = false;
+      Object.assign(walk, END());
+      draw(find(), true);
+      return;
     }
-    const tile = find(), arw = tile?.querySelector('.jcur .arw'), ring = tile?.querySelector('.jring');
-    arw?.classList.remove('press'); void arw?.getBBox?.(); arw?.classList.add('press');
-    await wait(150);
-    if (ring) { ring.setAttribute('cx', walk.at[0]); ring.setAttribute('cy', walk.at[1]); ring.classList.remove('go'); void ring.getBBox?.(); ring.classList.add('go'); }
-    step({ buy: true, mood: 'happy', line: W.found(3) }); await wait(3200);
     run();
   };
+  reduced.addEventListener?.('change', () => { if (!reduced.matches && !walking) setTimeout(run, 600); });
+  if (reduced.matches) { Object.assign(walk, END()); return; }
+  walk.line = lineFor(0, 0);
   setTimeout(run, 600);
 }
 

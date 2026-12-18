@@ -861,6 +861,7 @@ const picked = () => pre.personas?.[pre.pick] ?? null;
 function choose(i) {
   pre.pick = i;
   pre.aboutOpen = false;
+  foldRun += 1;
   pre.sees = SEES_OF[pre.personas?.[i]?.sees] ?? 'normal';
   pre.width = SCREEN_OF[pre.personas?.[i]?.device] ?? ownWidth;
 }
@@ -1351,6 +1352,8 @@ function trimAbout() {
  * nothing animates; either way it ends on a redraw, so a redraw in the middle can't leave it half done.
  */
 let folding = false;
+/** Bumped by another pick (`choose`): a fold still under way then leaves the new persona's line alone. */
+let foldRun = 0;
 async function foldAbout() {
   if (folding) return;
   const line = app.querySelector('.who-about');
@@ -1358,6 +1361,8 @@ async function foldAbout() {
   const opening = !pre.aboutOpen;
   if (still() || typeof line?.animate !== 'function' || typeof faces?.animate !== 'function') { pre.aboutOpen = opening; render(); app.querySelector('[data-act="about-more"]')?.focus(); return; }
   folding = true;
+  const run = (foldRun += 1);
+  const stale = () => run !== foldRun || !line.isConnected;
   // Held at the end (`fill`) until the redraw below, so nothing springs back for a frame.
   const fold = { duration: 360, easing: 'cubic-bezier(.2, 0, 0, 1)', fill: 'forwards' };
   const grow = (from, to) => line.animate([{ height: `${from}px`, overflow: 'hidden' }, { height: `${to}px`, overflow: 'hidden' }], fold).finished;
@@ -1365,6 +1370,7 @@ async function foldAbout() {
     if (opening) {
       // The two lines stay while the faces fade; only then does the rest of the profile open.
       await faces.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: 'ease-out', fill: 'forwards' }).finished;
+      if (stale()) return;
       const from = line.offsetHeight;
       pre.aboutOpen = true;
       trimAbout();
@@ -1384,7 +1390,7 @@ async function foldAbout() {
     }
   } catch { /* A redraw took the nodes away: the redraw below settles it. */ } finally {
     folding = false;
-    if (screen() === 'home') { render(); app.querySelector('[data-act="about-more"]')?.focus(); }
+    if (!stale() && screen() === 'home') { render(); app.querySelector('[data-act="about-more"]')?.focus(); }
   }
 }
 // The cut follows the panel's width.
