@@ -1734,13 +1734,14 @@ const found = () => (view.outcome ? view.outcome.issues.length : view.steps.filt
 const resultsUrl = () => view.outcome?.replayUrl ?? walkUrl;
 
 /**
- * The end screen's face, as the web's outcomes have it (REN-2331, src/app-rpc/walk-outcome.ts): got through is
- * delighted, with friction or got partway is confused. No verdict (no boolean `finished`) is no mood.
+ * The end screen's face: got through is delighted; got through with friction is calm (confident), never the frown
+ * that reads as a crash; got partway or out of time is confused. No verdict (no boolean `finished`) is no mood.
  */
+const ENDING_MOOD = { through: 'delighted', friction: 'confident' };
 function mood(state) {
   if (state === 'failed') return 'confused';
   const ending = state === 'done' ? verdict() : null;
-  return ending === 'through' ? 'delighted' : ending ? 'confused' : 'neutral';
+  return ending ? (ENDING_MOOD[ending] ?? 'confused') : 'neutral';
 }
 
 /** A finished walk's outcome, as the web names it: through, friction or partway (out of time, where its time limit ended it); null with no verdict. */
