@@ -52,6 +52,7 @@ pub mod live_inject;
 pub mod live_insert;
 pub mod live_poll;
 pub mod live_resume;
+pub mod live_sandbox;
 pub mod live_server;
 pub mod live_status;
 pub mod live_target;
@@ -99,6 +100,7 @@ pub fn run_with_accepted(verb: &str, args: &[String], io: &mut Io, accepted: &mu
         "live-insert" | "insert" => live_insert::run(args, io),
         "live-accept" | "accept" => live_accept::run_with_accepted(args, io, accepted),
         "live-server" => live_server::run(args, io),
+        "live-sandbox" => live_sandbox::run(args, io),
         "live-generate" => live_generate::run(args, io),
         "live-poll" | "poll" => live_poll::run(args, io, accepted),
         "live-commit-manual-edits" | "commit-manual-edits" => {
