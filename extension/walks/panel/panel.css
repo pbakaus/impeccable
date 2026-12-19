@@ -640,9 +640,7 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .fc-goal em { margin: 0 -.04em; padding: 0 .16em .04em; border-radius: 3px; background: linear-gradient(var(--vivid), var(--vivid)) 0 0 / 100% 100% no-repeat; color: var(--on-gold); font-style: normal; white-space: nowrap; }
 /* Why the look matters: its picture (tiles.js `PAIRS`), at rest on the finished frame, then the fact, who says it, and ours. */
 /* Both looks' text takes the same lines at every width, so the space around it is the same too. */
-.fc-why { margin-top: 32px; }
-.fc-why + .fc-next { margin-top: 28px; }
-.fc-why > div { min-width: 0; display: flex; gap: 20px; align-items: center; justify-content: center; }
+.fc-why { min-width: 0; display: flex; gap: 20px; align-items: center; justify-content: center; }
 .fc-pict { flex: none; width: 164px; }
 .fc-pict svg { display: block; width: 100%; overflow: visible; }
 .fc-lab { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 5px; font-size: 12px; line-height: 16px; text-align: center; color: var(--muted); }
@@ -678,8 +676,7 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .fc > .btn:hover { background: var(--paper-deep); }
 @media (max-width: 530px) { .fc-goal { margin-top: -8px; font-size: 23.5px; line-height: 35px; } .fc-next { min-height: 164px; } }
 @media (max-width: 530px) {
-  .fc-why, .fc-why + .fc-next { margin-top: 24px; }
-  .fc-why > div { gap: 12px; }
+  .fc-why { gap: 12px; }
   .fc-pict { width: 134px; }
   .fc-lab { gap: 8px; font-size: 11.5px; }
   .fc-say { max-width: 270px; font-size: 13.5px; line-height: 18px; }
@@ -688,11 +685,11 @@ button.hist-row:focus-visible { outline-offset: -2px; }
   .fc-by { font-size: 12px; line-height: 17px; letter-spacing: -.01em; }
 }
 @media (max-width: 389px) { .fc-say strong { max-width: 152px; } }
-@media (max-width: 359px) { .fc-why > div { gap: 10px; } .fc-pict { width: 126px; } }
-/* Squint test and Notan test (locked 18 December 2026, build/extension-captures/focus-emphasis): no title, the question,
+@media (max-width: 359px) { .fc-why { gap: 10px; } .fc-pict { width: 126px; } }
+/* Squint test, Notan test and Heat map (locked 18 and 19 December 2026, build/extension-captures/focus-emphasis): no title, the question,
    a Yes that ends at once and a No in gold that runs down to what to do, the box, then Did you know?. */
-.out-focus { margin-top: 28px; }
-.out-focus .fc-goal { margin-bottom: 0; }
+.out-focus, .out-heat:has(> .asks) { margin-top: 28px; }
+.asks .fc-goal { margin-bottom: 0; }
 .fc-flow { position: relative; align-self: stretch; height: 118px; margin-top: 6px; }
 /* No: gold dots straight down to the next question, an arrow at their end. */
 .fc-down { position: absolute; left: calc(50% - 1.75px); top: 2.25px; bottom: 13px; width: 3.5px; background: radial-gradient(circle closest-side, var(--gold) 98%, transparent) 0 0 / 3.5px 7px repeat-y; }
@@ -706,21 +703,22 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .fc-tag { flex: none; padding: 4px 8px; border-radius: 6px; background: var(--paper-raised); box-shadow: inset 0 0 0 1px oklch(13% 0 0 / .25); font-family: var(--mono); font-size: 11px; line-height: 1; letter-spacing: .12em; text-transform: uppercase; color: var(--ink); }
 .fc-tag.fc-no { position: absolute; top: 74px; left: 50%; background: var(--vivid); box-shadow: none; color: var(--on-gold); transform: translate(-50%, -50%); }
 .fc-good { flex: none; padding: 6px 12px; border-radius: 999px; background: var(--paper-raised); box-shadow: var(--edge); font-size: 13.5px; font-weight: 600; line-height: 18px; color: var(--ink); white-space: nowrap; }
+/* Yes and its answer share half the panel: on a narrow one they draw in, so the answer stays on it. */
+@media (max-width: 400px) { .fc-yes > i { min-width: 8px; } .fc-yes > i:nth-child(3) { margin-right: 14px; } .fc-tag { padding: 4px 6px; } .fc-good { padding: 6px 9px; font-size: 12.5px; } }
 .fc-goal.fc-step { max-width: 13em; margin-top: 14px; }
-.out-focus .fc-next { margin-top: 26px; }
-.out-focus .fc-next:not(.has) { min-height: 190px; }
-.out-focus .fc-idle svg { width: 64px; height: 64px; stroke-width: 1; }
-.out-focus .fc-idle b { margin: 14px 0 0; font-size: 17px; line-height: 24px; }
-.out-focus .fc-idle p { margin-top: 3px; }
+.asks .fc-next { margin-top: 26px; }
+.asks .fc-next:not(.has) { min-height: 190px; }
+.asks .fc-idle svg { width: 64px; height: 64px; stroke-width: 1; }
+.asks .fc-idle b { margin: 14px 0 0; font-size: 17px; line-height: 24px; }
+.asks .fc-idle p { margin-top: 3px; }
 /* Did you know?: a card with its name in a gap of its top edge. */
 .fc-know { position: relative; align-self: stretch; margin-top: 40px; padding: 30px 20px 22px; border: 1.5px solid oklch(13% 0 0 / .24); border-radius: 16px; background: var(--paper-raised);
   box-shadow: 0 1px 1px oklch(13% 0 0 / .05), 0 2px 3px oklch(13% 0 0 / .04), 0 6px 12px oklch(13% 0 0 / .05); }
 .fc-know > h2 { position: absolute; top: 0; left: 50%; margin: 0; padding: 0 12px; background: var(--paper-raised); font-family: var(--mono); font-weight: 400; font-size: 12px; line-height: 1.4; letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; color: var(--text); transform: translate(-50%, -50%); }
-.fc-know .fc-why { margin-top: 0; }
 .fc-know .fc-say { flex: 0 1 240px; }
 @media (max-width: 530px) { .fc-know { padding: 28px 14px 20px; } }
-/* Heat map: the looks' page, with a bar of the page's colors (content/heat-overlay.js `STOPS`) in the tiles' place. */
-.hm-key { margin-top: 23px; }
+/* Heat map: the looks' page, with a bar of the page's colors (content/heat-overlay.js `STOPS`) under the box. */
+.hm-key { margin-top: 24px; }
 .hm-bar { position: relative; height: 26px; border-radius: 13px; background: linear-gradient(90deg, #dfe3e6, rgb(20 122 152) 25%, rgb(238 190 44) 50%, rgb(236 96 34) 75%, rgb(246 32 56)); }
 .hm-key.off .hm-bar { filter: grayscale(1); opacity: .45; }
 :is(.hm-ring, .hm-pin) { position: absolute; top: 50%; width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 4px solid #fff; border-radius: 50%; opacity: 0; }
@@ -735,13 +733,11 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 .hm-how:hover { color: var(--ink); text-decoration-color: currentColor; }
 .hm-how:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 3px; }
 .hm-how svg { display: inline-block; width: 9px; height: 9px; margin-left: 4px; overflow: visible; }
-.hm .fc-by { margin-bottom: 0; }
-.hm :is(.fc-why, .fc-why + .fc-next) { margin-top: 30px; }
 .hm-none { display: flex; flex-direction: column; align-items: center; max-width: 400px; margin: 26px auto 0; text-align: center; font-size: 15px; line-height: 22px; color: var(--text); text-wrap: balance; }
 .hm-none svg { width: 190px; height: auto; }
 .hm-none h2 { margin: 20px 0 4px; font-size: 21px; font-weight: 700; line-height: 28px; letter-spacing: -.015em; color: var(--ink); text-wrap: balance; }
 .hm-none .btn { margin-top: 20px; min-width: 140px; }
-@media (max-width: 530px) { .hm-key { margin-top: 18px; } .hm-ends { margin-top: 9px; } .hm :is(.fc-why, .fc-why + .fc-next) { margin-top: 22px; } }
+@media (max-width: 530px) { .hm-key { margin-top: 20px; } .hm-ends { margin-top: 9px; } }
 @media (prefers-reduced-motion: reduce) { .hm-ring, .hm-pin { transition: none; } }
 /* Align check: the looks' question and box, then Slop check's cards in two groups. */
 .ac .fc-goal { max-width: none; }
