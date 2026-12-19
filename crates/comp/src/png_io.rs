@@ -121,6 +121,44 @@ pub fn encode_png(img: &Image, text: &[(String, String)]) -> Result<Vec<u8>, Str
     Ok(out)
 }
 
+/// Encode an RGBA8 image as baseline RGB JPEG at the given quality (1..=100).
+/// Transparent pixels are composited onto white paper so screenshots never turn black.
+pub fn encode_jpeg(img: &Image, quality: u8) -> Result<Vec<u8>, String> {
+    if img.data.len() != img.width * img.height * 4 {
+        return Err(format!(
+            "jpeg: data length {} != {}x{}x4",
+            img.data.len(),
+            img.width,
+            img.height
+        ));
+    }
+    let n = img.width * img.height;
+    let mut rgb = vec![0u8; n * 3];
+    for i in 0..n {
+        let a = img.data[i * 4 + 3] as u32;
+        if a == 255 {
+            rgb[i * 3] = img.data[i * 4];
+            rgb[i * 3 + 1] = img.data[i * 4 + 1];
+            rgb[i * 3 + 2] = img.data[i * 4 + 2];
+        } else {
+            let inv = 255 - a;
+            rgb[i * 3] = ((img.data[i * 4] as u32 * a + 255 * inv) / 255) as u8;
+            rgb[i * 3 + 1] = ((img.data[i * 4 + 1] as u32 * a + 255 * inv) / 255) as u8;
+            rgb[i * 3 + 2] = ((img.data[i * 4 + 2] as u32 * a + 255 * inv) / 255) as u8;
+        }
+    }
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100))
+        .encode(
+            &rgb,
+            img.width as u32,
+            img.height as u32,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| format!("jpeg: {e}"))?;
+    Ok(out)
+}
+
 /// JS: loadRaster(file). PNG natively; WebP/JPEG/GIF through the `image` crate
 /// (replacing the JS dwebp/sips/magick/convert shell-outs). Non-PNG sources are
 /// decoded from their own bytes on every call so an edited source can never be
@@ -227,5 +265,19 @@ mod review_image_tests {
         assert_eq!(first.data, [20, 40, 60, 255]);
         assert_eq!(second.data, [200, 180, 160, 255]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn encode_jpeg_round_trips_dimensions_and_composites_alpha_on_white() {
+        let img = Image {
+            width: 2,
+            height: 1,
+            data: vec![0, 0, 0, 0, 40, 80, 120, 255],
+        };
+        let bytes = encode_jpeg(&img, 90).unwrap();
+        let (decoded, format) = decode_review_image(&bytes).unwrap();
+        assert_eq!(format, "JPEG");
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert!(decoded.data[0] > 235 && decoded.data[1] > 235 && decoded.data[2] > 235);
     }
 }
