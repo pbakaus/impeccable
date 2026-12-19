@@ -535,6 +535,8 @@ fn nothing_is_written_outside_the_project_until_the_person_says_yes_and_logout_t
     let said = run(&["switches-refresh", "--now"]);
     assert!(said == "synced\n" || said == "unchanged\n", "{said}");
     assert!(std::fs::read_to_string(&codex_md).unwrap().contains("<!-- impeccable start -->"));
+    // The session hook sign-in skipped goes in with the yes.
+    assert!(std::fs::read_to_string(home.join(".claude/settings.json")).unwrap_or_default().contains("IMPECCABLE_HOOK_HARNESS=claude"));
     let listed = run(&["agent-files", "--json"]);
     assert!(listed.contains(r#""agentFiles":"on""#) && listed.contains("AGENTS.md"), "{listed}");
     assert!(!run(&["context"]).contains("AGENT_FILES_CHOICE"));
@@ -1458,7 +1460,10 @@ fn login_installs_the_skill_first_when_it_is_missing_then_only_signs_in() {
     let installed = home.join(".claude/skills/impeccable/SKILL.md");
     assert!(installed.exists(), "{out}\n{err}");
     assert!(!project.join(".claude/skills").exists(), "login must install user-level, not into the repo");
-    assert!(home.join(".codex/hooks.json").exists(), "{out}\n{err}");
+    // The design hook belongs in the agents' user settings, outside the project: login's own
+    // install never answers for that, and with no one at a terminal it skips it and says so.
+    assert!(!home.join(".codex/hooks.json").exists(), "{out}\n{err}");
+    assert!(format!("{out}{err}").contains("Skipped the design hook"), "{out}\n{err}");
     assert!(!project.join(".codex/hooks.json").exists(), "login must not write untrusted project .codex/hooks.json");
     let (out, err) = login_output(&env, &project);
     assert!(!format!("{out}{err}").contains("Installed impeccable"), "{out}\n{err}");

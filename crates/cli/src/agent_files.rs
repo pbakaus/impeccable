@@ -144,6 +144,26 @@ fn save(io: &Io, on: bool) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Claude Code's and Codex's session hooks, which carry How we build into each session from
+/// their user settings: written only after the person's yes, recorded first, and under the
+/// switch-sync lock so the ledger never loses a concurrent refresh's entry. Sign-in calls it,
+/// and so does `agent-files on` for a sign-in that came before the answer.
+pub(crate) fn install_session_hooks(io: &mut Io) {
+    if !allowed(&io.env) {
+        return;
+    }
+    let _lock = crate::switch_sync::hold_lock(io);
+    let claude: Vec<PathBuf> = crate::claude_session::config_dirs(io).into_iter().filter(|r| r.is_dir()).collect();
+    let mut recorded = claude.iter().all(|r| record(&io.env, &r.join("settings.json"), "Claude Code", "hook").is_ok());
+    if let Some((_, root)) = crate::loop_connect::codex(io) {
+        recorded = recorded && record(&io.env, &root.join("hooks.json"), "Codex", "hook").is_ok();
+    }
+    if recorded {
+        crate::claude_session::install_all(io);
+        crate::codex_session::install(io);
+    }
+}
+
 /// What a removal did: the files it changed, and the ones it couldn't with the reason.
 pub(crate) struct Removal {
     pub changed: Vec<PathBuf>,
@@ -269,6 +289,10 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         ["on"] => match save(io, true) {
             Ok(()) => {
                 io.out("Impeccable may now add its lines to your agents' own rule files. `impeccable agent-files off` takes them out again.\n");
+                // A sign-in before the answer skipped the session hooks: they go in now.
+                if impeccable_account::sign_in_recorded(io) {
+                    install_session_hooks(io);
+                }
                 crate::setup_report::spawn_refresh(io, "switches-refresh");
                 0
             }

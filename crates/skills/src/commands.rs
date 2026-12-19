@@ -769,6 +769,9 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     apply_channel_flag(&mut sys, flags, io)?;
     let force = has_flag(flags, "--force");
     let yes = has_flag(flags, "-y") || has_flag(flags, "--yes");
+    // `--ask-user-hooks` (login's own install): yes to everything but the hooks in the agents'
+    // user settings, on the fresh path and the already-installed one alike.
+    let hooks_yes = yes && !has_flag(flags, "--ask-user-hooks");
     let install_hooks = !has_flag(flags, "--no-hooks");
     let project_root = sys.find_project_root();
     if !yes {
@@ -803,8 +806,6 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         let linked_targets = sys.find_linked_providers(&install_root, &selected_installed, scope_opt);
         let copy_targets: Vec<&'static str> = selected_installed.iter().copied().filter(|p| !linked_targets.contains(p)).collect();
         let hook_targets: Vec<&'static str> = selected_installed.iter().chain(missing_selected_targets.iter()).copied().collect();
-        // `--ask-user-hooks` (login's own install): yes to everything but the user-level hooks.
-        let hooks_yes = yes && !has_flag(flags, "--ask-user-hooks");
         let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, hooks_yes, scope == Scope::User)?;
         let mut bundle_dir: Option<String> = None;
         let outcome: Result<(), String> = (|| {
@@ -946,7 +947,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         return Err(Flow::Exit(1));
     }
 
-    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, yes, scope == Scope::User)?;
+    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, hooks_yes, scope == Scope::User)?;
 
     // A person at a terminal watches it download in place (impeccable_common::steps); anything else the plain line.
     let steps = impeccable_common::steps::Steps::new(io);
@@ -1452,6 +1453,24 @@ mod offline_install_tests {
         assert_eq!(code, 0);
         assert!(stdout.contains("Skipped the design hook"), "{stdout}");
         assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "project consent opened the user settings");
+    }
+
+    #[test]
+    fn logins_own_first_install_never_answers_for_the_agents_user_settings() {
+        // Catches: login's internal -y on a fresh install counting as a yes to the design hook
+        // in the agents' user settings.
+        let fx = fixture("login-first-install");
+        let Some(bundle) = local_bundle(&fx) else { return };
+        let home = fx.env["HOME"].clone();
+        std::fs::create_dir_all(format!("{home}/.claude")).unwrap();
+        let (code, stdout, stderr) = run_args(
+            &fx,
+            &["install", "-y", "--user", "--ask-user-hooks", "--providers=claude"],
+            &[("IMPECCABLE_BUNDLE_PATH", &bundle)],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stdout.contains("Skipped the design hook"), "{stdout}");
+        assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "user settings were written");
     }
 
     #[test]

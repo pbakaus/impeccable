@@ -4739,7 +4739,9 @@ exit 0
         .output()
         .unwrap();
     assert!(login_out.status.success(), "login install failed: {}", text(&login_out));
-    assert!(login_home.join(".codex/hooks.json").is_file(), "login install should still write Codex hooks");
+    // Login's own install never answers for the agents' user settings: with stdin closed it
+    // writes no Codex hooks there.
+    assert!(!login_home.join(".codex/hooks.json").is_file(), "login wrote Codex hooks into user settings unasked");
     assert!(!login_home.join(".codex/trusted.list").exists(), "login touched Codex trust despite IMPECCABLE_NO_CODEX_TRUST=1");
 
     // 3. `loop connect` leaves trust untouched and keeps the `/hooks` manual step.

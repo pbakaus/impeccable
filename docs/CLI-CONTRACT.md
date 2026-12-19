@@ -3341,7 +3341,8 @@ prints; context reads nothing itself.
 `impeccable agent-files [list] [--json]` prints the answer (`on`, `off` or `not
 asked yet`) and each recorded file; `--json` prints `{"agentFiles": state,
 "files": [...]}`. `ask` prints the `AGENT_FILES_CHOICE` line. `on` saves `true`
-under the config lock and starts a `switches-refresh`. `off` saves `false`,
+under the config lock then, when signed in, installs and records the Claude Code and Codex session hooks
+(under the switch-sync lock, as sign-in does after a yes), and starts a `switches-refresh`. `off` saves `false`,
 then takes Impeccable's personal lines out of every user-level rule file and
 Cursor's rule (keeping the Loop line only where that agent is still connected to
 Loop), then any other rule file the ledger names (a link to another file is left
