@@ -168,6 +168,19 @@ pub(crate) fn install_session_hooks(io: &mut Io) {
     }
 }
 
+/// Claude Code's session hook in one config folder (`loop disconnect` puts it back for How
+/// we build): the same rules as [`install_session_hooks`], the lock first, then the answer
+/// and the sign-in read under it, and the file recorded before the write.
+pub(crate) fn install_claude_hook(io: &Io, root: &Path) {
+    let _lock = crate::switch_sync::hold_lock(io);
+    if !allowed(&io.env) || !impeccable_account::sign_in_recorded(io) {
+        return;
+    }
+    if record(&io.env, &root.join("settings.json"), "Claude Code", "hook").is_ok() {
+        crate::claude_session::install_for(io, root);
+    }
+}
+
 /// What a removal did: the files it changed, and the ones it couldn't with the reason.
 pub(crate) struct Removal {
     pub changed: Vec<PathBuf>,
