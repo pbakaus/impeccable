@@ -372,9 +372,34 @@ async function settle(working) {
 }
 /** Another tab is in front than a check's own, or, for one that found none, than the one the panel had then (`seen`). */
 const elsewhere = ({ tab, seen }) => here !== undefined && (tab ?? seen) !== here;
+/**
+ * The tab this panel belongs to (background toolbar.js opens it on one tab alone). Another tab in front hides the panel,
+ * so a check open in it goes off its page and draws on no other; with its tab back in front, it is on again.
+ */
+let ownTab = null;
+const aside = (id = here) => ownTab !== null && id !== ownTab;
+let wasAside = false;
+function turned() {
+  if (aside() === wasAside) return;
+  wasAside = !wasAside;
+  const start = { check: runCheck, focus: openFocus, heat: openHeat }[toolsHome() ? outLens() : null];
+  if (!start) return;
+  if (!wasAside) { void start(); return; }
+  leaveCheck();
+  // Squint, Notan and Heat map each keep whether they were on, for when their tab is back.
+  focusTurn += 1;
+  const looked = focus?.port;
+  if (focus) Object.assign(focus, { port: null, picks: {}, copied: null });
+  looked?.disconnect();
+  heatTurn += 1;
+  heatWork += 1;
+  const heated = heat?.port;
+  if (heat) heat = { ...heat, state: 'drawing', port: null, over: null, pick: null, copied: null };
+  heated?.disconnect();
+}
 
 async function runCheck() {
-  if (unread()) return;
+  if (unread() || aside()) return;
   const turn = ++checkTurn;
   alignCards?.letGo(true);
   if (checked?.tab != null) void Promise.resolve(chrome.runtime.sendMessage({ action: 'align-clear', tabId: checked.tab })).catch(() => undefined);
@@ -382,7 +407,7 @@ async function runCheck() {
   if (turn !== checkTurn) return;
   const loads = pageLoads;
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
-  if (turn !== checkTurn) return;
+  if (turn !== checkTurn || aside(tab?.id)) return;
   if (tab?.id == null) { checked = { tab: null, seen: here, page: pageOf(hereUrl), state: 'failed' }; render(); return; }
   // `seen` and `page`: the panel's own idea of the tab and page in front, so a move is noticed by what the panel hears
   // (Chrome's front tab can be ahead of it at the press).
@@ -539,7 +564,7 @@ const pathOf = (url) => pageOf(url).replace(/\?[^#]*/, '');
 const focusLook = () => (pre.out === 'notan' ? 'notan' : 'squint');
 
 async function openFocus() {
-  if (unread()) return;
+  if (unread() || aside()) return;
   const turn = ++focusTurn;
   const loads = pageLoads;
   const was = focus;
@@ -548,7 +573,7 @@ async function openFocus() {
   drawFocus?.();
   if (was?.state === 'failed') render();
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
-  if (turn !== focusTurn) return;
+  if (turn !== focusTurn || aside(tab?.id)) return;
   focus.tab = tab?.id ?? null;
   const answer = tab?.id == null ? null : await Promise.resolve(chrome.runtime.sendMessage({ action: 'focus', tabId: tab.id })).catch(() => null);
   if (turn !== focusTurn) return;
@@ -705,7 +730,7 @@ let heatWork = 0;
 let drawHeat = null;
 
 async function openHeat() {
-  if (unread()) return;
+  if (unread() || aside()) return;
   const turn = ++heatTurn;
   const loads = pageLoads;
   const was = heat;
@@ -713,7 +738,7 @@ async function openHeat() {
   was?.port?.disconnect();
   render();
   const [tab] = await Promise.resolve(chrome.tabs.query({ active: true, currentWindow: true })).catch(() => []);
-  if (turn !== heatTurn) return;
+  if (turn !== heatTurn || aside(tab?.id)) return;
   heat.tab = tab?.id ?? null;
   const answer = tab?.id == null ? null : await Promise.resolve(chrome.runtime.sendMessage({ action: 'heat-open', tabId: tab.id })).catch(() => null);
   if (turn !== heatTurn) return;
@@ -2437,7 +2462,7 @@ async function start() {
       settling = setTimeout(() => { if (siteOf(hereUrl) !== asked && screen() === 'home' && pre.personas !== undefined && account?.signedIn === true && account.pro !== false) void loadPersonas(); }, 500);
     };
     // Without Pro, back from another tab or the tab gone elsewhere (paid there, maybe): asked again.
-    chrome.tabs.onActivated.addListener(() => { movedAt = 0; if (screen() === 'not-pro') relook(); void look().then(() => { moved(); render(); }); });
+    chrome.tabs.onActivated.addListener(() => { movedAt = 0; if (screen() === 'not-pro') relook(); void look().then(() => { moved(); turned(); render(); }); });
     // Scan, and the screens before Pro, name the tab's site: drawn again only when the site changes, as a redraw moves its box.
     // Only the #fragment moved (a page that marks its section in the address as it scrolls): the same page, nothing to draw.
     // Chrome sends it with a status, as it does a load: `loading` and the address, then `complete`.
@@ -2466,6 +2491,7 @@ async function start() {
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     // Register this tab-scoped panel with the toolbar so clicking the icon again toggles it closed and closing disables it.
     // Skip for standalone site-approval popup windows so closing them never touches tab sidePanel options.
+    if (!sitePrompt && Number.isInteger(here)) ownTab = here;
     if (!sitePrompt && Number.isInteger(here) && typeof chrome.runtime?.connect === 'function') {
       const panelTab = here;
       let panelClosing = false;

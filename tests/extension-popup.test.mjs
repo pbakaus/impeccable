@@ -1268,13 +1268,48 @@ const openAlign = async (check, options = {}) => {
 };
 
 // Catches it checking the tab just left: pressed while a tab switch is still being looked up (Greptile, #1709).
-test('Align check checks the tab in front at the press, even before the panel has caught up with a switch', async () => {
+test('Align check checks its panel’s own tab alone, even with another in front before the panel has heard', async () => {
   const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check: CHECKED });
   assert.deepEqual(checks(h), [], 'nothing is checked before the press');
   h.moveFront(2, 'https://other.example/');
   await h.press('out-align');
   await settled();
-  assert.deepEqual(h.sent.filter((m) => m.action === 'check'), [{ action: 'check', tabId: 2, design: false }]);
+  assert.deepEqual(checks(h), [], 'not the other tab');
+  await h.switchTo(2, 'https://other.example/');
+  await settled();
+  assert.deepEqual(checks(h), []);
+  await h.switchTo(1, 'https://tidy.example/');
+  await settled();
+  assert.deepEqual(h.sent.filter((m) => m.action === 'check'), [{ action: 'check', tabId: 1, design: false }], 'its own tab, back in front');
+});
+
+// The side panel is its tab's alone (background toolbar.js): another tab in front hides it, and nothing a check drew stays.
+test('another tab in front takes each check off the page and draws on no other; back on its tab, it is on again as it was', async () => {
+  const tabs = (h, action) => h.sent.filter((m) => m.action === action).map((m) => m.tabId);
+  const align = await openAlign(CHECKED);
+  await align.switchTo(2, 'https://other.example/');
+  await settled();
+  assert.deepEqual([checks(align), align.sent.filter((m) => m.action === 'align-clear').at(-1)?.tabId], [[1], 1]);
+  await align.switchTo(1, 'https://tidy.example/');
+  await settled();
+  assert.deepEqual([checks(align), align.state()], [[1, 1], 'clean']);
+
+  const focused = await sidePanel({ view: STUBS['signed-out'], status: OUT, focusCheck: { ok: true, tones: [70, 160] } });
+  await focused.press('out-notan');
+  await focused.switchTo(2, 'https://other.example/');
+  await settled();
+  assert.deepEqual([focused.ports.map((port) => [port.id, port.held]), tabs(focused, 'focus')], [[[1, false]], [1]]);
+  await focused.switchTo(1, 'https://tidy.example/');
+  await settled();
+  assert.deepEqual([focused.ports.map((port) => [port.id, port.held]), tabs(focused, 'focus'), focused.ports[1].looks.at(-1).view], [[[1, false], [1, true]], [1, 1], 'notan']);
+
+  const heated = await heatMap();
+  await heated.switchTo(2, 'https://other.example/');
+  await settled();
+  assert.deepEqual([heated.ports.map((port) => [port.id, port.held]), tabs(heated, 'heat-open')], [[[1, false]], [1]]);
+  await heated.switchTo(1, 'https://tidy.example/');
+  await settled();
+  assert.deepEqual([heated.ports.map((port) => [port.id, port.held]), heated.state()], [[[1, false], [1, true]], 'drawn']);
 });
 
 test('Align check says why it couldn’t check a page, and offers no Copy there', async () => {
@@ -1312,12 +1347,12 @@ test('Align check runs again on each visit, and its marks leave the page with it
 test('Align check that fails on a page still loading shows as at work and tries once more when it has loaded', async () => {
   const answers = [CHECKED, FAILED, CHECKED];
   const h = await openAlign(() => answers.shift());
-  await h.switchTo(2, 'https://other.example/', 'loading');
+  await h.navigate('https://tidy.example/next');
   await settled();
-  assert.deepEqual([h.state(), checks(h)], ['checking', [1, 2]]);
+  assert.deepEqual([h.state(), checks(h)], ['checking', [1, 1]]);
   await h.loaded();
   await settled();
-  assert.deepEqual([h.state(), checks(h)], ['clean', [1, 2, 2]]);
+  assert.deepEqual([h.state(), checks(h)], ['clean', [1, 1, 1]]);
 });
 
 test('Align check tries once a load, a reload too, not as the page moves its #fragment, and not once left', async () => {
@@ -1444,7 +1479,7 @@ test('Heat map waits out Chrome’s limit on captures, says so when it can’t b
   assert.deepEqual([h.state(), h.ports.length], ['drawn', 2]);
 });
 
-test('Heat map goes to the next page, and to another tab in front, and starts on the first page it can read', async (t) => {
+test('Heat map goes to the next page, not to another tab in front, and starts on the first page it can read', async (t) => {
   const watching = [];
   globalThis.MutationObserver = class { constructor(callback) { watching.push(callback); } observe() {} };
   t.after(() => { delete globalThis.MutationObserver; });
@@ -1457,7 +1492,9 @@ test('Heat map goes to the next page, and to another tab in front, and starts on
   await h.loaded();
   assert.deepEqual([h.state(), h.ports.length, asked(h)[0]], ['drawn', 2, 'What matters most here?']);
   await h.switchTo(2, 'https://other.example/');
-  assert.deepEqual([h.ports.map((port) => [port.id, port.held])], [[[1, false], [1, false], [2, true]]]);
+  assert.deepEqual([h.ports.map((port) => [port.id, port.held])], [[[1, false], [1, false]]], 'not on another tab');
+  await h.switchTo(1, 'https://tidy.example/next');
+  assert.deepEqual([h.ports.map((port) => [port.id, port.held])], [[[1, false], [1, false], [1, true]]]);
   await h.navigate('chrome://extensions/');
   await detector('blocked');
   assert.deepEqual([h.ports.at(-1).held, h.app.querySelectorAll('section[id="panel-scan"]').length], [false, 1]);
@@ -1485,7 +1522,7 @@ test('a page that changes its own address is checked once it has had time to dra
 });
 
 for (const found of [true, false]) {
-  test(`a check that failed ${found ? 'on one tab' : 'with no tab to be found'} is tried on the next one that comes to the front`, async () => {
+  test(`a check that failed ${found ? 'on its tab' : 'with no tab to be found'} is tried again when its tab comes back to the front`, async () => {
     const rows = { ok: true, rows: [], missed: [], url: 'https://tidy.example/' };
     const tools = { squint: ['focusCheck', 'focus', { ok: true, tones: [70, 160] }], heat: ['heat', 'heat-open', { ok: true }], align: ['check', 'check', rows] };
     for (const [tool, [answers, action, good]] of Object.entries(tools)) {
@@ -1502,9 +1539,13 @@ for (const found of [true, false]) {
       assert.deepEqual([tool, failed(), h.acts().includes(again)], [tool, true, true]);
       works = true;
       globalThis.chrome.tabs.query = query;
+      const tried = h.sent.filter((m) => m.action === action).length;
       await h.switchTo(2, 'https://other.example/');
       for (let n = 0; n < 5; n += 1) await tick();
-      assert.deepEqual([tool, failed(), h.sent.filter((m) => m.action === action).at(-1)?.tabId], [tool, false, 2]);
+      assert.equal(h.sent.filter((m) => m.action === action).length, tried, `${tool}: not on another tab`);
+      await h.switchTo(1, 'https://tidy.example/');
+      for (let n = 0; n < 5; n += 1) await tick();
+      assert.deepEqual([tool, failed(), h.sent.filter((m) => m.action === action).at(-1)?.tabId], [tool, false, 1]);
     }
   });
 }
