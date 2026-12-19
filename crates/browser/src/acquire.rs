@@ -120,13 +120,62 @@ pub fn parse_viewport(s: &str) -> Option<Viewport> {
 
 /// Let the page finish arriving: lazy images loaded (below the fold they would
 /// capture as blank boxes), fonts ready, and a short beat for late scripts.
+///
+/// Lazy images are loaded by scrolling them into view, never by rewriting
+/// their `loading` attribute: a framework that has not hydrated yet compares
+/// the server's markup with the DOM, and a changed attribute is a hydration
+/// mismatch in the page under test. See [`SETTLE_JS`].
 pub fn settle(page: &mut Page<'_>) {
-    let _ = page.evaluate(
-        "(async () => { for (const i of document.querySelectorAll('img[loading=lazy]')) i.loading = 'eager'; \
-         await Promise.all([...document.images].map((i) => i.complete ? null : new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); setTimeout(r, 5000); }))); \
-         await document.fonts.ready; await new Promise((r) => setTimeout(r, 400)); })()",
-    );
+    let _ = page.evaluate(SETTLE_JS);
 }
+
+/// The script behind [`settle`]. It changes nothing in the DOM. It finds the
+/// lazy images that have not loaded and that scrolling the page can bring into
+/// view (rendered and not clipped away, which an `IntersectionObserver` with a
+/// bottom margin of the page's height answers), steps the page to each one so
+/// the browser starts its load, puts the scroll position back, and then waits
+/// for those images and every other unfinished image, five seconds at most,
+/// then fonts, then a short beat. Lazy images no scroll reaches (inside a
+/// hidden or clipped box) do not show in a capture, so it does not wait on them.
+pub const SETTLE_JS: &str = r#"(async () => {
+  const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  const loaded = (img) => img.complete ? null : new Promise((r) => {
+    img.addEventListener('load', r, { once: true });
+    img.addEventListener('error', r, { once: true });
+    setTimeout(r, 5000);
+  });
+  const lazy = [...document.images].filter((i) => i.loading === 'lazy' && !i.complete);
+  let reachable = [];
+  if (lazy.length) {
+    const doc = document.scrollingElement || document.documentElement;
+    const height = Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0);
+    reachable = await new Promise((done) => {
+      const seen = new Map();
+      const io = new IntersectionObserver((entries) => {
+        for (const e of entries) seen.set(e.target, e.isIntersecting);
+        if (seen.size === lazy.length) finish();
+      }, { rootMargin: `0px 0px ${height}px 0px` });
+      const finish = () => { io.disconnect(); done(lazy.filter((i) => seen.get(i))); };
+      lazy.forEach((i) => io.observe(i));
+      setTimeout(finish, 1000);
+    });
+    const x = window.scrollX, y = window.scrollY;
+    const top = (img) => img.getBoundingClientRect().top + window.scrollY;
+    let shownTo = -Infinity;
+    for (const img of reachable.sort((a, b) => top(a) - top(b))) {
+      if (img.complete) continue;
+      const t = top(img);
+      if (t >= window.scrollY && t < shownTo) continue;
+      window.scrollTo({ left: x, top: Math.max(0, t), behavior: 'instant' });
+      shownTo = window.scrollY + window.innerHeight;
+      await frame(); await frame();
+    }
+    window.scrollTo({ left: x, top: y, behavior: 'instant' });
+  }
+  await Promise.all([...[...document.images].filter((i) => i.loading !== 'lazy'), ...reachable].map(loaded));
+  await document.fonts.ready;
+  await new Promise((r) => setTimeout(r, 400));
+})()"#;
 
 #[cfg(test)]
 mod tests {
