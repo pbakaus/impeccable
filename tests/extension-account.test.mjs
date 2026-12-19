@@ -821,7 +821,7 @@ describe('account worker', () => {
       await settle();
       assert.deepEqual(cancelled.slice(before), cancels ? [['/extension/v1/walks/o9/cancel', 'POST']] : []);
       assert.deepEqual(posted.at(-1), { body: { persona: { preset: 'ines' }, task: 'Read the top story.', url: 'https://news.example.com/' }, auth: 'Bearer access-walk', method: 'POST' });
-      assert.deepEqual(offered.at(-1), { tabId: 7, path: 'walks/panel/panel.html', enabled: true });
+      assert.deepEqual(offered.at(-1), { tabId: 7, path: 'walks/panel/panel.html?tab=7', enabled: true });
       assert.deepEqual(panels.at(-1), { tabId: 7 });
       assert.deepEqual(session.handoff ? [session.handoff.outing, session.handoff.adopt] : null, answer.ok ? ['o9', 7] : null);
       assert.equal(JSON.stringify(session.handoff ?? {}).includes('access-walk') || JSON.stringify(session.handoff ?? {}).includes('refresh-walk'), false, 'no token ever reaches the walk');
@@ -1137,8 +1137,8 @@ describe('account worker', () => {
     for (const sender of [{ ...page, url: 'https://app.impeccable.style/pricing' }, { ...page, url: 'https://app.impeccable-staging.style/pro/welcome' }, { ...page, url: 'https://evil.example/pro/welcome' }, { ...page, id: 'other' }, page, legacy]) {
       for (const listener of listeners) listener({ panel: 'open' }, sender, () => undefined);
     }
-    assert.deepEqual(offered.at(-2), { tabId: 12, path: 'walks/panel/panel.html', enabled: true });
-    assert.deepEqual(offered.at(-1), { tabId: 13, path: 'walks/panel/panel.html', enabled: true });
+    assert.deepEqual(offered.at(-2), { tabId: 12, path: 'walks/panel/panel.html?tab=12', enabled: true });
+    assert.deepEqual(offered.at(-1), { tabId: 13, path: 'walks/panel/panel.html?tab=13', enabled: true });
     assert.deepEqual(panels.slice(before), [{ tabId: 12 }, { tabId: 13 }]);
   });
 
