@@ -175,8 +175,10 @@ pub(crate) fn install_session_hooks(io: &mut Io) {
 /// the sign-in, then the record, then the write.
 pub(crate) fn install_claude_hook(io: &Io, root: &Path) {
     let Some(_lock) = crate::switch_sync::try_lock(io) else {
+        // A local restore that waits for the locks and needs no network: the session hooks
+        // go back once they free up, with the answer and sign-in read again then.
         if allowed(&io.env) {
-            crate::setup_report::spawn_refresh(io, "switches-refresh");
+            impeccable_common::proc::spawn_refresh_args(io, &io.cwd, "agent-files", &["restore-hooks"]);
         }
         return;
     };
@@ -255,7 +257,7 @@ pub(crate) fn remove_lines(io: &mut Io) -> Removal {
     // Claude's removal gives up quietly when Loop's lock stays busy: check the hook really
     // went wherever Loop doesn't need it.
     for root in crate::claude_session::config_dirs(io) {
-        if crate::switch_sync::claude_user_hook_wired(io, &root) && !crate::loop_connect::loop_enabled_for(io, "claude", &root) {
+        if crate::claude_session::session_hook_present(&root) && !crate::loop_connect::loop_enabled_for(io, "claude", &root) {
             failed.push((root.join("settings.json"), "Claude Code's session hook is still there".to_string()));
         }
     }
@@ -314,6 +316,19 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
                 }
             }
             io.out("Turn it off with `impeccable agent-files off`, which also removes them.\n");
+            0
+        }
+        // Hidden: the restore `loop disconnect` queues when the switch-sync lock was busy.
+        ["restore-hooks"] => {
+            // Its disconnect may still hold Loop's connection lock: wait (up to 30 s) until it
+            // frees up, since the hook install below takes it without waiting.
+            for _ in 0..30 {
+                match crate::loop_connect::connect_guard(io) {
+                    Ok(_free) => break,
+                    Err(_) => std::thread::sleep(std::time::Duration::from_secs(1)),
+                }
+            }
+            install_session_hooks(io);
             0
         }
         ["ask"] => {

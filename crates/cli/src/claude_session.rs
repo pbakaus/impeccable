@@ -115,6 +115,17 @@ pub(crate) fn set(root: &Path, command: Option<&str>) -> Result<bool, String> {
 }
 
 /// Our standalone session hook is in `<root>/settings.json` and the launcher it names exists.
+/// Whether Claude Code's `settings.json` under `root` still holds our standalone session hook
+/// (never the design hook). A file that can't be parsed is searched as text, so a cleanup that
+/// couldn't read it is never reported as done when the hook's command is still in it.
+pub(crate) fn session_hook_present(root: &Path) -> bool {
+    let path = root.join("settings.json");
+    match read(&path) {
+        Ok(v) => !our_hooks(&v).is_empty(),
+        Err(_) => std::fs::read_to_string(&path).is_ok_and(|t| t.contains("IMPECCABLE_HOOK_HARNESS=claude")),
+    }
+}
+
 pub(crate) fn wired(root: &Path) -> bool {
     read(&root.join("settings.json")).is_ok_and(|v| {
         our_hooks(&v)
