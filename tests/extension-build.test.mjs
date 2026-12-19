@@ -1262,28 +1262,24 @@ describe('Heat map’s scores', () => {
 describe('outlines on the page while Slop check is open', () => {
   const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
   const settle = async () => { for (let n = 0; n < 30; n += 1) await new Promise((r) => setImmediate(r)); };
-  /** Tabs 7 and 8 in one window, 9 in another. `told`: what the tabs heard since last asked. */
+  /** `told`: what the tabs heard since last asked. */
   function windows(options = {}) {
     const h = scannerHarness({ existingHost: true, ...options });
-    const tabs = [{ id: 7, windowId: 1, active: true }, { id: 8, windowId: 1, active: false }, { id: 9, windowId: 2, active: true }];
-    const front = (id) => { for (const tab of tabs) if (tab.windowId === 1) tab.active = tab.id === id; };
     const closePanel = async (id) => { await h.context.impeccableLooks.panelClosed(id); await settle(); };
-    h.context.chrome.tabs.query = async ({ windowId }) => tabs.filter((tab) => tab.windowId === windowId);
-    h.context.chrome.tabs.get = async (id) => tabs.find((tab) => tab.id === id);
     const say = async (message, from = panel) => { let answer; h.listeners.message(message, from, (said) => { answer = said; }); await settle(); return answer; };
     const told = () => h.tabMessages.splice(0).filter((m) => ['set-overlays', 'scan'].includes(m.action)).map((m) => [m.tabId, m.action, m.visible ?? m.outlines]);
-    return { say, told, front, closePanel, close: (id) => h.listeners.removed(id), shown: async () => (await say({ action: 'get-state', tabId: 7 })).overlaysVisible };
+    return { say, told, closePanel, close: (id) => h.listeners.removed(id), shown: async () => (await say({ action: 'get-state', tabId: 7 })).overlaysVisible };
   }
-  const leave = { action: 'outlines', windowId: 1, tabId: 7, visible: false };
+  const leave = { action: 'outlines', tabId: 7, visible: false };
 
-  it('hides them on every page of its window as it is left, and brings them back', async () => {
+  it('hides them on its own page as it is left, no other, and brings them back', async () => {
     const h = windows();
     await h.say({ action: 'scan', tabId: 7 });
     assert.deepEqual(h.told(), [[7, 'scan', undefined]]);
     await h.say(leave);
-    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', false], [8, 'set-overlays', false]], false]);
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', false]], false]);
     await h.say({ ...leave, visible: true });
-    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', true], [8, 'set-overlays', true]], true]);
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', true]], true]);
   });
 
   it('draws a scan still on its way hidden', async () => {
@@ -1305,16 +1301,25 @@ describe('outlines on the page while Slop check is open', () => {
     assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', false]], false]);
     await h.say({ action: 'disabled-rules-changed', tabId: 7 });
     assert.deepEqual(h.told(), [[7, 'scan', false]], 'a settings rescan draws none');
-    h.front(8);
-    await h.say({ action: 'outlines', windowId: 1, tabId: 8, visible: true });
-    assert.deepEqual(h.told(), [[7, 'set-overlays', false], [8, 'set-overlays', true]], 'Slop check on another tab brings back its own');
-    h.front(7);
-    await h.say({ action: 'outlines', windowId: 1, tabId: 7, visible: true });
-    assert.deepEqual([h.told()[0], await h.shown()], [[7, 'set-overlays', true], true]);
+    await h.say({ action: 'outlines', tabId: 8, visible: true });
+    assert.deepEqual(h.told(), [[8, 'set-overlays', true]], 'Slop check on another tab brings back its own');
+    await h.say({ ...leave, visible: true });
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', true]], true]);
+    // Catches (Greptile on #2255) a show still on its way overtaking the close after it.
+    void h.say({ ...leave, visible: true });
     await h.closePanel(7);
-    h.told();
+    assert.deepEqual([h.told().at(-1), await h.shown()], [[7, 'set-overlays', false], false]);
     await h.say({ action: 'scan', tabId: 7 });
     assert.deepEqual(h.told(), [[7, 'scan', true]], 'as does Scan pressed there');
+  });
+
+  it('leaves Show outlines, pressed while they were away, to stand', async () => {
+    const h = windows();
+    await h.say(leave);
+    await h.say({ action: 'toggle-overlays', tabId: 7 });
+    h.told();
+    await h.say({ action: 'disabled-rules-changed', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', undefined]]);
   });
 
   it('draws a scan still on its way as its panel closes hidden', async () => {
@@ -1351,7 +1356,7 @@ describe('outlines on the page while Slop check is open', () => {
     h.told();
     await h.say({ action: 'scan' }, page);
     assert.deepEqual(h.told(), [[7, 'scan', false]]);
-    await h.say({ action: 'outlines', windowId: 1, visible: true }, page);
+    await h.say({ action: 'outlines', tabId: 7, visible: true }, page);
     assert.deepEqual(h.told(), []);
   });
 });

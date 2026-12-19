@@ -23,7 +23,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 // popup.html says which scripts run.
 // `rules`: what detector/antipatterns.json holds (a fixture: the built file is git-ignored); left out, it fails to load.
 // `sync`: what chrome.storage.sync holds (the detector's settings); the test reads it back as `h.sync`.
-async function popup({ initial = state(), deferState = false, account, root = SOURCE, session, rules, sync = {} } = {}) {
+async function popup({ initial = state(), deferState = false, account, root = SOURCE, session, rules, sync = {}, search = '' } = {}) {
   const nodes = new Map();
   const element = (props = {}) => ({
     tagName: '', className: '', textContent: '', hidden: false, dataset: {}, attributes: {}, children: [], value: '', tabIndex: 0,
@@ -45,7 +45,7 @@ async function popup({ initial = state(), deferState = false, account, root = SO
   const event = name => ({ addListener(callback) { listeners[name] = callback; } });
   const writes = [];
   const messages = [];
-  h = { nodes, node, writes, messages, sync, tab: { id: 7, url: pageUrl, status: 'complete' }, rejectCopy: false };
+  h = { nodes, node, writes, messages, sync, tab: { id: 7, windowId: 1, url: pageUrl, status: 'complete' }, rejectCopy: false };
   const body = element();
   h.document = { getElementById: node, createElement: tag => element({ tagName: tag.toUpperCase() }), body, activeElement: null };
   const context = vm.createContext({
@@ -60,6 +60,7 @@ async function popup({ initial = state(), deferState = false, account, root = SO
       if (h.rejectCopy) throw new Error('Clipboard blocked');
       writes.push(text);
     } } },
+    location: { search },
     chrome: {
       tabs: { query: async () => {
         if (h.queryGate) await h.queryGate;
@@ -99,7 +100,8 @@ async function popup({ initial = state(), deferState = false, account, root = SO
   h.broadcast = message => listeners.message(message);
   // The tab as it was at the event comes with it.
   h.navigate = change => listeners.updated(h.tab?.id ?? 7, change, { ...h.tab, ...change });
-  h.activate = async tab => { h.tab = tab; listeners.activated({ tabId: tab.id, windowId: 1 }); await tick(); };
+  h.activate = async tab => { h.tab = { windowId: 1, ...tab }; listeners.activated({ tabId: tab.id, windowId: 1 }); await tick(); };
+  h.activateElsewhere = async () => { listeners.activated({ tabId: 99, windowId: 2 }); await tick(); };
   h.click = id => node(id).listeners.click();
   h.body = body;
   return h;
@@ -2468,10 +2470,10 @@ const NOTHING = { findings: [], url: '', scanComplete: false, scanning: false, s
 const FOUND = [{ selector: '.a', findings: [{ type: 'x', name: 'X', category: 'quality', detail: 'd' }] }];
 const NEXT = 'https://example.test/next';
 /** The detector with Slop check open on it (`open`), on a clock the test moves with `wait`. */
-async function slopCheck(t, { initial = NOTHING, open = true } = {}) {
+async function slopCheck(t, { initial = NOTHING, open = true, search = '' } = {}) {
   t.mock.timers.reset();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
-  const h = await popup({ initial });
+  const h = await popup({ initial, search });
   const box = h.node('panel-scan');
   h.state = () => box.dataset.state;
   h.scans = () => h.messages.filter((m) => m.action === 'scan').length;
@@ -2587,6 +2589,48 @@ test('Slop check scans only a tab that has no results, no scan under way, none t
     await h.wait(0);
     assert.deepEqual([id, h.state(), h.scans() - 1], [id, state, scans]);
   }
+});
+
+// The side panel is its tab's alone (walks/toolbar.js): another in front hides it, and it neither scans nor outlines that one.
+test('with another tab in front, Slop check’s outlines go and nothing is scanned; back on its tab, they and its findings are there', async (t) => {
+  let worker = NOTHING;
+  const h = await slopCheck(t, { search: '?tab=7', initial: () => worker });
+  h.finish();
+  worker = { ...NOTHING, findings: FOUND, url: pageUrl, scanComplete: true };
+  const own = h.tab;
+  const outlines = () => h.messages.filter((m) => m.action === 'outlines').map((m) => [m.tabId, m.visible]);
+  assert.deepEqual([h.scans(), outlines()], [1, [[7, true]]]);
+  await h.activateElsewhere();
+  assert.deepEqual([outlines().length, h.state()], [1, 'found'], 'a switch in another window is nothing to it');
+  for (const other of [{ id: 8, url: NEXT, status: 'complete' }, { id: 9, url: 'chrome://settings/', status: 'complete' }]) {
+    await h.activate(other);
+    h.to({ status: 'loading', url: `${other.url}?again` });
+    h.to({ status: 'complete' });
+    await h.wait(3000);
+    assert.notEqual(h.state(), 'blocked');
+  }
+  assert.deepEqual([h.scans(), outlines().slice(1)], [1, [[7, false], [7, false]]]);
+  await h.activate(own);
+  await h.wait(0);
+  assert.deepEqual([h.scans(), outlines().at(-1), h.state()], [1, [7, true], 'found']);
+  h.say('overlays-toggled-broadcast', { visible: false });
+  const said = outlines().length;
+  await h.activate({ id: 8, url: NEXT, status: 'complete' });
+  await h.activate(own);
+  assert.equal(outlines().length, said, 'hidden by hand, they stay hidden');
+});
+
+test('a page left before Slop check could scan it is scanned when its tab is back in front', async (t) => {
+  const h = await slopCheck(t, { search: '?tab=7' });
+  h.finish();
+  const own = h.tab;
+  h.to({ status: 'loading', url: NEXT });
+  await h.activate({ id: 8, url: 'https://other.example/', status: 'complete' });
+  await h.wait(3000);
+  assert.equal(h.scans(), 1);
+  await h.activate({ ...own, url: NEXT, status: 'complete' });
+  await h.wait(900);
+  assert.deepEqual([h.scans(), h.messages.filter((m) => m.action === 'scan').at(-1).tabId], [2, 7]);
 });
 
 test('Slop check left while a page loads or settles scans nothing, and a page is never scanned by itself outside it', async (t) => {
