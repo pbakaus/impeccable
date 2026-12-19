@@ -1351,6 +1351,19 @@ mod tests {
         assert!(presentation(&out).contains("each dealt card declares a comp"), "{out}");
     }
 
+    // Codex reads a roll with `head`, so the rerun note sits right under the header,
+    // and tells it to read the rerun whole: that rerun can stop at the usage question.
+    #[test]
+    fn a_degraded_roll_names_the_rerun_under_its_header() {
+        let (proj, skill) = fixture("degraded-rerun", &[("mode-persuade", MODE_FILE)]);
+        for scope in ["direction", "surface"] {
+            let (_, out) = seed(&proj, &skill, false, &["--scope", scope, "--mode", "persuade", "--from", "k1"]);
+            let top = out.lines().take(6).collect::<Vec<_>>().join("\n");
+            assert!(top.contains("source: degraded;") && top.contains("\nNo challengers this run: the roll service was unreachable"), "{out}");
+            assert!(top.contains("read that rerun's\nwhole output, never a head, tail or grep of it"), "{top}");
+        }
+    }
+
     #[test]
     fn operate_and_read_surfaces_are_code_led_whatever_is_recorded() {
         let (proj, skill) = fixture("present-mode-code-led", &[("mode-operate", MODE_FILE), ("mode-read", MODE_FILE), ("mode-persuade", MODE_FILE)]);
