@@ -1504,6 +1504,31 @@ test('Heat map goes to the next page, not to another tab in front, and starts on
   assert.deepEqual([h.ports.at(-1).held, h.state()], [true, 'drawn']);
 });
 
+// The detector in the panel hears of the new tab by itself, before or after the panel does.
+for (const first of ['the detector', 'the panel']) {
+  test(`a look turned off stays off after a visit to a tab no extension can read, ${first} hearing of each switch first`, async (t) => {
+    const watching = [];
+    globalThis.MutationObserver = class { constructor(callback) { watching.push(callback); } observe() {} };
+    t.after(() => { delete globalThis.MutationObserver; });
+    for (const [tool, off] of [['notan', 'focus-off'], ['heat', 'heat-off']]) {
+      watching.length = 0;
+      const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, focusCheck: { ok: true, tones: [70, 160] }, heat: { ok: true } });
+      const detector = async (state) => { h.scanBox.dataset.state = state; for (const callback of watching) callback(); await settled(); };
+      const go = async (id, url, state) => { if (first === 'the detector') await detector(state); await h.switchTo(id, url); await settled(); if (first === 'the panel') await detector(state); };
+      await h.press(`out-${tool}`);
+      await settled();
+      await h.press(off);
+      const last = () => { const look = h.ports.at(-1).looks.at(-1); return tool === 'heat' ? look.on : look.view; };
+      const isOff = last();
+      assert.ok(!isOff, `${tool} is off`);
+      await go(2, 'chrome://settings/', 'blocked');
+      assert.deepEqual([tool, h.ports.some((port) => port.held)], [tool, false]);
+      await go(1, 'https://tidy.example/', 'rest');
+      assert.deepEqual([tool, h.ports.at(-1).id, h.ports.at(-1).held, last()], [tool, 1, true, isOff]);
+    }
+  });
+}
+
 test('a page that changes its own address is checked once it has had time to draw, not as the page before', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
   const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check: CHECKED });

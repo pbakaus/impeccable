@@ -321,7 +321,7 @@ function reachable() {
   wasUnread = !wasUnread;
   const start = { check: runCheck, focus: openFocus, heat: openHeat }[toolsHome() ? outLens() : null];
   if (!start) return;
-  if (wasUnread) { leaveCheck(); leaveFocus(); leaveHeat(); }
+  if (wasUnread) park();
   render();
   if (!wasUnread) void start();
 }
@@ -384,9 +384,11 @@ function turned() {
   wasAside = !wasAside;
   const start = { check: runCheck, focus: openFocus, heat: openHeat }[toolsHome() ? outLens() : null];
   if (!start) return;
-  if (!wasAside) { void start(); return; }
+  if (wasAside) park(); else void start();
+}
+/** What a check drew goes off the page until it is started again. Squint, Notan and Heat map each keep whether they were on. */
+function park() {
   leaveCheck();
-  // Squint, Notan and Heat map each keep whether they were on, for when their tab is back.
   focusTurn += 1;
   const looked = focus?.port;
   if (focus) Object.assign(focus, { port: null, picks: {}, copied: null });
