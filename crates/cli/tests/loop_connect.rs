@@ -10,8 +10,8 @@ use std::process::{Command, Output, Stdio};
 
 /// The account service every entry pins when nothing names another.
 const ACCOUNT: &str = "https://api.impeccable.style";
-const INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
-const ANTIGRAVITY_INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
+const INSTRUCTION: &str = "When loop.post (Impeccable) is among your tools, ask the person through Loop for decisions, approvals and steps only they can do, not chat or a question tool.";
+const ANTIGRAVITY_INSTRUCTION: &str = "When loop.post (Impeccable) is among your tools, ask the person through Loop for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 const OLD_SHARED_INSTRUCTION: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
 
 struct Box {
@@ -1591,7 +1591,7 @@ fn taste_goes_to_the_config_folder_claude_uses_and_json_reports_it() {
     assert!(hook.status.success(), "{}", text(&hook));
     let hook_out = String::from_utf8_lossy(&hook.stdout);
     assert!(hook_out.contains(TASTE_LINE), "{hook_out}");
-    assert!(hook_out.contains("Ask the person through Loop:"), "{hook_out}");
+    assert!(hook_out.contains("When loop.post (Impeccable) is among your tools,"), "{hook_out}");
     b.env.remove("IMPECCABLE_HOOK_HARNESS");
 
     // `--no-taste` disables taste for the session hook without touching CLAUDE.md.
@@ -1604,7 +1604,7 @@ fn taste_goes_to_the_config_folder_claude_uses_and_json_reports_it() {
     assert!(hook_after.status.success(), "{}", text(&hook_after));
     let hook_after_out = String::from_utf8_lossy(&hook_after.stdout);
     assert!(!hook_after_out.contains(TASTE_LINE), "{hook_after_out}");
-    assert!(hook_after_out.contains("Ask the person through Loop:"), "{hook_after_out}");
+    assert!(hook_after_out.contains("When loop.post (Impeccable) is among your tools,"), "{hook_after_out}");
     b.env.remove("IMPECCABLE_HOOK_HARNESS");
 
     // Re-enabling `--taste` then disconnecting clears both the SessionStart hook and saved taste.
@@ -1755,7 +1755,7 @@ fn codex_no_taste_while_in_block_mode_clears_saved_hook_answer() {
     assert!(b.run(&["loop", "connect", "--agent", "codex"]).status.success());
     let after = run_codex_hook(&mut b);
     assert!(!after.contains(TASTE_LINE), "{after}");
-    assert!(after.contains("Ask the person through Loop:"), "{after}");
+    assert!(after.contains("When loop.post (Impeccable) is among your tools,"), "{after}");
 }
 
 #[test]
@@ -1797,7 +1797,7 @@ fn loop_connect_preserves_prior_claude_md_taste_across_upgrade() {
     assert!(hook.status.success(), "{}", text(&hook));
     let hook_out = String::from_utf8_lossy(&hook.stdout);
     assert!(hook_out.contains(TASTE_LINE), "{hook_out}");
-    assert!(hook_out.contains("Ask the person through Loop:"), "{hook_out}");
+    assert!(hook_out.contains("When loop.post (Impeccable) is among your tools,"), "{hook_out}");
     b.env.remove("IMPECCABLE_HOOK_HARNESS");
 }
 
@@ -5242,7 +5242,7 @@ fn loop_connect_taste_warns_and_session_hook_skips_when_sign_in_lacks_taste_read
     assert!(hook.status.success(), "{}", text(&hook));
     let hook_out = String::from_utf8_lossy(&hook.stdout);
     assert!(!hook_out.contains(TASTE_LINE), "{hook_out}");
-    assert!(hook_out.contains("Ask the person through Loop:"), "{hook_out}");
+    assert!(hook_out.contains("When loop.post (Impeccable) is among your tools,"), "{hook_out}");
 }
 
 #[cfg(target_os = "macos")]
