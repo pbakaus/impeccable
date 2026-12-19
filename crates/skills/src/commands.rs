@@ -774,8 +774,9 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     let hooks_yes = yes && !has_flag(flags, "--ask-user-hooks");
     let install_hooks = !has_flag(flags, "--no-hooks");
     let project_root = sys.find_project_root();
-    // A "project" at the home folder is the agents' user settings: its hook is asked for as a
-    // global one is, never written by a run nobody is watching.
+    // A "project" at the home folder is the agents' user settings, and Hermes keeps its plugin in
+    // its user home even on a project install: either way the hook is asked for as a global one
+    // is, never written by a run nobody is watching.
     let home_project = std::fs::canonicalize(&project_root).ok().is_some_and(|p| std::fs::canonicalize(&sys.home).ok().is_some_and(|h| h == p));
     if !yes {
         print_install_intro(&prompt, io);
@@ -809,7 +810,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         let linked_targets = sys.find_linked_providers(&install_root, &selected_installed, scope_opt);
         let copy_targets: Vec<&'static str> = selected_installed.iter().copied().filter(|p| !linked_targets.contains(p)).collect();
         let hook_targets: Vec<&'static str> = selected_installed.iter().chain(missing_selected_targets.iter()).copied().collect();
-        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, hooks_yes, scope == Scope::User || home_project)?;
+        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, hooks_yes, scope == Scope::User || home_project || hook_targets.contains(&".hermes"))?;
         let mut bundle_dir: Option<String> = None;
         let outcome: Result<(), String> = (|| {
             if !linked_targets.is_empty() {
@@ -950,7 +951,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         return Err(Flow::Exit(1));
     }
 
-    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, hooks_yes, scope == Scope::User || home_project)?;
+    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, hooks_yes, scope == Scope::User || home_project || targets.contains(&".hermes"))?;
 
     // A person at a terminal watches it download in place (impeccable_common::steps); anything else the plain line.
     let steps = impeccable_common::steps::Steps::new(io);
