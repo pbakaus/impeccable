@@ -680,6 +680,30 @@ function pickBox(next, box, rest, name, onCopy, onClear) {
   };
 }
 
+/** Did you know?, under a check's box: its picture, the fact, who says it, and what it means for their page. */
+function knowCard(pair, { fact, by, link, role, ours }) {
+  const words = COPY.focus;
+  const picture = el('div', { class: 'fc-pict', 'aria-hidden': 'true' }, el('div', { class: 'fc-lab' }, el('b', { text: words.stands }), el('span', { text: words.lost })));
+  picture.insertAdjacentHTML?.('afterbegin', pair);
+  return el('section', { class: 'fc-know', 'aria-labelledby': 'fc-know' }, el('h2', { id: 'fc-know', text: words.know }),
+    el('div', { class: 'fc-why' }, picture, el('div', { class: 'fc-say' }, el('strong', { text: fact }),
+      el('span', { class: 'fc-by' }, el('a', { href: link, target: '_blank', rel: 'noreferrer', text: by }), role), el('p', { text: ours }))));
+}
+
+/**
+ * How a check that asks opens: its one question, a Yes that ends at "You're good." and a No, in gold, that runs down to
+ * what to select (panel.css draws the dotted lines and arrows).
+ */
+function askFlow({ question, marked: part, step, stepMarked }) {
+  const words = COPY.focus;
+  const marked = (tag, cls, text, em) => { const [before, after] = text.split(em); return el(tag, { class: cls }, before, el('em', { text: em }), after); };
+  return [marked('h1', 'fc-goal', question, part),
+    el('div', { class: 'fc-flow' }, el('i', { class: 'fc-down', 'aria-hidden': 'true' }),
+      el('p', { class: 'fc-yes' }, el('i', { 'aria-hidden': 'true' }), el('span', { class: 'fc-tag', text: words.yes }), el('i', { 'aria-hidden': 'true' }), el('span', { class: 'fc-good', text: words.good })),
+      el('span', { class: 'fc-tag fc-no', text: words.no })),
+    marked('h2', 'fc-goal fc-step', step, stepMarked)];
+}
+
 function focusBox() {
   // Another tab came to the front: the look goes there, or is tried there if it failed.
   if (focus && elsewhere(focus)) queueMicrotask(() => { if (focus && elsewhere(focus)) void openFocus(); });
@@ -689,21 +713,9 @@ function focusBox() {
   }
   const words = COPY.focus;
   const look = focusLook();
-  const marked = (tag, cls, text, part) => { const [before, after] = text.split(part); return el(tag, { class: cls }, before, el('em', { text: part }), after); };
-  const { question, marked: part, step, stepMarked } = words[look];
-  // Yes ends at "You're good."; No, in gold, runs down to what to do (panel.css draws the dotted lines and arrows).
-  const flow = el('div', { class: 'fc-flow' }, el('i', { class: 'fc-down', 'aria-hidden': 'true' }),
-    el('p', { class: 'fc-yes' }, el('i', { 'aria-hidden': 'true' }), el('span', { class: 'fc-tag', text: words.yes }), el('i', { 'aria-hidden': 'true' }), el('span', { class: 'fc-good', text: words.good })),
-    el('span', { class: 'fc-tag fc-no', text: words.no }));
   const off = button('focus-off', '', 'sec', () => { focus.view = focus.view ? null : focus.last; paint(); });
-  const { fact, by, link, role, ours } = words[look].why;
-  const picture = el('div', { class: 'fc-pict', 'aria-hidden': 'true' }, el('div', { class: 'fc-lab' }, el('b', { text: words.stands }), el('span', { text: words.lost })));
-  picture.insertAdjacentHTML?.('afterbegin', PAIRS[look]);
-  const know = el('section', { class: 'fc-know', 'aria-labelledby': 'fc-know' }, el('h2', { id: 'fc-know', text: words.know }),
-    el('div', { class: 'fc-why' }, el('div', {}, picture, el('div', { class: 'fc-say' }, el('strong', { text: fact }),
-      el('span', { class: 'fc-by' }, el('a', { href: link, target: '_blank', rel: 'noreferrer', text: by }), role), el('p', { text: ours })))));
   const next = el('div', { class: 'fc-next', 'aria-live': 'polite' });
-  const box = el('div', { class: 'fc' }, marked('h1', 'fc-goal', question, part), flow, marked('h2', 'fc-goal fc-step', step, stepMarked), next, know, off);
+  const box = el('div', { class: 'fc asks' }, ...askFlow(words[look]), next, knowCard(PAIRS[look], words[look].why), off);
   const drawNext = pickBox(next, box, off, 'focus', copyPick, unpick);
   const draw = () => {
     const seen = focus ? focus.view : look;
@@ -833,18 +845,12 @@ function heatBox() {
     return gone;
   }
   if (heat?.state !== 'drawn') return el('div', { 'data-state': 'drawing' });
-  const [first, second, marked] = words.question;
   const ring = el('span', { class: 'hm-ring' });
   const pin = el('span', { class: 'hm-pin' });
   const how = el('a', { class: 'hm-how', href: words.page, target: '_blank', rel: 'noreferrer', 'aria-label': words.howSpoken, text: words.how });
   how.insertAdjacentHTML?.('beforeend', OUT);
   const key = el('div', { class: 'hm-key' }, el('div', { class: 'hm-bar', role: 'img', 'aria-label': words.bar }, ring, pin),
     el('div', { class: 'hm-ends' }, el('span', { text: words.from }), how, el('b', { text: words.to })));
-  const { fact, by, link, role } = words.why;
-  const picture = el('div', { class: 'fc-pict', 'aria-hidden': 'true' }, el('div', { class: 'fc-lab' }, el('b', { text: COPY.focus.stands }), el('span', { text: COPY.focus.lost })));
-  picture.insertAdjacentHTML?.('afterbegin', HEAT_PAIR);
-  const why = el('div', { class: 'fc-why' }, el('div', {}, picture, el('div', { class: 'fc-say' }, el('strong', { text: fact }),
-    el('span', { class: 'fc-by' }, el('a', { href: link, target: '_blank', rel: 'noreferrer', text: by }), role))));
   const next = el('div', { class: 'fc-next', 'aria-live': 'polite' });
   const off = button('heat-off', '', 'sec', () => {
     heat.on = !heat.on;
@@ -853,7 +859,7 @@ function heatBox() {
     if (heat.on && heat.stale) void workHeat();
     draw(true);
   });
-  const box = el('div', { class: 'fc hm', 'data-state': 'drawn' }, el('h2', { class: 'fc-goal' }, first, el('br'), second, el('em', { text: marked })), key, why, next, off);
+  const box = el('div', { class: 'fc asks hm', 'data-state': 'drawn' }, ...askFlow(words), next, key, knowCard(HEAT_PAIR, words.why), off);
   const drawNext = pickBox(next, box, off, 'heat', copyHeat, unheat);
   /** A mark at its place on the bar, inside the bar's round ends. One just shown starts there, without the slide. */
   const at = (mark, t) => {
@@ -869,7 +875,7 @@ function heatBox() {
     pin.classList.toggle('on', !!pick);
     if (on && over) at(ring, over.t);
     ring.classList.toggle('on', !!(on && over));
-    drawNext({ what: pick ? pick.selector : on, pick, says: pick && words.next(pick), copied, ask: words.ask, how: on ? words.click : words.off });
+    drawNext({ what: pick ? pick.selector : on, pick, says: pick && words.next(pick), copied, ask: COPY.focus.click, how: on ? null : words.off });
     off.textContent = on ? words.hide : words.show;
   };
   drawHeat = draw;
@@ -2104,10 +2110,11 @@ function outScreen() {
   // scanBox takes the detector out of the page and into this screen).
   const list = document.getElementById('findings-list');
   if (list) list.dataset.labelSlop = COPY.out.slopGroup;
-  // Squint and Notan test open on their question, which is their heading; their name shows only if the look can't open.
+  // Squint test, Notan test and Heat map open on their question, which is their heading; their name shows only if they can't open.
   const looks = OUT_TOOLS[pre.out] === 'focus' && !unread();
+  const asks = !unread() && (looks ? focus?.state !== 'failed' : pre.out === 'heat' && heat?.state !== 'failed');
   const box = pre.out === 'slop' || unread() ? scanBox() : pre.out === 'align' ? checkBox() : looks ? focusBox() : heatBox();
-  return [top(hereUrl, { back: leaveTool, act: 'out-back', none: null }), looks && focus?.state !== 'failed' ? null : el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
+  return [top(hereUrl, { back: leaveTool, act: 'out-back', none: null }), asks ? null : el('h1', { class: 'hd out-hd', text: COPY.out[pre.out][0] }),
   el('div', { class: `out-body out-${looks ? 'focus' : pre.out}` }, box)];
 }
 

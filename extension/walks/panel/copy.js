@@ -108,7 +108,8 @@ export const COPY = {
   },
   /** Heat map, signed out: what stands out on screen, in colors over the page. Its picked box is the looks', and their words for copying. */
   heat: {
-    question: ['Does your best part', 'blend in or ', 'stand\u00a0out?'],
+    question: 'Does your best part stand\u00a0out?', marked: 'stand\u00a0out',
+    step: 'Select what people should notice.', stepMarked: 'notice',
     from: 'Blends in',
     to: 'Stands out',
     bar: 'Colors from blends in to stands out',
@@ -118,9 +119,8 @@ export const COPY = {
     why: {
       fact: 'People notice what looks different from what’s around it',
       by: 'Jeremy Wolfe', link: 'https://search.bwh.harvard.edu/new/pubs/FiveFactors_Wolfe-Horowitz_2017.pdf', role: ', vision researcher',
+      ours: 'Let only your best part look different.',
     },
-    ask: 'What matters most here?',
-    click: 'Click it on your page to see how much it stands out.',
     off: 'Turn the heat map back on to pick something.',
     hide: 'Show original page',
     show: 'Turn heat map back on',

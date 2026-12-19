@@ -1431,7 +1431,7 @@ test('Heat map is on as it opens; pointing slides a ring along the bar, and a cl
   const h = await heatMap();
   const [port] = h.ports;
   assert.deepEqual([h.ports.length, port.name, port.looks, h.state(), h.works(), h.sent.some((m) => m.action === 'views')], [1, 'impeccable-heat', [{ on: true }], 'drawn', 1, false]);
-  assert.deepEqual([asked(h), h.ring(), h.pin()], [['What matters most here?', 'Click it on your page to see how much it stands out.'], null, null]);
+  assert.deepEqual([asked(h), h.ring(), h.pin()], [['Click on your page.'], null, null]);
   await port.tell({ over: { t: 0.5, color: [1, 2, 3] } });
   assert.deepEqual([h.ring(), h.pin()], ['calc(13px + (100% - 26px) * 0.500)', null]);
   // The two cut-offs, from both sides.
@@ -1445,11 +1445,24 @@ test('Heat map is on as it opens; pointing slides a ring along the bar, and a cl
   await port.tell({ pick: strong(0.7) });
   assert.equal(asked(h).at(-1), 'Copied', 'the same thing at another score, as the page scrolls');
   await h.press('heat-clear');
-  assert.deepEqual([port.looks.at(-1), h.pin(), asked(h)[0]], [{ clear: true }, null, 'What matters most here?']);
+  assert.deepEqual([port.looks.at(-1), h.pin(), asked(h)[0]], [{ clear: true }, null, 'Click on your page.']);
   const how = h.app.querySelector('a.hm-how');
   assert.deepEqual([how.attributes.href, how.attributes.target], ['https://impeccable.style/heat-map', '_blank']);
   await h.press('out-back');
   assert.deepEqual([port.held, h.acts().includes('out-heat')], [false, true]);
+});
+
+test('Squint test, Notan test and Heat map each ask, with no title, and end on their own Did you know? card', async () => {
+  const { COPY } = await import('../extension/walks/panel/copy.js');
+  for (const [tool, why] of [['squint', COPY.focus.squint.why], ['notan', COPY.focus.notan.why], ['heat', COPY.heat.why]]) {
+    const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, heat: { ok: true }, focusCheck: { ok: true, tones: [70, 160] } });
+    await h.press(`out-${tool}`);
+    const [card, ...more] = h.app.querySelectorAll('section.fc-know');
+    assert.deepEqual([more.length, card.children[0].textContent, card.querySelector('strong').textContent, card.querySelector('a').attributes.href, card.querySelector('p').textContent], [0, 'Did you know?', why.fact, why.link, why.ours], tool);
+    const order = h.app.querySelector('div.fc').children.map((node) => node.className);
+    assert.deepEqual(order.filter((name) => !/fc-goal|btn/.test(name)), ['fc-flow', 'fc-next', ...(tool === 'heat' ? ['hm-key'] : []), 'fc-know'], `${tool}: after the box, and Heat map’s bar`);
+    assert.equal(h.app.querySelectorAll('.out-hd').length, 0, `${tool}: the question is the heading`);
+  }
 });
 
 test('Show original page turns Heat map off without working out what is not seen, and back on where the page is now', async () => {
@@ -1492,7 +1505,7 @@ test('Heat map goes to the next page, not to another tab in front, and starts on
   await h.ports[0].gone();
   assert.equal(h.state(), 'drawing');
   await h.loaded();
-  assert.deepEqual([h.state(), h.ports.length, asked(h)[0]], ['drawn', 2, 'What matters most here?']);
+  assert.deepEqual([h.state(), h.ports.length, asked(h)[0]], ['drawn', 2, 'Click on your page.']);
   await h.switchTo(2, 'https://other.example/');
   assert.deepEqual([h.ports.map((port) => [port.id, port.held])], [[[1, false], [1, false]]], 'not on another tab');
   await h.switchTo(1, 'https://tidy.example/next');
