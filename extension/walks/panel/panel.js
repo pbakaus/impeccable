@@ -4,7 +4,7 @@
 // nothing of it. Before a walk (the persona, the task, the plan) is the panel's own. Every word comes from copy.js.
 // No framework and no build: this folder loads as it is.
 //
-//   panel.html                      the live panel
+//   panel.html?tab=<id>             the live panel, of that tab (toolbar.js)
 //   panel.html?stub=<name>          a stand-in state (stub.js), for looking at each one
 import { COPY } from './copy.js';
 import { PICTURES, READING, playJourneys, showJourneys, POINT, PAIRS, ALIGN_BOX, ALIGN_PAIRS, HEAT_PAIR, HEAT_NONE, OUT, NO_JOURNEYS } from './tiles.js';
@@ -373,10 +373,10 @@ async function settle(working) {
 /** Another tab is in front than a check's own, or, for one that found none, than the one the panel had then (`seen`). */
 const elsewhere = ({ tab, seen }) => here !== undefined && (tab ?? seen) !== here;
 /**
- * The tab this panel belongs to (background toolbar.js opens it on one tab alone). Another tab in front hides the panel,
+ * The tab this panel belongs to (walks/toolbar.js opens it on one tab alone, and names it in the address). Another tab in front hides the panel,
  * so a check open in it goes off its page and draws on no other; with its tab back in front, it is on again.
  */
-let ownTab = null;
+let ownTab = Number(params.get('tab')) || null;
 const aside = (id = here) => ownTab !== null && id !== ownTab;
 let wasAside = false;
 function turned() {
@@ -2493,9 +2493,8 @@ async function start() {
     const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
     // Register this tab-scoped panel with the toolbar so clicking the icon again toggles it closed and closing disables it.
     // Skip for standalone site-approval popup windows so closing them never touches tab sidePanel options.
-    if (!sitePrompt && Number.isInteger(here)) ownTab = here;
-    if (!sitePrompt && Number.isInteger(here) && typeof chrome.runtime?.connect === 'function') {
-      const panelTab = here;
+    if (!sitePrompt && Number.isInteger(here)) ownTab ??= here;
+    if (!sitePrompt && ownTab !== null && typeof chrome.runtime?.connect === 'function') {
       let panelClosing = false;
       addEventListener('pagehide', () => { panelClosing = true; });
       const registerPanel = () => {
@@ -2512,7 +2511,7 @@ async function start() {
           panelPort?.onDisconnect?.addListener(() => {
             if (!panelClosing && chrome.runtime?.id && Date.now() - connectedAt > 250) setTimeout(registerPanel, 0);
           });
-          panelPort?.postMessage({ tabId: panelTab });
+          panelPort?.postMessage({ tabId: ownTab });
         } catch { /* worker unavailable */ }
       };
       registerPanel();

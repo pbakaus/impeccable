@@ -1504,6 +1504,14 @@ test('Heat map goes to the next page, not to another tab in front, and starts on
   assert.deepEqual([h.ports.at(-1).held, h.state()], [true, 'drawn']);
 });
 
+test('a panel whose tab was left as it opened still belongs to it: back on that tab, its checks run there', async () => {
+  const h = await sidePanel({ view: STUBS['signed-out'], status: OUT, check: CHECKED, search: '?tab=1', tab: 2, url: 'https://other.example/' });
+  await h.switchTo(1, 'https://tidy.example/');
+  await h.press('out-align');
+  await settled();
+  assert.deepEqual(checks(h), [1]);
+});
+
 // The detector in the panel hears of the new tab by itself, before or after the panel does.
 for (const first of ['the detector', 'the panel']) {
   test(`a look turned off stays off after a visit to a tab no extension can read, ${first} hearing of each switch first`, async (t) => {

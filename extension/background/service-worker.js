@@ -376,6 +376,13 @@ globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), mea
     if (checkTurns.get(tabId) !== turn) return null;
     nextCheckTurn(tabId);
     return alignMarks({ action: 'align-clear', tabId });
+  },
+  // The side panel closed: a word it sends as it goes can be lost, so its check is let go of here. A worker started anew
+  // since knows of no check, the panel's included, and takes the marks off all the same.
+  panelClosed: (tabId) => {
+    const turn = panelChecks.get(tabId);
+    panelChecks.delete(tabId);
+    return globalThis.impeccableLooks.clearCheck(tabId, turn);
   } };
 
 // The detector's scan of a tab, to its end: its findings, or why it stopped. A scan another one replaced, a failure, or one
@@ -416,6 +423,8 @@ function scanToEnd(tabId, { quiet = false, unfold = false } = {}) {
 // never puts its rows on the page.
 const checkTurns = new Map();
 const nextCheckTurn = (tabId) => { const turn = (checkTurns.get(tabId) ?? 0) + 1; checkTurns.set(tabId, turn); return turn; };
+/** The side panel's own newest check of each tab, by its turn. */
+const panelChecks = new Map();
 // `design: false`: alignment and optical alone, without the detector (Align check), with alignment's marks on the page;
 // each row then has `miss: { card, name, say }`, what its card says.
 async function checkTab(tabId, { selector = '', design = true } = {}) {
@@ -687,7 +696,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   else if (msg.action === 'check') {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
-    else checkTab(msg.tabId, { design: msg.design !== false }).then(sendResponse, () => sendResponse({ ok: false, why: 'page' }));
+    else {
+      checkTab(msg.tabId, { design: msg.design !== false }).then(sendResponse, () => sendResponse({ ok: false, why: 'page' }));
+      panelChecks.set(msg.tabId, checkTurns.get(msg.tabId));
+    }
   }
 
   else if (msg.action === 'align' || msg.action === 'optical') {

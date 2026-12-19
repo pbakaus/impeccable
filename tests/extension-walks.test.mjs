@@ -701,7 +701,7 @@ describe('walk worker', () => {
     // Clicking the toolbar icon enables and opens the side panel for that tab only.
     const [optsBefore, opensBefore, closesBefore] = [panelOptions.length, panelOpened.length, panelClosed.length];
     for (const listener of listeners['action-clicked']) listener({ id: 4, windowId: 1 });
-    assert.deepEqual(panelOptions.slice(optsBefore), [{ tabId: 4, path: MANIFEST.side_panel.default_path, enabled: true }]);
+    assert.deepEqual(panelOptions.slice(optsBefore), [{ tabId: 4, path: `${MANIFEST.side_panel.default_path}?tab=4`, enabled: true }]);
     assert.deepEqual(panelOpened.slice(opensBefore), [{ tabId: 4 }]);
 
     // Once that tab's panel connects, clicking the toolbar icon on that tab toggles it closed and disables it.
@@ -731,13 +731,20 @@ describe('walk worker', () => {
     };
     for (const listener of listeners.connect) listener(otherPort);
     for (const listener of otherListeners.message) listener({ tabId: 9 });
+    const { impeccableLooks } = globalThis;
+    const left = [];
+    globalThis.impeccableLooks = { ...impeccableLooks, panelClosed: async (tabId) => { left.push(tabId); } };
     for (const listener of otherListeners.disconnect) listener();
+    // The icon's close too, whose tab is let go of before its panel is gone.
+    for (const listener of portListeners.disconnect) listener();
+    globalThis.impeccableLooks = impeccableLooks;
     assert.deepEqual(panelOptions.at(-1), { tabId: 9, enabled: false });
+    assert.deepEqual(left, [9, 4], 'what its check drew is let go of with it');
 
     // An outing page's open request enables and opens the side panel for its own tab only.
     const beforePageOpen = panelOpened.length;
     for (const listener of listeners.message) listener({ panel: 'open' }, fromPage, () => undefined);
-    assert.deepEqual(panelOptions.at(-1), { tabId: 4, path: MANIFEST.side_panel.default_path, enabled: true });
+    assert.deepEqual(panelOptions.at(-1), { tabId: 4, path: `${MANIFEST.side_panel.default_path}?tab=4`, enabled: true });
     assert.deepEqual(panelOpened.slice(beforePageOpen), [{ tabId: 4 }]);
   });
 

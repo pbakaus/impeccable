@@ -1080,6 +1080,29 @@ describe('extension instruments', () => {
     assert.equal(clears(), before + 1, 'the newest check is cleared when it is the one named');
   });
 
+  // The panel's own word as it closes can be lost (seen in Chrome 152), which left Align check's marks on the page.
+  it('takes the side panel’s check off the page when the panel closes, never another’s', async () => {
+    const h = checkHarness({ shown: { ok: true, unsure: false, rows: [] } });
+    const { impeccableLooks: looks } = h.context;
+    const clears = () => h.tabMessages.filter((m) => m.action === 'align-clear').length;
+    const panelCheck = () => new Promise((done) => { h.listeners.message({ action: 'check', tabId: 7, design: false }, { id: 'test', url: 'moz-extension://test/walks/panel/panel.html?tab=7' }, done); });
+    await panelCheck();
+    let before = clears();
+    await looks.panelClosed(7);
+    assert.equal(clears(), before + 1);
+    const cut = panelCheck();
+    await looks.panelClosed(7);
+    assert.equal((await cut).why, 'replaced', 'one still at work never draws');
+    await panelCheck();
+    await looks.check(7, { selector: '.card' });
+    before = clears();
+    assert.equal(await looks.panelClosed(7), null, 'an agent’s newer check stays');
+    assert.equal(clears(), before);
+    const woken = checkHarness({});
+    await woken.context.impeccableLooks.panelClosed(7);
+    assert.deepEqual(woken.tabMessages.map((m) => m.action), ['align-clear'], 'a worker started anew takes marks off too');
+  });
+
   it('answers a pick that left the page as gone, and takes its quiet off', async () => {
     const h = checkHarness({ shown: { rows: [], gone: true } });
     const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });

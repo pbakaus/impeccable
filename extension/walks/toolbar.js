@@ -31,7 +31,8 @@ void Promise.resolve(chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionCli
 /** Enables and opens the side panel for one tab only, synchronously so Chrome keeps the user gesture. */
 export function openTabPanel(tabId) {
   if (!Number.isInteger(tabId) || !chrome.sidePanel?.open) return Promise.resolve(false);
-  void Promise.resolve(chrome.sidePanel.setOptions?.({ tabId, path: PANEL_PATH, enabled: true })).catch(() => undefined);
+  // The panel reads its tab from its address: by the time it looks, another may be in front.
+  void Promise.resolve(chrome.sidePanel.setOptions?.({ tabId, path: `${PANEL_PATH}?tab=${tabId}`, enabled: true })).catch(() => undefined);
   return Promise.resolve(chrome.sidePanel.open({ tabId })).then(
     () => true,
     () => {
@@ -77,6 +78,8 @@ chrome.runtime?.onConnect?.addListener((port) => {
   });
   port.onDisconnect?.addListener(() => {
     if (tabId === null) return;
+    // Closed, unless a newer panel has the tab already: its Align check's marks go too.
+    if ((openTabs.get(tabId) ?? port) === port) void Promise.resolve(globalThis.impeccableLooks?.panelClosed(tabId)).catch(() => undefined);
     if (openTabs.get(tabId) === port) {
       openTabs.delete(tabId);
       void Promise.resolve(chrome.sidePanel?.setOptions?.({ tabId, enabled: false })).catch(() => undefined);
