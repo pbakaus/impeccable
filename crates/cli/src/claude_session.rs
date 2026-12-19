@@ -114,7 +114,6 @@ pub(crate) fn set(root: &Path, command: Option<&str>) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Our standalone session hook is in `<root>/settings.json` and the launcher it names exists.
 /// Whether Claude Code's `settings.json` under `root` still holds our standalone session hook
 /// (never the design hook). A file that can't be parsed is searched as text, so a cleanup that
 /// couldn't read it is never reported as done when the hook's command is still in it.
@@ -126,6 +125,7 @@ pub(crate) fn session_hook_present(root: &Path) -> bool {
     }
 }
 
+/// Our standalone session hook is in `<root>/settings.json` and the launcher it names exists.
 pub(crate) fn wired(root: &Path) -> bool {
     read(&root.join("settings.json")).is_ok_and(|v| {
         our_hooks(&v)
