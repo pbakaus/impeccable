@@ -5,7 +5,8 @@
 //! back into the route with CSS reconciled into the component style block.
 
 use crate::accept_css::{
-    bake_param_values, collect_all_selectors, collect_unused_selectors, match_data_p_attr,
+    bake_copy_params_in_markup, bake_param_values, collect_all_selectors, collect_unused_selectors,
+    match_data_p_attr,
     normalize_selector, parse_stylesheet, prune_unused_selectors, quoted_lazy, reconcile_css,
     serialize_nodes, split_selector_list, CssNode,
 };
@@ -1448,6 +1449,20 @@ pub fn inline_svelte_component_accept(
     let start = start as usize;
     let end = end as usize;
 
+    let declared_params = read_declared_params(manifest, variant_num, cwd);
+    let empty_params_map = Map::new();
+    let restored_markup: Vec<String> = if restored_markup.is_empty() {
+        restored_markup
+    } else {
+        bake_copy_params_in_markup(
+            &restored_markup.join("\n"),
+            &declared_params,
+            param_values.unwrap_or(&empty_params_map),
+        )
+        .split('\n')
+        .map(String::from)
+        .collect()
+    };
     let indent = leading_ws(&source_lines[start]);
     let indented_markup = reindent_preserving_structure(&restored_markup, &indent);
     let mut new_lines: Vec<String> = Vec::new();
@@ -1471,7 +1486,6 @@ pub fn inline_svelte_component_accept(
         None => BTreeSet::new(),
     };
 
-    let declared_params = read_declared_params(manifest, variant_num, cwd);
     let mut variant_css = css_lines.join("\n");
     if variant_css.contains("data-impeccable-variant")
         || variant_css.contains("impeccable-variant-ready")
@@ -1662,6 +1676,20 @@ fn inline_svelte_component_insert_accept(
         .cloned()
         .unwrap_or_default();
     let indent = leading_ws(&nearby);
+    let declared = read_declared_params(manifest, variant_num, cwd);
+    let empty = Map::new();
+    let restored_markup: Vec<String> = if restored_markup.is_empty() {
+        restored_markup
+    } else {
+        bake_copy_params_in_markup(
+            &restored_markup.join("\n"),
+            &declared,
+            param_values.unwrap_or(&empty),
+        )
+        .split('\n')
+        .map(String::from)
+        .collect()
+    };
     let indented = reindent_preserving_structure(&restored_markup, &indent);
     let mut new_lines: Vec<String> = Vec::new();
     new_lines.extend_from_slice(&source_lines[..insert_index]);
@@ -1676,8 +1704,6 @@ fn inline_svelte_component_insert_accept(
             sanitize_accepted_component_css(css_lines, variant_num, param_values, &root_tag)
                 .join("\n");
     }
-    let declared = read_declared_params(manifest, variant_num, cwd);
-    let empty = Map::new();
     let baked = bake_param_values(&variant_css, &declared, param_values.unwrap_or(&empty));
     if !trim(&baked).is_empty() {
         let (text, _, _) = merge_css_into_svelte_source(&new_lines.join("\n"), &baked);
