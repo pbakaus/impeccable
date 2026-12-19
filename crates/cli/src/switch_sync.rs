@@ -63,6 +63,12 @@ fn worker_lock(account: &Account) -> Option<impl Drop> {
     None
 }
 
+/// The switch-sync lock if it is free right now, never waiting: for a caller that already
+/// holds a Loop lock, which must not wait on this one (the other order is the norm).
+pub(crate) fn try_lock(io: &Io) -> Option<impl Drop> {
+    worker_lock(&Account::from_env(&io.env).ok()?)
+}
+
 /// The switch-sync lock for anything that changes what sync may write (`agent-files off`,
 /// logout's cleanup): waits up to 15 s for a refresh under way. `None` without an account
 /// or when the wait runs out; the caller goes ahead, as before this lock existed.

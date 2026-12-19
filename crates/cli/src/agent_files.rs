@@ -169,10 +169,17 @@ pub(crate) fn install_session_hooks(io: &mut Io) {
 }
 
 /// Claude Code's session hook in one config folder (`loop disconnect` puts it back for How
-/// we build): the same rules as [`install_session_hooks`], the lock first, then the answer
-/// and the sign-in read under it, and the file recorded before the write.
+/// we build). Its caller holds the Loop connection lock, so this never waits for the
+/// switch-sync lock (taken first everywhere else): when it is busy, the next refresh, which
+/// checks the answer itself, puts the hook back instead. Under the lock: the answer and
+/// the sign-in, then the record, then the write.
 pub(crate) fn install_claude_hook(io: &Io, root: &Path) {
-    let _lock = crate::switch_sync::hold_lock(io);
+    let Some(_lock) = crate::switch_sync::try_lock(io) else {
+        if allowed(&io.env) {
+            crate::setup_report::spawn_refresh(io, "switches-refresh");
+        }
+        return;
+    };
     if !allowed(&io.env) || !impeccable_account::sign_in_recorded(io) {
         return;
     }
@@ -245,6 +252,13 @@ pub(crate) fn remove_lines(io: &mut Io) -> Removal {
     let before: Vec<Option<Vec<u8>>> = hook_files.iter().map(|p| std::fs::read(p).ok()).collect();
     crate::claude_session::remove_unused(io);
     crate::codex_session::remove(io);
+    // Claude's removal gives up quietly when Loop's lock stays busy: check the hook really
+    // went wherever Loop doesn't need it.
+    for root in crate::claude_session::config_dirs(io) {
+        if crate::switch_sync::claude_user_hook_wired(io, &root) && !crate::loop_connect::loop_enabled_for(io, "claude", &root) {
+            failed.push((root.join("settings.json"), "Claude Code's session hook is still there".to_string()));
+        }
+    }
     // Codex's removal keeps its own errors to itself: check the hook really went.
     if let Some((_, root)) = crate::loop_connect::codex(io) {
         if root.join("hooks.json").exists() && crate::codex_session::still_installed(&root) {
