@@ -120,6 +120,12 @@ new Intl.NumberFormat('fa-IR').format(1234); // ۱٬۲۳۴
 new Intl.NumberFormat('ar-SA').format(1234); // ١٬٢٣٤
 ```
 
+**Turkish & Azerbaijani casing** (`tr`, `az`):
+- Turkish distinguishes dotted `i`/`İ` from dotless `ı`/`I`. Default `toUpperCase()`/`toLowerCase()` and CSS `text-transform` without a language tag corrupt words (`'istanbul'.toUpperCase()` → `ISTANBUL` instead of `İSTANBUL`).
+- Set `lang="tr"` or `lang="az"` on elements containing Turkish/Azerbaijani text so CSS `text-transform` uses locale rules.
+- Pass the locale (`toLocaleUpperCase('tr')` / `toLocaleLowerCase('tr')`) when changing the case of displayed text.
+- Keep plain `toLowerCase()` for internal identifiers, keys, and URLs so locale-specific casing does not break lookups.
+
 - Respect calendar systems. Persian users expect the Solar Hijri (Jalali) calendar; many Arabic-speaking users expect the Hijri (Islamic) calendar. Use `Intl.DateTimeFormat` with the appropriate locale or calendar parameter.
 
 ```javascript
