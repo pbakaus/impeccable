@@ -129,14 +129,16 @@ pub fn settle(page: &mut Page<'_>) {
     let _ = page.evaluate(SETTLE_JS);
 }
 
-/// The script behind [`settle`]. It changes nothing in the DOM. It finds the
-/// lazy images that have not loaded and that scrolling the page can bring into
-/// view (rendered and not clipped away, which an `IntersectionObserver` with a
-/// bottom margin of the page's height answers), steps the page to each one so
-/// the browser starts its load, puts the scroll position back, and then waits
-/// for those images and every other unfinished image, five seconds at most,
-/// then fonts, then a short beat. Lazy images no scroll reaches (inside a
-/// hidden or clipped box) do not show in a capture, so it does not wait on them.
+/// The script behind [`settle`]. It changes nothing in the DOM. For each lazy
+/// image that has not loaded and has a layout box, it scrolls the image into
+/// view (the page and any scroll container around it, which is what a
+/// full-page capture shows), unless an earlier step already brought it into
+/// view. An `IntersectionObserver` with no margin records which images have
+/// been in view, and the browser starts the load for those itself. Every
+/// scroll position is then put back, and `settle` waits for those images and
+/// every other unfinished image, five seconds at most, then fonts, then a
+/// short beat. A lazy image no scroll brings into view (in a hidden or clipped
+/// box) is not in a capture either, so it is not waited on.
 pub const SETTLE_JS: &str = r#"(async () => {
   const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
   const loaded = (img) => img.complete ? null : new Promise((r) => {
@@ -144,35 +146,31 @@ pub const SETTLE_JS: &str = r#"(async () => {
     img.addEventListener('error', r, { once: true });
     setTimeout(r, 5000);
   });
-  const lazy = [...document.images].filter((i) => i.loading === 'lazy' && !i.complete);
-  let reachable = [];
+  const lazy = [...document.images].filter((i) => i.loading === 'lazy' && !i.complete && i.getClientRects().length > 0);
+  const shown = new Set();
   if (lazy.length) {
-    const doc = document.scrollingElement || document.documentElement;
-    const height = Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0);
-    reachable = await new Promise((done) => {
-      const seen = new Map();
-      const io = new IntersectionObserver((entries) => {
-        for (const e of entries) seen.set(e.target, e.isIntersecting);
-        if (seen.size === lazy.length) finish();
-      }, { rootMargin: `0px 0px ${height}px 0px` });
-      const finish = () => { io.disconnect(); done(lazy.filter((i) => seen.get(i))); };
-      lazy.forEach((i) => io.observe(i));
-      setTimeout(finish, 1000);
+    const scrolled = new Map();
+    const remember = (el) => { if (!scrolled.has(el)) scrolled.set(el, [el.scrollLeft, el.scrollTop]); };
+    remember(document.scrollingElement || document.documentElement);
+    for (const img of lazy) {
+      for (let el = img.parentElement; el; el = el.parentElement) {
+        if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) remember(el);
+      }
+    }
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) shown.add(e.target);
     });
-    const x = window.scrollX, y = window.scrollY;
-    const top = (img) => img.getBoundingClientRect().top + window.scrollY;
-    let shownTo = -Infinity;
-    for (const img of reachable.sort((a, b) => top(a) - top(b))) {
-      if (img.complete) continue;
-      const t = top(img);
-      if (t >= window.scrollY && t < shownTo) continue;
-      window.scrollTo({ left: x, top: Math.max(0, t), behavior: 'instant' });
-      shownTo = window.scrollY + window.innerHeight;
+    lazy.forEach((i) => io.observe(i));
+    await frame(); await frame();
+    for (const img of lazy) {
+      if (shown.has(img) || img.complete) continue;
+      img.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       await frame(); await frame();
     }
-    window.scrollTo({ left: x, top: y, behavior: 'instant' });
+    io.disconnect();
+    for (const [el, [left, top]] of scrolled) { el.scrollLeft = left; el.scrollTop = top; }
   }
-  await Promise.all([...[...document.images].filter((i) => i.loading !== 'lazy'), ...reachable].map(loaded));
+  await Promise.all([...[...document.images].filter((i) => i.loading !== 'lazy'), ...shown].map(loaded));
   await document.fonts.ready;
   await new Promise((r) => setTimeout(r, 400));
 })()"#;

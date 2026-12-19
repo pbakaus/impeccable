@@ -47,6 +47,18 @@ const FAR: &str = r#"<!doctype html><html><body style="margin:0;height:12000px;p
 </script>
 </body></html>"#;
 
+/// A page opened on a deep fragment: one lazy image far above where it opens,
+/// and one far down inside a scrolling box near it. A full-page capture shows
+/// both.
+const DEEP: &str = r#"<!doctype html><html><body style="margin:0;height:9000px;position:relative">
+<img id="above" loading="lazy" src="/above.svg" alt="" width="40" height="30" style="position:absolute;top:200px;left:0">
+<div id="anchor" style="position:absolute;top:7000px">Deep</div>
+<div id="box" style="position:absolute;top:7100px;left:0;width:300px;height:200px;overflow:auto">
+  <div style="height:5000px"></div>
+  <img id="inbox" loading="lazy" src="/inbox.svg" alt="" width="40" height="30">
+</div>
+</body></html>"#;
+
 fn browser() -> Option<Browser> {
     let env: HashMap<String, String> = std::env::vars().collect();
     let Ok(exe) = discovery::find_browser(&env) else {
@@ -62,7 +74,8 @@ fn serve() -> String {
     http::serve(|path| match path {
         "/observed" => Some(("text/html; charset=utf-8", OBSERVED.as_bytes().to_vec())),
         "/far" => Some(("text/html; charset=utf-8", FAR.as_bytes().to_vec())),
-        "/near.svg" | "/far.svg" | "/farther.svg" | "/hidden.svg" => {
+        "/deep" => Some(("text/html; charset=utf-8", DEEP.as_bytes().to_vec())),
+        "/near.svg" | "/far.svg" | "/farther.svg" | "/hidden.svg" | "/above.svg" | "/inbox.svg" => {
             Some(("image/svg+xml", PICTURE.as_bytes().to_vec()))
         }
         _ => None,
@@ -117,6 +130,33 @@ fn settle_still_loads_lazy_images_below_the_fold() {
     assert_eq!(read["changes"], json!([]));
     // Waiting on the hidden image would cost the full five-second cap.
     assert!(took < Duration::from_secs(4), "settle took {took:?}");
+
+    page.close();
+    browser.close();
+}
+
+#[test]
+fn settle_loads_lazy_images_above_a_fragment_and_inside_scrolling_boxes() {
+    let Some(mut browser) = browser() else { return };
+    let origin = serve();
+    let mut page = browser.new_page().unwrap();
+    page.goto(&format!("{origin}/deep#anchor"), "load", Duration::from_secs(15)).unwrap();
+
+    let state = "(() => { const s = (id) => { const i = document.getElementById(id); return [i.complete, i.naturalWidth, i.getAttribute('loading')]; }; \
+                 return { above: s('above'), inbox: s('inbox'), scrollY: Math.round(window.scrollY), boxTop: document.getElementById('box').scrollTop }; })()";
+    let before = page.evaluate_value(state).unwrap();
+    assert_eq!(before["above"], json!([false, 0, "lazy"]), "the image above the fragment should start unloaded");
+    assert_eq!(before["inbox"], json!([false, 0, "lazy"]), "the image deep in the box should start unloaded");
+    assert!(before["scrollY"].as_f64().unwrap() > 5000.0, "the page should open at the fragment: {before}");
+
+    settle(&mut page);
+
+    let after = page.evaluate_value(state).unwrap();
+    assert_eq!(after["above"], json!([true, 40, "lazy"]));
+    assert_eq!(after["inbox"], json!([true, 40, "lazy"]));
+    // Every scroll position is back where the page had it.
+    assert_eq!(after["scrollY"], before["scrollY"]);
+    assert_eq!(after["boxTop"], json!(0));
 
     page.close();
     browser.close();
