@@ -135,10 +135,12 @@ pub fn settle(page: &mut Page<'_>) {
 /// full-page capture shows), unless an earlier step already brought it into
 /// view. An `IntersectionObserver` with no margin records which images have
 /// been in view, and the browser starts the load for those itself. Every
-/// scroll position is then put back, and `settle` waits for those images and
-/// every other unfinished image, five seconds at most, then fonts, then a
-/// short beat. A lazy image no scroll brings into view (in a hidden or clipped
-/// box) is not in a capture either, so it is not waited on.
+/// scroll position is then put back at once, containers inside shadow roots
+/// included (a smooth scroll back could still be moving at capture time), and
+/// `settle` waits for those images and every other unfinished image, five
+/// seconds at most, then fonts, then a short beat. A lazy image no scroll
+/// brings into view (in a hidden or clipped box) is not in a capture either,
+/// so it is not waited on.
 pub const SETTLE_JS: &str = r#"(async () => {
   const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
   const loaded = (img) => img.complete ? null : new Promise((r) => {
@@ -149,11 +151,13 @@ pub const SETTLE_JS: &str = r#"(async () => {
   const lazy = [...document.images].filter((i) => i.loading === 'lazy' && !i.complete && i.getClientRects().length > 0);
   const shown = new Set();
   if (lazy.length) {
+    // Up through slots and shadow hosts too: scrollIntoView moves a scroll container inside a shadow root.
+    const up = (n) => n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) || null;
     const scrolled = new Map();
     const remember = (el) => { if (!scrolled.has(el)) scrolled.set(el, [el.scrollLeft, el.scrollTop]); };
     remember(document.scrollingElement || document.documentElement);
     for (const img of lazy) {
-      for (let el = img.parentElement; el; el = el.parentElement) {
+      for (let el = up(img); el; el = up(el)) {
         if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) remember(el);
       }
     }
@@ -168,7 +172,8 @@ pub const SETTLE_JS: &str = r#"(async () => {
       await frame(); await frame();
     }
     io.disconnect();
-    for (const [el, [left, top]] of scrolled) { el.scrollLeft = left; el.scrollTop = top; }
+    // Instant, so a page with `scroll-behavior: smooth` is not still scrolling back at capture time.
+    for (const [el, [left, top]] of scrolled) el.scrollTo({ left, top, behavior: 'instant' });
   }
   await Promise.all([...[...document.images].filter((i) => i.loading !== 'lazy'), ...shown].map(loaded));
   await document.fonts.ready;

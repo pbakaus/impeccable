@@ -48,14 +48,19 @@ const FAR: &str = r#"<!doctype html><html><body style="margin:0;height:12000px;p
 </body></html>"#;
 
 /// A page opened on a deep fragment: one lazy image far above where it opens,
-/// and one far down inside a scrolling box near it. A full-page capture shows
-/// both.
+/// one far down inside a scrolling box near it, and one slotted into a
+/// scrolling box inside a shadow root. A full-page capture shows all three.
+/// The test turns on smooth scrolling once the page is open.
 const DEEP: &str = r#"<!doctype html><html><body style="margin:0;height:9000px;position:relative">
 <img id="above" loading="lazy" src="/above.svg" alt="" width="40" height="30" style="position:absolute;top:200px;left:0">
 <div id="anchor" style="position:absolute;top:7000px">Deep</div>
 <div id="box" style="position:absolute;top:7100px;left:0;width:300px;height:200px;overflow:auto">
   <div style="height:5000px"></div>
   <img id="inbox" loading="lazy" src="/inbox.svg" alt="" width="40" height="30">
+</div>
+<div id="host" style="position:absolute;top:7320px;left:0">
+  <template shadowrootmode="open"><div id="sbox" style="width:300px;height:200px;overflow:auto"><div style="height:5000px"></div><slot name="pic"></slot></div></template>
+  <img slot="pic" id="slotted" loading="lazy" src="/slotted.svg" alt="" width="40" height="30">
 </div>
 </body></html>"#;
 
@@ -75,7 +80,7 @@ fn serve() -> String {
         "/observed" => Some(("text/html; charset=utf-8", OBSERVED.as_bytes().to_vec())),
         "/far" => Some(("text/html; charset=utf-8", FAR.as_bytes().to_vec())),
         "/deep" => Some(("text/html; charset=utf-8", DEEP.as_bytes().to_vec())),
-        "/near.svg" | "/far.svg" | "/farther.svg" | "/hidden.svg" | "/above.svg" | "/inbox.svg" => {
+        "/near.svg" | "/far.svg" | "/farther.svg" | "/hidden.svg" | "/above.svg" | "/inbox.svg" | "/slotted.svg" => {
             Some(("image/svg+xml", PICTURE.as_bytes().to_vec()))
         }
         _ => None,
@@ -136,27 +141,42 @@ fn settle_still_loads_lazy_images_below_the_fold() {
 }
 
 #[test]
-fn settle_loads_lazy_images_above_a_fragment_and_inside_scrolling_boxes() {
+fn settle_loads_lazy_images_above_a_fragment_and_inside_scrolling_boxes_and_restores_scroll_at_once() {
     let Some(mut browser) = browser() else { return };
     let origin = serve();
     let mut page = browser.new_page().unwrap();
     page.goto(&format!("{origin}/deep#anchor"), "load", Duration::from_secs(15)).unwrap();
 
     let state = "(() => { const s = (id) => { const i = document.getElementById(id); return [i.complete, i.naturalWidth, i.getAttribute('loading')]; }; \
-                 return { above: s('above'), inbox: s('inbox'), scrollY: Math.round(window.scrollY), boxTop: document.getElementById('box').scrollTop }; })()";
+                 return { above: s('above'), inbox: s('inbox'), slotted: s('slotted'), scrollY: Math.round(window.scrollY), \
+                 boxTop: document.getElementById('box').scrollTop, shadowBoxTop: document.getElementById('host').shadowRoot.getElementById('sbox').scrollTop }; })()";
     let before = page.evaluate_value(state).unwrap();
     assert_eq!(before["above"], json!([false, 0, "lazy"]), "the image above the fragment should start unloaded");
     assert_eq!(before["inbox"], json!([false, 0, "lazy"]), "the image deep in the box should start unloaded");
+    assert_eq!(before["slotted"], json!([false, 0, "lazy"]), "the slotted image should start unloaded");
     assert!(before["scrollY"].as_f64().unwrap() > 5000.0, "the page should open at the fragment: {before}");
+    // Smooth scrolling from here on: restoring the scroll position must not
+    // animate, so the page's last scroll event comes well before settle ends
+    // (it still waits on fonts and a 400 ms beat after the restore).
+    page.evaluate(
+        "document.documentElement.style.scrollBehavior = 'smooth'; \
+         addEventListener('scroll', () => { window.__lastScroll = performance.now() }, { capture: true })",
+    )
+    .unwrap();
 
     settle(&mut page);
+    let quiet = page.evaluate_value("performance.now() - window.__lastScroll").unwrap();
+    assert!(quiet.as_f64().unwrap() >= 300.0, "the page was still scrolling {quiet} ms before settle ended");
 
     let after = page.evaluate_value(state).unwrap();
     assert_eq!(after["above"], json!([true, 40, "lazy"]));
     assert_eq!(after["inbox"], json!([true, 40, "lazy"]));
-    // Every scroll position is back where the page had it.
+    assert_eq!(after["slotted"], json!([true, 40, "lazy"]));
+    // Every scroll position is back where the page had it, already, though the
+    // page scrolls smoothly, and inside the shadow root too.
     assert_eq!(after["scrollY"], before["scrollY"]);
     assert_eq!(after["boxTop"], json!(0));
+    assert_eq!(after["shadowBoxTop"], json!(0));
 
     page.close();
     browser.close();
