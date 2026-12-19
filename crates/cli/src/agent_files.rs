@@ -40,10 +40,9 @@ pub(crate) fn load(env: &impeccable_context::util::Env) -> Result<Vec<(PathBuf, 
         Ok(t) => t,
     };
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} isn't valid JSON ({e})", path.display()))?;
-    Ok(v["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let files = v.get("files").and_then(Value::as_array).ok_or_else(|| format!("{} has no list of files", path.display()))?;
+    Ok(files
+        .iter()
         .filter_map(|f| {
             Some((PathBuf::from(f["path"].as_str()?), f["agent"].as_str().unwrap_or("").to_string(), f["kind"].as_str().unwrap_or("").to_string()))
         })
@@ -96,6 +95,9 @@ pub(crate) fn candidates(io: &Io) -> Vec<(String, PathBuf)> {
         if root.is_dir() {
             out.push(("Claude Code".to_string(), root.join("settings.json")));
         }
+    }
+    if let Some((_, root)) = crate::loop_connect::codex(io) {
+        out.push(("Codex".to_string(), root.join("hooks.json")));
     }
     out
 }
@@ -196,11 +198,11 @@ pub(crate) fn remove_lines(io: &mut Io) -> Removal {
         }
         visited.push(file);
     }
-    let ledger = match load(&io.env) {
-        Ok(l) => l,
+    let (ledger, ledger_ok) = match load(&io.env) {
+        Ok(l) => (l, true),
         Err(e) => {
             failed.push((ledger_path(&io.env), e));
-            Vec::new()
+            (Vec::new(), false)
         }
     };
     for (path, _, kind) in &ledger {
@@ -248,8 +250,11 @@ pub(crate) fn remove_lines(io: &mut Io) -> Removal {
                 || (k == "hook" && p.parent().is_some_and(|root| crate::switch_sync::claude_user_hook_wired(io, root)))
         })
         .collect();
-    if let Err(e) = write_ledger(&io.env, &kept) {
-        failed.push((ledger_path(&io.env), e));
+    // An unreadable ledger is the person's record to recover: never rewritten from nothing.
+    if ledger_ok {
+        if let Err(e) = write_ledger(&io.env, &kept) {
+            failed.push((ledger_path(&io.env), e));
+        }
     }
     Removal { changed, failed }
 }

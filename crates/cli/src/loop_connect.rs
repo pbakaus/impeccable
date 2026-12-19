@@ -2210,7 +2210,13 @@ fn disconnect_agents(io: &Io, only: Option<&str>, remove_mcp: bool) -> (Result<S
         let undo_ok = match run_spec("undo", spec) {
             Ok(result) => {
                 disconnected_any = true;
-                if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
+                // How we build keeps reaching Claude Code through its session hook, which lives in
+                // its user settings: only after the person's yes, and recorded first.
+                if spec.harness == "claude"
+                    && impeccable_account::sign_in_recorded(io)
+                    && crate::agent_files::allowed(&io.env)
+                    && crate::agent_files::record(&io.env, &spec.root.join("settings.json"), "Claude Code", "hook").is_ok()
+                {
                     crate::claude_session::install_for(io, &spec.root);
                 }
                 if spec.harness == "codex" && !codex_trust::opted_out(io) {

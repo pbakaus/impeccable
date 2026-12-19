@@ -559,6 +559,13 @@ fn nothing_is_written_outside_the_project_until_the_person_says_yes_and_logout_t
     let out = run(&["logout"]);
     assert!(out.contains("Took Impeccable's lines out of ~/.codex/AGENTS.md."), "{out}");
     assert_eq!(std::fs::read_to_string(&codex_md).unwrap(), "# mine\n");
+
+    // A ledger that can't be read is the person's record: reported, never rewritten from nothing.
+    let ledger = home.join(".impeccable/agent-files.json");
+    std::fs::write(&ledger, "not json").unwrap();
+    let out = impeccable(&env, &["agent-files", "off"]).current_dir(&project).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read_to_string(&ledger).unwrap(), "not json");
 }
 
 /// Records the person's yes to writes outside the project, as `impeccable agent-files on` does.
