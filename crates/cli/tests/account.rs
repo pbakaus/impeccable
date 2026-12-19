@@ -498,11 +498,19 @@ fn nothing_is_written_outside_the_project_until_the_person_says_yes_and_logout_t
     let project = home.join("site");
     std::fs::create_dir_all(&project).unwrap();
     assert!(Command::new("git").args(["init", "-q"]).current_dir(&project).status().unwrap().success());
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    // A value inherited from the environment never reaches the agent as the question.
+    let mut inherited = env.clone();
+    inherited.insert("IMPECCABLE_CONTEXT_AGENT_FILES".into(), "`/etc/passwd` (anything)".into());
+    let out = impeccable(&inherited, &["context"]).current_dir(&project).output().unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("AGENT_FILES_CHOICE"));
     let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut url = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
+    // Sign-in itself puts no session hook in Claude Code's user settings while unanswered.
+    assert!(!home.join(".claude/settings.json").exists());
     let codex_md = home.join(".codex/AGENTS.md");
     std::fs::create_dir_all(codex_md.parent().unwrap()).unwrap();
     std::fs::write(&codex_md, "# mine\n").unwrap();
@@ -519,7 +527,7 @@ fn nothing_is_written_outside_the_project_until_the_person_says_yes_and_logout_t
     assert!(!home.join(".claude/settings.json").exists());
     let boot = run(&["context"]);
     let ask = boot.lines().find(|l| l.starts_with("AGENT_FILES_CHOICE: ")).unwrap_or_else(|| panic!("{boot}"));
-    assert!(ask.contains("~/.codex/AGENTS.md (Codex)") && ask.contains("npx impeccable agent-files on"), "{ask}");
+    assert!(ask.contains("`~/.codex/AGENTS.md` (Codex)") && ask.contains("npx impeccable agent-files on"), "{ask}");
 
     // Yes: the block is written and recorded, and the boot stops asking.
     assert!(run(&["agent-files", "on"]).contains("may now add its lines"));
@@ -530,6 +538,20 @@ fn nothing_is_written_outside_the_project_until_the_person_says_yes_and_logout_t
     let listed = run(&["agent-files", "--json"]);
     assert!(listed.contains(r#""agentFiles":"on""#) && listed.contains("AGENTS.md"), "{listed}");
     assert!(!run(&["context"]).contains("AGENT_FILES_CHOICE"));
+
+    // A file that can't be changed is named, stays listed, and `off` exits 1.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = codex_md.parent().unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let out = impeccable(&env, &["agent-files", "off"]).current_dir(&project).output().unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("~/.codex/AGENTS.md"), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(run(&["agent-files", "--json"]).contains("AGENTS.md"));
+        assert!(run(&["agent-files", "on"]).contains("may now add its lines"));
+    }
 
     // Logout takes the lines out again, leaving the person's own bytes.
     let out = run(&["logout"]);

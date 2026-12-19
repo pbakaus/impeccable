@@ -63,6 +63,23 @@ fn worker_lock(account: &Account) -> Option<impl Drop> {
     None
 }
 
+/// The switch-sync lock for anything that changes what sync may write (`agent-files off`,
+/// logout's cleanup): waits up to 15 s for a refresh under way. `None` without an account
+/// or when the wait runs out; the caller goes ahead, as before this lock existed.
+pub(crate) fn hold_lock(io: &Io) -> Option<impl Drop> {
+    let account = Account::from_env(&io.env).ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if let Some(held) = worker_lock(&account) {
+            return Some(held);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// Hidden detached worker: silent and best effort. Anything it can't read or check
 /// leaves the files, the page and the base as they were.
 /// The sync itself. `context` throttles it to once a minute (`schedule`); started
@@ -132,13 +149,11 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         if !loop_line_allowed(agent, keeps) {
             on.retain(|id| *id != "loop");
         }
+        if !on.is_empty() && crate::agent_files::record(&io.env, &file, agent, "rule-block").is_err() {
+            return "skipped: the list of files outside the project couldn't be saved";
+        }
         match agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps))) {
-            Ok(wrote) => {
-                if wrote && !on.is_empty() {
-                    crate::agent_files::record(&io.env, &file, agent, "rule-block");
-                }
-                changed |= wrote
-            }
+            Ok(wrote) => changed |= wrote,
             Err(_) => return "skipped: a rule file couldn't be written",
         }
     }
@@ -146,9 +161,10 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     // Claude config folder we touch, then strip any legacy Impeccable block from its CLAUDE.md.
     for root in crate::claude_session::config_dirs(io) {
         if !link.still_current() { return "skipped: not signed in"; }
-        if crate::claude_session::install_for(io, &root) {
-            crate::agent_files::record(&io.env, &root.join("settings.json"), "Claude Code", "hook");
+        if crate::agent_files::record(&io.env, &root.join("settings.json"), "Claude Code", "hook").is_err() {
+            return "skipped: the list of files outside the project couldn't be saved";
         }
+        crate::claude_session::install_for(io, &root);
         if claude_user_hook_wired(io, &root) {
             if crate::loop_connect::migrate_claude_taste_to_hook(io, &root).is_err() {
                 return "skipped: a rule file couldn't be written";
@@ -163,8 +179,8 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         if link.still_current() {
             // Cursor isn't offered Loop (REN-3045): its rule holds the page's set without the Loop line.
             let without_loop: Vec<&str> = refs.iter().copied().filter(|id| crate::loop_connect::offered("cursor") || *id != "loop").collect();
-            if agent_block::write_cursor(&cursor, &without_loop).unwrap_or(false) && !without_loop.is_empty() {
-                crate::agent_files::record(&io.env, &cursor, "Cursor", "rule-block");
+            if without_loop.is_empty() || crate::agent_files::record(&io.env, &cursor, "Cursor", "rule-block").is_ok() {
+                let _ = agent_block::write_cursor(&cursor, &without_loop);
             }
         }
     }
@@ -304,24 +320,22 @@ mod tests {
 }
 
 /// Takes the personal How we build lines out of every user-level rule file and Cursor's
-/// personal rule, keeping the Loop line only where a harness reading the file is still
-/// connected to Loop. Returns the files it changed.
-pub(crate) fn strip_personal_blocks(io: &Io) -> Vec<PathBuf> {
+/// personal rule discovery finds, keeping the Loop line only where a harness reading the
+/// file is still connected to Loop. Each file with what happened to it.
+pub(crate) fn strip_personal_blocks(io: &Io) -> Vec<(PathBuf, Result<bool, String>)> {
     let loop_agents = loop_connected_agents(io);
-    let mut changed = Vec::new();
+    let mut out = Vec::new();
     for (agent, file) in agent_block::user_rule_files(io) {
         let keeps = keeps_loop_line(agent, &loop_agents) && loop_line_allowed(agent, true);
         let on: Vec<&str> = if keeps { vec!["loop"] } else { Vec::new() };
-        if agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps))).unwrap_or(false) {
-            changed.push(file);
-        }
+        let result = agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps))).map_err(|e| e.to_string());
+        out.push((file, result));
     }
     if let Some(cursor) = agent_block::cursor_personal_file(io) {
-        if agent_block::write_cursor(&cursor, &[]).unwrap_or(false) {
-            changed.push(cursor);
-        }
+        let result = agent_block::write_cursor(&cursor, &[]).map_err(|e| e.to_string());
+        out.push((cursor, result));
     }
-    changed
+    out
 }
 
 /// Whether the rule file listed as `agent` may hold the Loop line, the page's switch included. GEMINI.md's only Loop

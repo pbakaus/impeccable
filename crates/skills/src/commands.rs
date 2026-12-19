@@ -521,6 +521,25 @@ fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, 
     if targets.is_empty() {
         return Ok(false);
     }
+    if user_scope {
+        // A global hook lands in the agents' user settings, outside any project. Only a yes to
+        // that counts: `-y` from the person, or an answer at the terminal now. A project's earlier
+        // consent, or a hook an older version put there, never stands in for it, and a run
+        // nobody is watching leaves the user settings as they are. A "no" always counts.
+        if hook_manifest::get_hook_consent(root).as_deref() == Some("declined") {
+            return Ok(false);
+        }
+        if yes {
+            return Ok(true);
+        }
+        if !prompt.stdin_tty {
+            io.out(USER_HOOK_SKIPPED);
+            return Ok(false);
+        }
+        io.out(USER_HOOK_EXPLAINER);
+        let ans = prompt.ask(io, "Install the design hook in your agents' user settings? (Y/n) ")?;
+        return Ok(!(ans == "n" || ans == "no"));
+    }
     match hook_manifest::get_hook_consent(root).as_deref() {
         Some("declined") => return Ok(false),
         Some("accepted") => return Ok(true),
@@ -541,15 +560,9 @@ fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, 
         return Ok(true);
     }
     if !prompt.stdin_tty {
-        // A global hook lands in the agents' user settings, outside any project: it waits for a
-        // yes at a terminal (or `-y`), never a run nobody is watching.
-        if user_scope {
-            io.out(USER_HOOK_SKIPPED);
-            return Ok(false);
-        }
         return Ok(true);
     }
-    io.out(if user_scope { USER_HOOK_EXPLAINER } else { HOOK_EXPLAINER });
+    io.out(HOOK_EXPLAINER);
     let ans = prompt.ask(io, "Install the design hook? (Y/n) ")?;
     let accepted = !(ans == "n" || ans == "no");
     hook_manifest::set_hook_consent(root, if accepted { "accepted" } else { "declined" }).map_err(Flow::Throw)?;
@@ -790,7 +803,9 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         let linked_targets = sys.find_linked_providers(&install_root, &selected_installed, scope_opt);
         let copy_targets: Vec<&'static str> = selected_installed.iter().copied().filter(|p| !linked_targets.contains(p)).collect();
         let hook_targets: Vec<&'static str> = selected_installed.iter().chain(missing_selected_targets.iter()).copied().collect();
-        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, yes, scope == Scope::User)?;
+        // `--ask-user-hooks` (login's own install): yes to everything but the user-level hooks.
+        let hooks_yes = yes && !has_flag(flags, "--ask-user-hooks");
+        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, hooks_yes, scope == Scope::User)?;
         let mut bundle_dir: Option<String> = None;
         let outcome: Result<(), String> = (|| {
             if !linked_targets.is_empty() {
@@ -1429,6 +1444,14 @@ mod offline_install_tests {
         assert!(stdout.contains("Skipped the design hook"), "{stdout}");
         assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "user settings were written");
         assert!(std::path::Path::new(&format!("{home}/.claude/skills/impeccable/SKILL.md")).exists(), "the chosen global skill install still happens");
+
+        // A project's earlier yes to its own hook is not a yes to the user settings.
+        crate::hook_manifest::set_hook_consent(&fx.project, "accepted").unwrap();
+        let (code, stdout, _) =
+            run_args(&fx, &["install", "--force", "--providers=claude", "--scope=user"], &[("IMPECCABLE_BUNDLE_PATH", &bundle)]);
+        assert_eq!(code, 0);
+        assert!(stdout.contains("Skipped the design hook"), "{stdout}");
+        assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "project consent opened the user settings");
     }
 
     #[test]

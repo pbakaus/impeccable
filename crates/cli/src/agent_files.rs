@@ -30,45 +30,59 @@ fn ledger_path(env: &impeccable_context::util::Env) -> PathBuf {
     PathBuf::from(impeccable_context::util::homedir(env)).join(".impeccable").join("agent-files.json")
 }
 
-/// Every recorded file: `(path, agent, kind)`, kind `rule-block` or `hook`.
-pub(crate) fn recorded(env: &impeccable_context::util::Env) -> Vec<(PathBuf, String, String)> {
-    let Some(v) = std::fs::read_to_string(ledger_path(env)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
-        return Vec::new();
+/// Every recorded file: `(path, agent, kind)`, kind `rule-block` or `hook`. A missing
+/// ledger is empty; one that can't be read or parsed is an error, never read as empty.
+pub(crate) fn load(env: &impeccable_context::util::Env) -> Result<Vec<(PathBuf, String, String)>, String> {
+    let path = ledger_path(env);
+    let text = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{} couldn't be read ({e})", path.display())),
+        Ok(t) => t,
     };
-    v["files"]
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} isn't valid JSON ({e})", path.display()))?;
+    Ok(v["files"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|f| {
             Some((PathBuf::from(f["path"].as_str()?), f["agent"].as_str().unwrap_or("").to_string(), f["kind"].as_str().unwrap_or("").to_string()))
         })
-        .collect()
+        .collect())
 }
 
-fn write_ledger(env: &impeccable_context::util::Env, files: &[(PathBuf, String, String)]) {
+/// [`load`], or nothing when the ledger can't be read (for listings only).
+pub(crate) fn recorded(env: &impeccable_context::util::Env) -> Vec<(PathBuf, String, String)> {
+    load(env).unwrap_or_default()
+}
+
+fn write_ledger(env: &impeccable_context::util::Env, files: &[(PathBuf, String, String)]) -> Result<(), String> {
     let path = ledger_path(env);
     if files.is_empty() {
-        let _ = std::fs::remove_file(&path);
-        return;
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{} couldn't be removed ({e})", path.display())),
+            _ => Ok(()),
+        };
     }
     let list: Vec<Value> = files
         .iter()
         .map(|(p, agent, kind)| json!({ "path": p.to_string_lossy(), "agent": agent, "kind": kind }))
         .collect();
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).map_err(|e| format!("{} couldn't be created ({e})", dir.display()))?;
     }
-    let _ = impeccable_account::store::write_private(&path, format!("{}\n", serde_json::to_string_pretty(&json!({ "files": list })).unwrap_or_default()).as_bytes());
+    impeccable_account::store::write_private(&path, format!("{}\n", serde_json::to_string_pretty(&json!({ "files": list })).unwrap_or_default()).as_bytes())
 }
 
-/// Notes that Impeccable wrote `path` (outside the project) for `agent`.
-pub(crate) fn record(env: &impeccable_context::util::Env, path: &Path, agent: &str, kind: &str) {
-    let mut files = recorded(env);
+/// Notes, before writing it, that Impeccable is about to write `path` (outside the project)
+/// for `agent`. An error means the write must not happen: nothing outside the project goes
+/// unrecorded. Callers hold the switch-sync lock.
+pub(crate) fn record(env: &impeccable_context::util::Env, path: &Path, agent: &str, kind: &str) -> Result<(), String> {
+    let mut files = load(env)?;
     if files.iter().any(|(p, _, k)| p == path && k == kind) {
-        return;
+        return Ok(());
     }
     files.push((path.to_path_buf(), agent.to_string(), kind.to_string()));
-    write_ledger(env, &files);
+    write_ledger(env, &files)
 }
 
 /// The files switch sync would write on this machine, for the question: each installed
@@ -96,15 +110,27 @@ pub(crate) fn shown(env: &impeccable_context::util::Env, path: &Path) -> String 
     }
 }
 
+/// The files the question names, each as `` `~/path` (Agent) ``, joined with `; `. A path
+/// holding a backtick or a control character is left out rather than printed ambiguously.
+pub(crate) fn described(io: &Io) -> String {
+    candidates(io)
+        .iter()
+        .map(|(agent, p)| (agent, shown(&io.env, p)))
+        .filter(|(_, p)| !p.contains('`') && !p.chars().any(char::is_control))
+        .map(|(agent, p)| format!("`{p}` ({agent})"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// What `context` hands the router for `AGENT_FILES_CHOICE`: the files it would change,
-/// joined for one line, when signed in and not answered yet. `None` otherwise.
+/// when signed in and not answered yet. `None` otherwise.
 pub(crate) fn pending_choice(io: &Io) -> Option<String> {
     let off = |k: &str| io.env.get(k).is_some_and(|v| !v.is_empty());
     if off("CI") || off("IMPECCABLE_NO_SWITCH_SYNC") || answer(&io.env).is_some() || !impeccable_account::sign_in_recorded(io) {
         return None;
     }
-    let files: Vec<String> = candidates(io).iter().map(|(agent, p)| format!("{} ({agent})", shown(&io.env, p))).collect();
-    (!files.is_empty()).then(|| files.join(", "))
+    let files = described(io);
+    (!files.is_empty()).then_some(files)
 }
 
 fn save(io: &Io, on: bool) -> Result<(), String> {
@@ -116,18 +142,70 @@ fn save(io: &Io, on: bool) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Takes Impeccable's personal lines out of every file it may have written, keeping the
-/// Loop line only where that agent is still connected to Loop (connecting asked on its
-/// own). Returns the files it changed.
-pub(crate) fn remove_lines(io: &mut Io) -> Vec<PathBuf> {
-    let changed = crate::switch_sync::strip_personal_blocks(io);
+/// What a removal did: the files it changed, and the ones it couldn't with the reason.
+pub(crate) struct Removal {
+    pub changed: Vec<PathBuf>,
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+/// Takes Impeccable's lines out of every file it may have written outside the project:
+/// the rule files and Cursor rule discovery finds now, any other rule file the ledger
+/// names, and the Claude Code and Codex session hooks. The Loop line stays only where that
+/// agent is still connected to Loop (connecting asked on its own). Runs under the
+/// switch-sync lock so a refresh can't write behind it; the ledger keeps every entry whose
+/// removal failed, and the hooks still wired for Loop.
+pub(crate) fn remove_lines(io: &mut Io) -> Removal {
+    let _lock = crate::switch_sync::hold_lock(io);
+    let mut changed = Vec::new();
+    let mut failed = Vec::new();
+    let mut visited: Vec<PathBuf> = Vec::new();
+    for (file, result) in crate::switch_sync::strip_personal_blocks(io) {
+        match result {
+            Ok(true) => changed.push(file.clone()),
+            Ok(false) => {}
+            Err(e) => failed.push((file.clone(), e)),
+        }
+        visited.push(file);
+    }
+    let ledger = match load(&io.env) {
+        Ok(l) => l,
+        Err(e) => {
+            failed.push((ledger_path(&io.env), e));
+            Vec::new()
+        }
+    };
+    for (path, _, kind) in &ledger {
+        if kind != "rule-block" || visited.contains(path) || !path.exists() {
+            continue;
+        }
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            failed.push((path.clone(), "it is now a link to another file, so it was left alone".into()));
+            continue;
+        }
+        let result = if path.extension().is_some_and(|e| e == "mdc") {
+            crate::agent_block::write_cursor(path, &[])
+        } else {
+            crate::agent_block::write_switches(path, &[])
+        };
+        match result {
+            Ok(true) => changed.push(path.clone()),
+            Ok(false) => {}
+            Err(e) => failed.push((path.clone(), e.to_string())),
+        }
+    }
     crate::claude_session::remove_unused(io);
-    let kept: Vec<(PathBuf, String, String)> = recorded(&io.env)
+    crate::codex_session::remove(io);
+    let kept: Vec<(PathBuf, String, String)> = ledger
         .into_iter()
-        .filter(|(p, _, k)| k == "hook" && p.parent().is_some_and(|root| crate::switch_sync::claude_user_hook_wired(io, root)))
+        .filter(|(p, _, k)| {
+            failed.iter().any(|(f, _)| f == p)
+                || (k == "hook" && p.parent().is_some_and(|root| crate::switch_sync::claude_user_hook_wired(io, root)))
+        })
         .collect();
-    write_ledger(&io.env, &kept);
-    changed
+    if let Err(e) = write_ledger(&io.env, &kept) {
+        failed.push((ledger_path(&io.env), e));
+    }
+    Removal { changed, failed }
 }
 
 /// `impeccable agent-files [on|off|ask|list] [--json]`.
@@ -161,8 +239,7 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
             0
         }
         ["ask"] => {
-            let files: Vec<String> = candidates(io).iter().map(|(a, p)| format!("{} ({a})", shown(&io.env, p))).collect();
-            io.out(&format!("{}\n", impeccable_context::context_cli::agent_files_choice(&files.join(", "))));
+            io.out(&format!("{}\n", impeccable_context::context_cli::agent_files_choice(&described(io))));
             0
         }
         ["on"] => match save(io, true) {
@@ -181,20 +258,29 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
                 io.err(&format!("Couldn't save the answer: {e}\n"));
                 return 1;
             }
-            let changed = remove_lines(io);
-            if changed.is_empty() {
+            let removal = remove_lines(io);
+            if removal.changed.is_empty() {
                 io.out("Impeccable won't write to files outside your projects.\n");
             } else {
                 io.out("Impeccable won't write to files outside your projects, and took its lines out of:\n");
-                for p in &changed {
+                for p in &removal.changed {
                     io.out(&format!("  {}\n", shown(&io.env, p)));
                 }
             }
-            0
+            report_failures(io, &removal)
         }
         _ => {
             io.err(USAGE);
             2
         }
     }
+}
+
+/// Names each file a removal couldn't change; 1 when there was one, so a partial cleanup
+/// never reads as done.
+pub(crate) fn report_failures(io: &mut Io, removal: &Removal) -> i32 {
+    for (p, why) in &removal.failed {
+        io.err(&format!("Couldn't take Impeccable's lines out of {}: {why}. It stays listed in `impeccable agent-files`.\n", shown(&io.env, p)));
+    }
+    i32::from(!removal.failed.is_empty())
 }

@@ -59,9 +59,19 @@ pub(crate) fn add_mcp(io: &mut Io) -> bool {
     let mut added = false;
     if crate::loop_connect::known_account(io) {
         added = connect_mcp_and_say(io);
-        // How we build reaches Claude Code and Codex at each session start (never CLAUDE.md).
-        crate::claude_session::install_all(io);
-        crate::codex_session::install(io);
+        // How we build reaches Claude Code and Codex at each session start (never CLAUDE.md),
+        // through hooks in their user settings: outside the project, so only after the person's
+        // yes (`agent-files on`), and recorded first.
+        if crate::agent_files::allowed(&io.env) {
+            let claude: Vec<std::path::PathBuf> = crate::claude_session::config_dirs(io).into_iter().filter(|r| r.is_dir()).collect();
+            let recorded = claude.iter().all(|r| crate::agent_files::record(&io.env, &r.join("settings.json"), "Claude Code", "hook").is_ok());
+            let codex = crate::loop_connect::codex(io).map(|(_, root)| root.join("hooks.json"));
+            let recorded = recorded && codex.as_ref().is_none_or(|p| crate::agent_files::record(&io.env, p, "Codex", "hook").is_ok());
+            if recorded {
+                crate::claude_session::install_all(io);
+                crate::codex_session::install(io);
+            }
+        }
     }
     match before {
         Some(v) => io.env.insert(ACCOUNT_VAR.into(), v),

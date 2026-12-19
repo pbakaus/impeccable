@@ -95,6 +95,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     io.env.remove(impeccable_context::context_cli::FOUNDATIONS_CONNECT_ENV);
     // The same for its How we build choices.
     io.env.remove(impeccable_context::context_cli::HOW_WE_BUILD_ENV);
+    io.env.remove(impeccable_context::context_cli::AGENT_FILES_ENV);
     // And for an account-served DESIGN.md fallback (both path and repo binding).
     io.env.remove(impeccable_context::context::ACCOUNT_DESIGN_FILE_ENV);
     io.env.remove(impeccable_context::context::ACCOUNT_DESIGN_REPO_ROOT_ENV);
@@ -183,10 +184,13 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 // user scope (`--user`): skills work across repos and Codex hooks land in
                 // `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json`) instead of an untrusted
                 // project `.codex/hooks.json`.
+                // Its `-y` never answers for the agents' user settings: the design hook there
+                // is asked for at a terminal and skipped otherwise (`--ask-user-hooks`).
                 let install = vec![
                     "install".to_string(),
                     "-y".to_string(),
                     "--user".to_string(),
+                    "--ask-user-hooks".to_string(),
                 ];
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
@@ -242,10 +246,12 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             if code == 0 && rest.is_empty() {
                 // Lines outside the project need a sign-in too: they come out with it, the Loop
                 // line staying only where that agent is still connected to Loop.
-                for file in crate::agent_files::remove_lines(io) {
-                    io.out(&format!("Took Impeccable's lines out of {}.\n", crate::agent_files::shown(&io.env, &file)));
+                let removal = crate::agent_files::remove_lines(io);
+                for file in &removal.changed {
+                    io.out(&format!("Took Impeccable's lines out of {}.\n", crate::agent_files::shown(&io.env, file)));
                 }
-                crate::codex_session::remove(io);
+                // Signed out either way: a file that couldn't be changed is named, never hidden.
+                crate::agent_files::report_failures(io, &removal);
             }
             code
         }
