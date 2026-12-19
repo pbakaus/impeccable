@@ -1100,7 +1100,7 @@ describe('extension instruments', () => {
     assert.equal(clears(), before);
     const woken = checkHarness({});
     await woken.context.impeccableLooks.panelClosed(7);
-    assert.deepEqual(woken.tabMessages.map((m) => m.action), ['align-clear'], 'a worker started anew takes marks off too');
+    assert.deepEqual(woken.tabMessages.map((m) => m.action).sort(), ['align-clear', 'set-overlays'], 'a worker started anew takes marks and outlines off too');
   });
 
   it('answers a pick that left the page as gone, and takes its quiet off', async () => {
@@ -1265,12 +1265,14 @@ describe('outlines on the page while Slop check is open', () => {
   /** Tabs 7 and 8 in one window, 9 in another. `told`: what the tabs heard since last asked. */
   function windows(options = {}) {
     const h = scannerHarness({ existingHost: true, ...options });
-    const tabs = [{ id: 7, windowId: 1 }, { id: 8, windowId: 1 }, { id: 9, windowId: 2 }];
+    const tabs = [{ id: 7, windowId: 1, active: true }, { id: 8, windowId: 1, active: false }, { id: 9, windowId: 2, active: true }];
+    const front = (id) => { for (const tab of tabs) if (tab.windowId === 1) tab.active = tab.id === id; };
+    const closePanel = async (id) => { await h.context.impeccableLooks.panelClosed(id); await settle(); };
     h.context.chrome.tabs.query = async ({ windowId }) => tabs.filter((tab) => tab.windowId === windowId);
     h.context.chrome.tabs.get = async (id) => tabs.find((tab) => tab.id === id);
     const say = async (message, from = panel) => { let answer; h.listeners.message(message, from, (said) => { answer = said; }); await settle(); return answer; };
     const told = () => h.tabMessages.splice(0).filter((m) => ['set-overlays', 'scan'].includes(m.action)).map((m) => [m.tabId, m.action, m.visible ?? m.outlines]);
-    return { say, told, close: (id) => h.listeners.removed(id), shown: async () => (await say({ action: 'get-state', tabId: 7 })).overlaysVisible };
+    return { say, told, front, closePanel, close: (id) => h.listeners.removed(id), shown: async () => (await say({ action: 'get-state', tabId: 7 })).overlaysVisible };
   }
   const leave = { action: 'outlines', windowId: 1, tabId: 7, visible: false };
 
@@ -1289,6 +1291,37 @@ describe('outlines on the page while Slop check is open', () => {
     const h = windows({ inject: () => new Promise((r) => { inject = r; }) });
     await h.say({ action: 'scan', tabId: 7 });
     await h.say(leave);
+    inject();
+    await settle();
+    assert.deepEqual(h.told().at(-1), [7, 'scan', false]);
+  });
+
+  // The panel's own word as it closes can be lost (seen in Chrome 152), which left them on the page.
+  it('puts them away on a tab whose panel closes, there alone, until Slop check is open there again', async () => {
+    const h = windows();
+    await h.say({ action: 'scan', tabId: 7 });
+    h.told();
+    await h.closePanel(7);
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', false]], false]);
+    await h.say({ action: 'disabled-rules-changed', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', false]], 'a settings rescan draws none');
+    h.front(8);
+    await h.say({ action: 'outlines', windowId: 1, tabId: 8, visible: true });
+    assert.deepEqual(h.told(), [[7, 'set-overlays', false], [8, 'set-overlays', true]], 'Slop check on another tab brings back its own');
+    h.front(7);
+    await h.say({ action: 'outlines', windowId: 1, tabId: 7, visible: true });
+    assert.deepEqual([h.told()[0], await h.shown()], [[7, 'set-overlays', true], true]);
+    await h.closePanel(7);
+    h.told();
+    await h.say({ action: 'scan', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', true]], 'as does Scan pressed there');
+  });
+
+  it('draws a scan still on its way as its panel closes hidden', async () => {
+    let inject;
+    const h = windows({ inject: () => new Promise((r) => { inject = r; }) });
+    await h.say({ action: 'scan', tabId: 7 });
+    await h.closePanel(7);
     inject();
     await settle();
     assert.deepEqual(h.told().at(-1), [7, 'scan', false]);
