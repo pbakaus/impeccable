@@ -50,15 +50,18 @@ const FAR: &str = r#"<!doctype html><html><body style="margin:0;height:12000px;p
 /// A page opened on a deep fragment: one lazy image far above where it opens,
 /// one far down inside a scrolling box near it, and one slotted into a
 /// scrolling box inside a shadow root. A full-page capture shows all three.
-/// The test turns on smooth scrolling once the page is open.
-const DEEP: &str = r#"<!doctype html><html><body style="margin:0;height:9000px;position:relative">
-<img id="above" loading="lazy" src="/above.svg" alt="" width="40" height="30" style="position:absolute;top:200px;left:0">
-<div id="anchor" style="position:absolute;top:7000px">Deep</div>
-<div id="box" style="position:absolute;top:7100px;left:0;width:300px;height:200px;overflow:auto">
+/// The image above sits at 4000 px, beyond Chrome's lazy-load distance from
+/// both the top (where parsing starts) and the fragment at 9500 px, so it is
+/// unloaded when settle starts. The test turns on smooth scrolling once the
+/// page is open.
+const DEEP: &str = r#"<!doctype html><html><body style="margin:0;height:13000px;position:relative">
+<img id="above" loading="lazy" src="/above.svg" alt="" width="40" height="30" style="position:absolute;top:4000px;left:0">
+<div id="anchor" style="position:absolute;top:9500px">Deep</div>
+<div id="box" style="position:absolute;top:9600px;left:0;width:300px;height:200px;overflow:auto">
   <div style="height:5000px"></div>
   <img id="inbox" loading="lazy" src="/inbox.svg" alt="" width="40" height="30">
 </div>
-<div id="host" style="position:absolute;top:7320px;left:0">
+<div id="host" style="position:absolute;top:9820px;left:0">
   <template shadowrootmode="open"><div id="sbox" style="width:300px;height:200px;overflow:auto"><div style="height:5000px"></div><slot name="pic"></slot></div></template>
   <img slot="pic" id="slotted" loading="lazy" src="/slotted.svg" alt="" width="40" height="30">
 </div>
@@ -154,7 +157,7 @@ fn settle_loads_lazy_images_above_a_fragment_and_inside_scrolling_boxes_and_rest
     assert_eq!(before["above"], json!([false, 0, "lazy"]), "the image above the fragment should start unloaded");
     assert_eq!(before["inbox"], json!([false, 0, "lazy"]), "the image deep in the box should start unloaded");
     assert_eq!(before["slotted"], json!([false, 0, "lazy"]), "the slotted image should start unloaded");
-    assert!(before["scrollY"].as_f64().unwrap() > 5000.0, "the page should open at the fragment: {before}");
+    assert!(before["scrollY"].as_f64().unwrap() > 8000.0, "the page should open at the fragment: {before}");
     // Smooth scrolling from here on: restoring the scroll position must not
     // animate, so the page's last scroll event comes well before settle ends
     // (it still waits on fonts and a 400 ms beat after the restore).
