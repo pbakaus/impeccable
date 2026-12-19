@@ -481,7 +481,7 @@ fn read_polish_align_at(root: &str) -> Option<bool> {
     found
 }
 
-/// Whether `polish` should run `measure align` + `shot --view guides`.
+/// Whether `polish` should run `measure align` + `shot --view guides` (on by default).
 /// `IMPECCABLE_POLISH_ALIGN` in env overrides project/repo/user config;
 /// within a root `config.local.json` overrides `config.json`.
 fn polish_align_enabled(ctx: &Ctx, cwd: &str, env: &Env) -> bool {
@@ -511,7 +511,7 @@ fn polish_align_enabled(ctx: &Ctx, cwd: &str, env: &Env) -> bool {
             }
         }
     }
-    false
+    true
 }
 
 fn append_instruments_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env) {
@@ -3517,10 +3517,10 @@ mod instruments_flag_tests {
         };
         let has_line = |s: &str| s.contains("INSTRUMENTS: measure align available; polish runs it.");
 
-        // 1. Default off across separate home, repo, and child project dirs.
+        // 1. Default on across separate home, repo, and child project dirs.
         let base = boot(&[]);
         assert!(base.contains("apps/web") || base.contains(r"apps\\web"), "expected child projectRoot in {base}");
-        assert!(!base.contains("INSTRUMENTS:"));
+        assert!(has_line(&base), "expected INSTRUMENTS on by default: {base}");
 
         // 2. All supported env truthy spellings enable it on web; falsy spellings disable it.
         for truthy in ["1", "true", "TRUE", "yes", "on"] {
@@ -3528,11 +3528,13 @@ mod instruments_flag_tests {
             assert!(has_line(&out), "expected INSTRUMENTS for env={truthy:?}: {out}");
         }
 
-        // 3. Separate user config (~/.impeccable/config.json) enables it when repo & project are unset.
+        // 3. Separate user config (~/.impeccable/config.json) turns it off or on when repo & project are unset.
         let home_cfg = home.join(".impeccable/config.json");
         let repo_cfg = repo.join(".impeccable/config.json");
         let proj_cfg = project.join(".impeccable/config.json");
         let proj_local = project.join(".impeccable/config.local.json");
+        std::fs::write(&home_cfg, r#"{"polishAlign": false}"#).unwrap();
+        assert!(!boot(&[]).contains("INSTRUMENTS:"), "user config false should turn INSTRUMENTS off");
         std::fs::write(&home_cfg, r#"{"polishAlign": true}"#).unwrap();
         assert!(has_line(&boot(&[])), "user-only config should enable INSTRUMENTS");
 
@@ -3544,6 +3546,10 @@ mod instruments_flag_tests {
         assert!(has_line(&boot(&[])), "repo true should enable INSTRUMENTS");
         std::fs::write(&proj_cfg, r#"{"polishAlign": false}"#).unwrap();
         assert!(!boot(&[]).contains("INSTRUMENTS:"), "project false should override repo/user true");
+        assert!(
+            crate::staleness::check_config(&project.to_string_lossy(), Some(&repo.to_string_lossy())).is_empty(),
+            "polishAlign must be recognized by config staleness checks"
+        );
 
         // 5. Project config.local.json overrides project config.json.
         std::fs::write(&proj_local, r#"{"polishAlign": true}"#).unwrap();
