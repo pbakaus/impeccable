@@ -774,6 +774,9 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     let hooks_yes = yes && !has_flag(flags, "--ask-user-hooks");
     let install_hooks = !has_flag(flags, "--no-hooks");
     let project_root = sys.find_project_root();
+    // A "project" at the home folder is the agents' user settings: its hook is asked for as a
+    // global one is, never written by a run nobody is watching.
+    let home_project = std::fs::canonicalize(&project_root).ok().is_some_and(|p| std::fs::canonicalize(&sys.home).ok().is_some_and(|h| h == p));
     if !yes {
         print_install_intro(&prompt, io);
     }
@@ -806,7 +809,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         let linked_targets = sys.find_linked_providers(&install_root, &selected_installed, scope_opt);
         let copy_targets: Vec<&'static str> = selected_installed.iter().copied().filter(|p| !linked_targets.contains(p)).collect();
         let hook_targets: Vec<&'static str> = selected_installed.iter().chain(missing_selected_targets.iter()).copied().collect();
-        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, hooks_yes, scope == Scope::User)?;
+        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, hooks_yes, scope == Scope::User || home_project)?;
         let mut bundle_dir: Option<String> = None;
         let outcome: Result<(), String> = (|| {
             if !linked_targets.is_empty() {
@@ -947,7 +950,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         return Err(Flow::Exit(1));
     }
 
-    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, hooks_yes, scope == Scope::User)?;
+    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, hooks_yes, scope == Scope::User || home_project)?;
 
     // A person at a terminal watches it download in place (impeccable_common::steps); anything else the plain line.
     let steps = impeccable_common::steps::Steps::new(io);
@@ -1469,6 +1472,25 @@ mod offline_install_tests {
             &[("IMPECCABLE_BUNDLE_PATH", &bundle)],
         );
         assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stdout.contains("Skipped the design hook"), "{stdout}");
+        assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "user settings were written");
+    }
+
+    #[test]
+    fn a_project_install_at_the_home_folder_asks_like_a_global_one() {
+        // Catches: a "project" install run from the home folder writing the design hook into the
+        // agents' user settings with no one asked, because there the project is home.
+        let fx = fixture("home-as-project");
+        let Some(bundle) = local_bundle(&fx) else { return };
+        let home = fx.env["HOME"].clone();
+        std::fs::create_dir_all(format!("{home}/.claude")).unwrap();
+        let mut env = fx.env.clone();
+        env.insert("IMPECCABLE_BUNDLE_PATH".into(), bundle);
+        let (mut io, captured) = impeccable_common::Io::captured("", PathBuf::from(&home), env);
+        let args: Vec<String> = ["install", "--providers=claude", "--scope=project"].iter().map(|a| a.to_string()).collect();
+        let code = crate::run(&args, &mut io);
+        let stdout = String::from_utf8_lossy(&captured.stdout.borrow()).into_owned();
+        assert_eq!(code, 0, "{stdout}");
         assert!(stdout.contains("Skipped the design hook"), "{stdout}");
         assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "user settings were written");
     }
