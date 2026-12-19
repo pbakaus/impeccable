@@ -4,17 +4,17 @@ Load this after direction is settled; build without announcing it. A pinned brie
 
 ## Verify
 
-Check these together in each batched look at the render (web: `{{scripts_path}}/impeccable shot <page or url>`). When the app cannot run, start with committed visual-regression goldens or screenshot fixtures; verify target and freshness against current tokens, CSS, components, or assets, resolve conflicts, and compare theme/variant captures.
+Check these together in each batched render look (web: `{{scripts_path}}/impeccable shot <page or url>`). When the app cannot run, use committed visual-regression goldens or fixtures; verify freshness against current tokens, CSS, components, or assets and compare theme captures.
 
-- **Contrast:** body/placeholder ≥4.5:1, large text ≥3:1. On colored surfaces, tint secondary text from that hue or foreground; never gray. <!-- rule:skill-color-verify-contrast -->
-- **Depth:** shadows carry an offset and soft blur; zero-offset colored halos are decoration. <!-- rule:skill-color-no-glow-halo -->
-- **Spacing:** tight groups, generous separation, more space above a heading than below it. Check computed values. <!-- rule:skill-layout-spacing-rhythm -->
-- **Type:** body measure 65-75ch, display max 6rem, tracking floor -0.04em, balanced headings, clear scale/weight steps. Test real copy at every breakpoint and fix overflow. <!-- rule:skill-typo-floor --> <!-- rule:skill-ban-text-overflow -->
-- **Motion:** one authored moment, not scattered effects or identical section fades. Exponential ease-out from a visible default. Reach past transform/opacity: blur, backdrop-filter, clip-path, mask, and shadow belong when smooth. <!-- rule:skill-motion-floor --> <!-- rule:skill-motion-materials-palette --> <!-- rule:skill-motion-no-section-fade -->
-- **States:** hover, disabled, loading, error, empty, plus real content, working controls, responsive layout, keyboard focus. <!-- rule:skill-floor-shipping -->
-- **Browser surfaces:** theme text selection, caret, scrollbars, focus rings, underline offset, and tabular numerals from the palette instead of shipping browser defaults. <!-- rule:skill-craft-browser-surfaces -->
-- **Copy:** the product's own language; controls name their action; errors name problem and recovery. Ask before replacing factual copy or adding claims. <!-- rule:skill-copy-design-material -->
-- **Coverage:** every brief requirement present and findable within seconds. <!-- rule:skill-floor-brief-coverage -->
+- **Contrast:** body/placeholder >=4.5:1, large text >=3:1. Tint secondary text on colored surfaces from hue or foreground, never gray. <!-- rule:skill-color-verify-contrast -->
+- **Depth:** shadows need offset and soft blur; zero-offset colored halos are decoration. <!-- rule:skill-color-no-glow-halo -->
+- **Spacing:** tight groups, generous separation, more space above a heading than below. Verify computed values. <!-- rule:skill-layout-spacing-rhythm -->
+- **Type:** body 65-75ch, display max 6rem, tracking floor -0.04em, balanced headings, clear scale/weight steps. Test real copy at every breakpoint; fix overflow. <!-- rule:skill-typo-floor --> <!-- rule:skill-ban-text-overflow -->
+- **Motion:** one authored moment, not scattered effects or repeated section fades. Exponential ease-out from visible default. Use blur, backdrop-filter, clip-path, mask, shadow, scroll-driven `animation-timeline`, `@property`, View Transitions, variable axes, and WebGL/GLSL shaders when smooth and gated by `prefers-reduced-motion`. <!-- rule:skill-motion-floor --> <!-- rule:skill-motion-materials-palette --> <!-- rule:skill-motion-no-section-fade -->
+- **States:** hover, disabled, loading, error, empty, real content, working controls, keyboard focus, zero 1440px/390px overflow (`min-width: 0`, scrollable code), reserved `aspect-ratio`/font stability (CLS <= 0.1), and opaque sticky headers. <!-- rule:skill-floor-shipping -->
+- **Browser surfaces:** theme selection, caret, scrollbars, focus rings, underline offset, and tabular numerals. <!-- rule:skill-craft-browser-surfaces -->
+- **Copy:** the product's language; controls name actions; errors name problem and recovery. Ask before replacing facts or adding claims. <!-- rule:skill-copy-design-material -->
+- **Coverage:** every brief requirement present and findable. <!-- rule:skill-floor-brief-coverage -->
 
 ## Refuse
 
@@ -50,4 +50,4 @@ Surface habits:
 - Claims and configuration come from supplied truth; label illustrative values honestly. Naming a concept and then ironizing it is not a claim. <!-- rule:skill-codex-material-honesty --> <!-- rule:skill-ban-codex-x-theater -->
 </codex>
 
-The floor holds mechanics, not direction. With every check green, spend the page on the committed world; when torn between refined and committed, commit. <!-- rule:skill-floor-not-ceiling -->
+The floor holds mechanics, not direction. With checks green, spend the page on the committed world; when torn between refined and committed, commit. <!-- rule:skill-floor-not-ceiling -->
