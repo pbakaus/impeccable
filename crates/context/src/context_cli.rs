@@ -1822,6 +1822,11 @@ pub const FOUNDATIONS_CONNECT_ENV: &str = "IMPECCABLE_CONTEXT_FOUNDATIONS_CONNEC
 /// repository. Context reads no account state for it itself.
 pub const HOW_WE_BUILD_ENV: &str = "IMPECCABLE_CONTEXT_HOW_WE_BUILD";
 
+/// Set by the CLI router alone while the person hasn't said whether Impeccable may write its
+/// lines into their agents' own rule files outside the project: the files it would change,
+/// joined for one line. Context prints `AGENT_FILES_CHOICE` from it and reads nothing itself.
+pub const AGENT_FILES_ENV: &str = "IMPECCABLE_CONTEXT_AGENT_FILES";
+
 /// Each How we build choice context names, and its fixed token. Ids outside this list print nothing.
 const HOW_WE_BUILD_TOKENS: [(&str, &str); 2] =
     [("skiplayouts", "HOW_WE_BUILD: skip-layouts"), ("skipdirections", "HOW_WE_BUILD: skip-directions")];
@@ -1834,6 +1839,13 @@ pub const LOOP_ROUND: &str = "LOOP_ROUND: with loop.post (or loop_post) among yo
 
 /// The token printed when the person's Taste has settled (a distilled principle is served).
 pub const TASTE_SETTLED: &str = "TASTE_SETTLED";
+
+/// The line that asks, through the agent, before anything is written outside the project.
+pub fn agent_files_choice(files: &str) -> String {
+    format!(
+        "AGENT_FILES_CHOICE: Ask the user once, in your own words but naming every file, before Impeccable writes outside this project: it can add a few lines to their coding agents' own rule files so their How we build choices (such as Loop and pre-PR critiques) reach every project: {files}. Nothing is written until they say yes. On yes run `npx impeccable agent-files on`; on no run `npx impeccable agent-files off`. Either can be changed later, and `off` also removes what Impeccable added. Carry on with the task either way."
+    )
+}
 
 /// What the account adds, after directives and before documents: the plan, How we build
 /// choices, then taste. Every line is fixed text, keyed on by skill text; the default prints none.
@@ -1849,6 +1861,9 @@ fn append_account(parts: &mut Parts, env: &Env, focus: Option<&str>) {
             insert_before_documents(parts, format!("FOUNDATIONS_CONNECT: {url}"));
         }
         insert_before_documents(parts, LOOP_ROUND.to_string());
+    }
+    if let Some(files) = env.get(AGENT_FILES_ENV).filter(|f| !f.is_empty() && !f.chars().any(char::is_control)) {
+        insert_before_documents(parts, agent_files_choice(files));
     }
     let on: Vec<&str> = env.get(HOW_WE_BUILD_ENV).map(|v| v.split(',').collect()).unwrap_or_default();
     for (id, token) in HOW_WE_BUILD_TOKENS {

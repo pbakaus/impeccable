@@ -537,15 +537,30 @@ fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, 
     if targets.iter().all(installed) {
         return Ok(true);
     }
-    if yes || !prompt.stdin_tty {
+    if yes {
         return Ok(true);
     }
-    io.out(HOOK_EXPLAINER);
+    if !prompt.stdin_tty {
+        // A global hook lands in the agents' user settings, outside any project: it waits for a
+        // yes at a terminal (or `-y`), never a run nobody is watching.
+        if user_scope {
+            io.out(USER_HOOK_SKIPPED);
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+    io.out(if user_scope { USER_HOOK_EXPLAINER } else { HOOK_EXPLAINER });
     let ans = prompt.ask(io, "Install the design hook? (Y/n) ")?;
     let accepted = !(ans == "n" || ans == "no");
     hook_manifest::set_hook_consent(root, if accepted { "accepted" } else { "declined" }).map_err(Flow::Throw)?;
     Ok(accepted)
 }
+
+/// The explainer for a global install: its hook goes in the agents' user settings.
+const USER_HOOK_EXPLAINER: &str = "\nImpeccable can install a design hook for all your projects. It checks UI files\nafter your agent edits them and feeds the findings back to the agent. It is\nwritten into your agents' user settings (such as ~/.claude/settings.json),\noutside this project. Change it later with /impeccable hooks on|off.\n";
+
+/// What a global install without a terminal or `-y` says instead of writing user settings.
+const USER_HOOK_SKIPPED: &str = "\nSkipped the design hook: for all your projects it is written into your agents'\nuser settings, outside this project, so it waits for a yes. Run this install at a\nterminal, or add -y to accept it.\n";
 
 /// Update's hook self-heal (triage E8, and the retired Cursor gate): repairs
 /// the manifests at `hook_root` against the skill at `skill_root`. In user
@@ -1387,6 +1402,33 @@ mod offline_install_tests {
         let (code, stdout, stderr) = run(fx, &[("IMPECCABLE_BUNDLE_PATH", &bundle)]);
         assert_eq!(code, 0, "seed install failed.\nstdout:\n{stdout}\nstderr:\n{stderr}");
         Some(format!("{}/.claude/skills/impeccable/SKILL.md", fx.project))
+    }
+
+    /// A local bundle with one skill, so install stays off the network.
+    fn local_bundle(fx: &Fixture) -> Option<String> {
+        let (os, arch) = platform_tag()?;
+        let bundle = format!("{}/bundle", fx.root);
+        let skill = format!("{bundle}/.claude/skills/impeccable");
+        std::fs::create_dir_all(format!("{skill}/scripts/bin/{os}-{arch}")).unwrap();
+        std::fs::write(format!("{skill}/SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n# impeccable\n").unwrap();
+        std::fs::write(format!("{skill}/scripts/bin/{os}-{arch}/impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+        Some(bundle)
+    }
+
+    #[test]
+    fn a_global_install_nobody_is_watching_leaves_the_agents_user_settings_alone() {
+        // Catches: a global install run without a terminal or -y writing the design hook into
+        // the agents' user settings, outside the project, with no one asked.
+        let fx = fixture("global-hook-unattended");
+        let Some(bundle) = local_bundle(&fx) else { return };
+        let home = fx.env["HOME"].clone();
+        std::fs::create_dir_all(format!("{home}/.claude")).unwrap();
+        let (code, stdout, stderr) =
+            run_args(&fx, &["install", "--providers=claude", "--scope=user"], &[("IMPECCABLE_BUNDLE_PATH", &bundle)]);
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stdout.contains("Skipped the design hook"), "{stdout}");
+        assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "user settings were written");
+        assert!(std::path::Path::new(&format!("{home}/.claude/skills/impeccable/SKILL.md")).exists(), "the chosen global skill install still happens");
     }
 
     #[test]

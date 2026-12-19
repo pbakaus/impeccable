@@ -240,7 +240,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let code = impeccable_account::run_logout(rest, io);
             // How we build needs a sign-in: session hooks go with it (Claude keeps its hook while Loop is connected).
             if code == 0 && rest.is_empty() {
-                crate::claude_session::remove_unused(io);
+                // Lines outside the project need a sign-in too: they come out with it, the Loop
+                // line staying only where that agent is still connected to Loop.
+                for file in crate::agent_files::remove_lines(io) {
+                    io.out(&format!("Took Impeccable's lines out of {}.\n", crate::agent_files::shown(&io.env, &file)));
+                }
                 crate::codex_session::remove(io);
             }
             code
@@ -313,6 +317,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "designer" => crate::designer::run(rest, io),
         "designer-hook" => crate::designer_hook::run(io),
         "switches" => crate::agent_block::run(rest, io),
+        "agent-files" => crate::agent_files::run(rest, io),
         // Hidden: the harness catalog Pristine mirrors (REN-3043).
         "harnesses" => crate::harness_catalog::run(rest, io),
         "agent-lines" => crate::agent_lines::run(rest, io),
@@ -373,6 +378,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 if let Some(on) = impeccable_account::switches::boot_choices(io, key.as_deref()) {
                     io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
                 }
+            }
+            // Writing outside the project waits for the person's answer; until then the agent asks.
+            if let Some(files) = crate::agent_files::pending_choice(io) {
+                io.env.insert(impeccable_context::context_cli::AGENT_FILES_ENV.into(), files);
             }
             // Account-served DESIGN.md fallback: only for signed-in users with `design:read`
             // and only when the resolved target repository has no local DESIGN.md.
@@ -780,6 +789,7 @@ const KNOWN_VERBS: &[&str] = &[
     "designer",
     "designer-hook",
     "switches",
+    "agent-files",
     "harnesses",
     "agent-lines",
     "switches-refresh",

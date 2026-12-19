@@ -115,6 +115,11 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     // Held through the writes below, so a `loop connect` finishing meanwhile can't be undone by
     // a connection list read before it.
     let Ok(_connect) = crate::loop_connect::connect_guard(io) else { return "skipped: loop connect is running" };
+    // Nothing outside the project is written until the person says yes (`agent-files on`);
+    // lines already there stay until they answer, and `agent-files off` takes them out.
+    if !crate::agent_files::allowed(&io.env) {
+        return "skipped: writing outside the project waits for your answer (impeccable agent-files)";
+    }
     let loop_agents = loop_connected_agents(io);
     for (agent, file) in agent_block::user_rule_files(io) {
         if !link.still_current() { return "skipped: not signed in"; }
@@ -128,7 +133,12 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
             on.retain(|id| *id != "loop");
         }
         match agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps))) {
-            Ok(wrote) => changed |= wrote,
+            Ok(wrote) => {
+                if wrote && !on.is_empty() {
+                    crate::agent_files::record(&io.env, &file, agent, "rule-block");
+                }
+                changed |= wrote
+            }
             Err(_) => return "skipped: a rule file couldn't be written",
         }
     }
@@ -136,7 +146,9 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     // Claude config folder we touch, then strip any legacy Impeccable block from its CLAUDE.md.
     for root in crate::claude_session::config_dirs(io) {
         if !link.still_current() { return "skipped: not signed in"; }
-        crate::claude_session::install_for(io, &root);
+        if crate::claude_session::install_for(io, &root) {
+            crate::agent_files::record(&io.env, &root.join("settings.json"), "Claude Code", "hook");
+        }
         if claude_user_hook_wired(io, &root) {
             if crate::loop_connect::migrate_claude_taste_to_hook(io, &root).is_err() {
                 return "skipped: a rule file couldn't be written";
@@ -151,7 +163,9 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         if link.still_current() {
             // Cursor isn't offered Loop (REN-3045): its rule holds the page's set without the Loop line.
             let without_loop: Vec<&str> = refs.iter().copied().filter(|id| crate::loop_connect::offered("cursor") || *id != "loop").collect();
-            let _ = agent_block::write_cursor(&cursor, &without_loop);
+            if agent_block::write_cursor(&cursor, &without_loop).unwrap_or(false) && !without_loop.is_empty() {
+                crate::agent_files::record(&io.env, &cursor, "Cursor", "rule-block");
+            }
         }
     }
     let next = json!({ "issuer": account.issuer, "fetchedAt": impeccable_account::session::now() });
@@ -287,6 +301,27 @@ mod tests {
         assert_eq!(super::file_set(&["use"], false, false), vec!["use"]);
         assert!(super::file_set(&["use"], true, false).is_empty());
     }
+}
+
+/// Takes the personal How we build lines out of every user-level rule file and Cursor's
+/// personal rule, keeping the Loop line only where a harness reading the file is still
+/// connected to Loop. Returns the files it changed.
+pub(crate) fn strip_personal_blocks(io: &Io) -> Vec<PathBuf> {
+    let loop_agents = loop_connected_agents(io);
+    let mut changed = Vec::new();
+    for (agent, file) in agent_block::user_rule_files(io) {
+        let keeps = keeps_loop_line(agent, &loop_agents) && loop_line_allowed(agent, true);
+        let on: Vec<&str> = if keeps { vec!["loop"] } else { Vec::new() };
+        if agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps))).unwrap_or(false) {
+            changed.push(file);
+        }
+    }
+    if let Some(cursor) = agent_block::cursor_personal_file(io) {
+        if agent_block::write_cursor(&cursor, &[]).unwrap_or(false) {
+            changed.push(cursor);
+        }
+    }
+    changed
 }
 
 /// Whether the rule file listed as `agent` may hold the Loop line, the page's switch included. GEMINI.md's only Loop

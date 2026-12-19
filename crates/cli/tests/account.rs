@@ -487,11 +487,70 @@ fn mcp_sends_the_project_header_on_every_proxied_request() {
 }
 
 #[test]
+fn nothing_is_written_outside_the_project_until_the_person_says_yes_and_logout_takes_it_out() {
+    // Catches: How we build lines written into other tools' user-level rule files without the
+    // person's yes, an unasked boot that doesn't say so, or a logout that leaves them behind.
+    let fake = Fake::start();
+    let mut env = fake.env("agent-files");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
+    let project = home.join("site");
+    std::fs::create_dir_all(&project).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&project).status().unwrap().success());
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    let codex_md = home.join(".codex/AGENTS.md");
+    std::fs::create_dir_all(codex_md.parent().unwrap()).unwrap();
+    std::fs::write(&codex_md, "# mine\n").unwrap();
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["taste","a11y"]}"#);
+    let run = |args: &[&str]| {
+        let out = impeccable(&env, args).current_dir(&project).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // Not asked yet: the refresh writes nothing there and says why, and the boot asks.
+    assert!(run(&["switches-refresh", "--now"]).starts_with("skipped: writing outside the project waits"));
+    assert_eq!(std::fs::read_to_string(&codex_md).unwrap(), "# mine\n");
+    assert!(!home.join(".claude/settings.json").exists());
+    let boot = run(&["context"]);
+    let ask = boot.lines().find(|l| l.starts_with("AGENT_FILES_CHOICE: ")).unwrap_or_else(|| panic!("{boot}"));
+    assert!(ask.contains("~/.codex/AGENTS.md (Codex)") && ask.contains("npx impeccable agent-files on"), "{ask}");
+
+    // Yes: the block is written and recorded, and the boot stops asking.
+    assert!(run(&["agent-files", "on"]).contains("may now add its lines"));
+    // `on` starts a refresh of its own; whichever runs first writes, the other finds it done.
+    let said = run(&["switches-refresh", "--now"]);
+    assert!(said == "synced\n" || said == "unchanged\n", "{said}");
+    assert!(std::fs::read_to_string(&codex_md).unwrap().contains("<!-- impeccable start -->"));
+    let listed = run(&["agent-files", "--json"]);
+    assert!(listed.contains(r#""agentFiles":"on""#) && listed.contains("AGENTS.md"), "{listed}");
+    assert!(!run(&["context"]).contains("AGENT_FILES_CHOICE"));
+
+    // Logout takes the lines out again, leaving the person's own bytes.
+    let out = run(&["logout"]);
+    assert!(out.contains("Took Impeccable's lines out of ~/.codex/AGENTS.md."), "{out}");
+    assert_eq!(std::fs::read_to_string(&codex_md).unwrap(), "# mine\n");
+}
+
+/// Records the person's yes to writes outside the project, as `impeccable agent-files on` does.
+fn allow_agent_files(env: &std::collections::HashMap<String, String>) {
+    let dir = std::path::Path::new(&env["HOME"]).join(".impeccable");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), "{\"agentFiles\": true}\n").unwrap();
+}
+
+#[test]
 fn the_pages_switches_reach_rule_files_and_file_edits_never_go_back() {
     // Catches (REN-2056): the page's personal switches never reaching the agent's rule
     // file, or a local file edit being sent back to the page.
     let fake = Fake::start();
     let mut env = fake.env("switch-sync");
+    allow_agent_files(&env);
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
     // Use the default ~/.impeccable home (Fake::env sets IMPECCABLE_HOME = HOME).
@@ -610,6 +669,7 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
     // being sent as "every switch off".
     let fake = Fake::start();
     let mut env = fake.env("switch-sync-two");
+    allow_agent_files(&env);
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
     let project = home.join("site");
@@ -667,6 +727,7 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
 fn unchanged_switches_refresh_old_wording_without_posting() {
     let fake = Fake::start();
     let env = fake.env("switch-sync-wording");
+    allow_agent_files(&env);
     let home = std::path::PathBuf::from(&env["HOME"]);
     let mut child = impeccable(&env, &["login", "--no-browser"])
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -705,6 +766,7 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
     // ~/.config/opencode/AGENTS.md instead of piggybacking on ~/.claude/CLAUDE.md.
     let fake = Fake::start();
     let mut env = fake.env("switch-harnesses");
+    allow_agent_files(&env);
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
     let project = home.join("site");
@@ -763,6 +825,7 @@ fn an_agent_installed_after_the_first_sync_gets_the_saved_set_and_sends_nothing(
     // "every switch off" and sent to the page, wiping the person's switches everywhere.
     let fake = Fake::start();
     let mut env = fake.env("switch-new-agent");
+    allow_agent_files(&env);
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
     let project = home.join("site");
@@ -829,6 +892,7 @@ fn cursor_gets_personal_switches_in_an_untracked_rule_git_ignores_and_never_in_a
     // rule the team committed.
     let fake = Fake::start();
     let mut env = fake.env("switch-cursor");
+    allow_agent_files(&env);
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
     let project = home.join("site");
@@ -1456,6 +1520,7 @@ fn gemini_md_gets_the_loop_line_once_antigravity_is_connected() {
     // line there exactly while Antigravity is connected (`switch_sync::keeps_loop_line`, REN-2509).
     let fake = Fake::start();
     let mut env = fake.env("switch-antigravity");
+    allow_agent_files(&env);
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
     // Use the default ~/.impeccable home (Fake::env sets IMPECCABLE_HOME = HOME).
