@@ -104,10 +104,12 @@ pub(crate) fn candidates(io: &Io) -> Vec<(String, PathBuf)> {
 pub(crate) fn shown(env: &impeccable_context::util::Env, path: &Path) -> String {
     let home = impeccable_context::util::homedir(env);
     let s = path.to_string_lossy().into_owned();
-    match s.strip_prefix(home.as_str()) {
+    // Forward slashes everywhere, so the question reads the same on every system.
+    let shown = match s.strip_prefix(home.as_str()) {
         Some(rest) if !home.is_empty() && (rest.starts_with('/') || rest.starts_with('\\')) => format!("~{rest}"),
         _ => s,
-    }
+    };
+    shown.replace('\\', "/")
 }
 
 /// The files the question names, each as `` `~/path` (Agent) ``, joined with `; `. A path
@@ -155,9 +157,14 @@ pub(crate) struct Removal {
 /// switch-sync lock so a refresh can't write behind it; the ledger keeps every entry whose
 /// removal failed, and the hooks still wired for Loop.
 pub(crate) fn remove_lines(io: &mut Io) -> Removal {
-    let _lock = crate::switch_sync::hold_lock(io);
+    let lock = crate::switch_sync::hold_lock(io);
     let mut changed = Vec::new();
     let mut failed = Vec::new();
+    // A refresh still running after the wait could write behind this cleanup: clean anyway,
+    // but say so, so the person runs it again rather than taking it as done.
+    if lock.is_none() && impeccable_account::config::Account::from_env(&io.env).is_ok() {
+        failed.push((ledger_path(&io.env), "a refresh was still running, so run `impeccable agent-files off` again".to_string()));
+    }
     let mut visited: Vec<PathBuf> = Vec::new();
     for (file, result) in crate::switch_sync::strip_personal_blocks(io) {
         match result {
@@ -193,8 +200,25 @@ pub(crate) fn remove_lines(io: &mut Io) -> Removal {
             Err(e) => failed.push((path.clone(), e.to_string())),
         }
     }
+    // The hook files, as they were, so a hook taken out is named like a rule file.
+    let mut hook_files: Vec<PathBuf> = crate::claude_session::config_dirs(io).into_iter().map(|r| r.join("settings.json")).collect();
+    if let Some((_, root)) = crate::loop_connect::codex(io) {
+        hook_files.push(root.join("hooks.json"));
+    }
+    let before: Vec<Option<Vec<u8>>> = hook_files.iter().map(|p| std::fs::read(p).ok()).collect();
     crate::claude_session::remove_unused(io);
     crate::codex_session::remove(io);
+    // Codex's removal keeps its own errors to itself: check the hook really went.
+    if let Some((_, root)) = crate::loop_connect::codex(io) {
+        if root.join("hooks.json").exists() && crate::codex_session::still_installed(&root) {
+            failed.push((root.join("hooks.json"), "the Codex session hook is still there".to_string()));
+        }
+    }
+    for (path, was) in hook_files.iter().zip(before) {
+        if was.is_some() && std::fs::read(path).ok() != was && !changed.contains(path) {
+            changed.push(path.clone());
+        }
+    }
     let kept: Vec<(PathBuf, String, String)> = ledger
         .into_iter()
         .filter(|(p, _, k)| {

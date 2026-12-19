@@ -55,6 +55,12 @@ fn our_hooks(v: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// Whether Codex's `hooks.json` under `root` still holds our session hook. An unreadable file
+/// counts as holding it, so a cleanup that couldn't look is never reported as done.
+pub(crate) fn still_installed(root: &Path) -> bool {
+    read(&root.join("hooks.json")).map_or(true, |v| !our_hooks(&v).is_empty())
+}
+
 /// Our `SessionStart` entry in `hooks.json`, written or taken out; every other entry stays.
 pub(crate) fn set(root: &Path, command: Option<&str>) -> Result<bool, String> {
     let path = root.join("hooks.json");

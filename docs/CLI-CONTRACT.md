@@ -3347,8 +3347,10 @@ Cursor's rule (keeping the Loop line only where that agent is still connected to
 Loop), then any other rule file the ledger names (a link to another file is left
 alone and reported), removes the Claude Code and Codex session hooks (Claude's
 stays where Loop needs it), all under the switch-sync lock so a refresh can't
-write behind it. It names each file it changed; a file it couldn't change is named
-on stderr, stays in the ledger, and makes the exit code 1. Anything else
+write behind it. It names each file it changed, hook files included (paths shown with forward slashes
+everywhere); a file it couldn't change is named on stderr, stays in the ledger, and
+makes the exit code 1. So does a Codex session hook still there after its removal, and
+a refresh that still held the lock after 15 s (the cleanup runs anyway and asks for a rerun). Anything else
 prints `Usage: impeccable agent-files [on|off|ask|list] [--json]` to stderr, exit 2.
 
 `logout` (no arguments, signed out with exit 0) does the same removal as `off`
