@@ -1376,6 +1376,34 @@ struct PublishedStudio {
     url: String,
     started_as: Option<u64>,
     workspace: Option<Value>,
+    /// Attached to a `loop.answer` reply that hasn't reached the agent yet: no other answer may attach it meanwhile.
+    claimed: bool,
+}
+
+/// A published Studio artifact one `loop.answer` reply carries: [`Claim::delivered`] once the reply reached the
+/// agent, which consumes it. Any other end (the call timed out, the write failed, the session closed with the reply
+/// unsent) drops the claim, which leaves the artifact for the next answer.
+pub struct Claim {
+    watching: std::sync::Arc<Watching>,
+    token: Option<u64>,
+}
+
+impl Claim {
+    pub fn delivered(mut self) {
+        if let Some(token) = self.token.take() {
+            self.watching.consume_studio_artifact(token);
+        }
+    }
+
+    pub fn undelivered(self) {}
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            self.watching.release_studio_artifact(token);
+        }
+    }
 }
 
 /// Shared publish claim for eager rounds so a ready re-post never duplicates an in-flight or completed deferred publish.
@@ -1578,35 +1606,39 @@ impl Watching {
         };
         let deadline = std::time::Instant::now() + settle;
         loop {
-            if let Some(pos) = inner.rounds.iter().rposition(same_slot) {
-                match &inner.rounds[pos].studio {
-                    StudioState::Done(Some(pub_art)) => {
-                        if inner.rounds[pos].content_fingerprint.as_deref() == Some(content_fingerprint) {
-                            return EagerStudio::Reuse(inner.rounds[pos].token, pub_art.id.clone(), pub_art.url.clone());
-                        }
-                        // Content was rewritten since the earlier artifact: fall through to publish fresh.
-                    }
-                    StudioState::Publishing => {
-                        let fp_matches_or_unknown = inner.rounds[pos]
-                            .content_fingerprint
-                            .as_deref()
-                            .is_none_or(|fp| fp == content_fingerprint);
-                        if fp_matches_or_unknown {
-                            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                            if !remaining.is_zero() {
-                                let (guard, _) = self.changed.wait_timeout(inner, remaining).unwrap_or_else(|e| e.into_inner());
-                                inner = guard;
-                                continue;
-                            }
-                            // Another publish is still running past settle: skip rather than creating a duplicate.
-                            return EagerStudio::Skip;
-                        }
-                    }
-                    StudioState::Pending(_) => {
-                        // Cancel pending deferred publish so the eager path publishes once and late watchers don't duplicate.
-                        inner.rounds[pos].studio = StudioState::None;
-                    }
-                    StudioState::None | StudioState::Done(None) => {}
+            // Every record for the slot, newest first: content published or publishing in an older record (X, then
+            // Y, then X again while both publish) is the same content, so it is reused or waited for, never
+            // published twice.
+            let slots: Vec<usize> = (0..inner.rounds.len()).rev().filter(|&i| same_slot(&inner.rounds[i])).collect();
+            let done = slots.iter().copied().find(|&i| {
+                matches!(inner.rounds[i].studio, StudioState::Done(Some(_)))
+                    && inner.rounds[i].content_fingerprint.as_deref() == Some(content_fingerprint)
+            });
+            if let Some(pos) = done {
+                if let StudioState::Done(Some(pub_art)) = &inner.rounds[pos].studio {
+                    return EagerStudio::Reuse(inner.rounds[pos].token, pub_art.id.clone(), pub_art.url.clone());
+                }
+            }
+            // A publish still running with this content in any record, or a deferred one (content not known until
+            // it finishes) in the newest record. An older deferred publish is not waited on: newer content has
+            // superseded it, and a stalled one must not hold every later repost back.
+            let publishing = |i: usize| matches!(inner.rounds[i].studio, StudioState::Publishing);
+            let in_flight = slots.iter().any(|&i| publishing(i) && inner.rounds[i].content_fingerprint.as_deref() == Some(content_fingerprint))
+                || slots.first().is_some_and(|&i| publishing(i) && inner.rounds[i].content_fingerprint.is_none());
+            if in_flight {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if !remaining.is_zero() {
+                    let (guard, _) = self.changed.wait_timeout(inner, remaining).unwrap_or_else(|e| e.into_inner());
+                    inner = guard;
+                    continue;
+                }
+                // Another publish is still running past settle: skip rather than creating a duplicate.
+                return EagerStudio::Skip;
+            }
+            // Cancel pending deferred publishes so the eager path publishes once and late watchers don't duplicate.
+            for &i in &slots {
+                if matches!(inner.rounds[i].studio, StudioState::Pending(_)) {
+                    inner.rounds[i].studio = StudioState::None;
                 }
             }
             break;
@@ -1679,7 +1711,8 @@ impl Watching {
                     if let Some(fp) = content_fingerprint {
                         inner.rounds[pos].content_fingerprint = Some(fp);
                     }
-                    inner.rounds[pos].studio = StudioState::Done(Some(PublishedStudio { id, url, started_as, workspace }));
+                    inner.rounds[pos].studio =
+                        StudioState::Done(Some(PublishedStudio { id, url, started_as, workspace, claimed: false }));
                     let completed = inner.rounds.iter().filter(|r| matches!(r.studio, StudioState::Done(_))).count();
                     if completed > MAX_COMPLETED_STUDIO {
                         if let Some(old) = inner.rounds.iter().position(|r| matches!(r.studio, StudioState::Done(_))) {
@@ -1695,11 +1728,12 @@ impl Watching {
         }
     }
 
-    /// Look up the published Studio artifact `(token, id, url)` for a scoped `loop.answer` matching `card_id` or
+    /// Claim the published Studio artifact `(token, id, url)` for a scoped `loop.answer` matching `card_id` or
     /// `question_key` under `current_login` and exact `workspace` equality, waiting up to `settle` if publication is
-    /// currently in flight. Does NOT remove the entry: call [`consume_studio_artifact`] only after attaching succeeds.
+    /// currently in flight. The claim is atomic: until it is consumed ([`consume_studio_artifact`], once the reply
+    /// carrying it reached the agent) or released ([`release_studio_artifact`]), no other answer gets it.
     /// Never matches an unscoped `(None, None)` call, mismatched workspace, or different identity.
-    pub fn peek_studio_artifact(
+    pub fn claim_studio_artifact(
         &self,
         card_id: Option<&str>,
         question_key: Option<&str>,
@@ -1726,11 +1760,12 @@ impl Watching {
         let deadline = std::time::Instant::now() + settle;
         loop {
             let pos = inner.rounds.iter().position(|r| r.token == token)?;
-            match &inner.rounds[pos].studio {
+            match &mut inner.rounds[pos].studio {
                 StudioState::Done(Some(pub_art)) => {
-                    if pub_art.started_as != current_login || pub_art.workspace.as_ref() != workspace {
+                    if pub_art.claimed || pub_art.started_as != current_login || pub_art.workspace.as_ref() != workspace {
                         return None;
                     }
+                    pub_art.claimed = true;
                     return Some((token, pub_art.id.clone(), pub_art.url.clone()));
                 }
                 StudioState::Done(None) | StudioState::None | StudioState::Pending(_) => return None,
@@ -1752,6 +1787,66 @@ impl Watching {
         if let Some(pos) = inner.rounds.iter().position(|r| r.token == token && matches!(r.studio, StudioState::Done(Some(_)))) {
             inner.rounds.remove(pos);
             self.changed.notify_all();
+        }
+    }
+
+    /// [`claim_studio_artifact`] as a [`Claim`] that settles itself with the reply's delivery.
+    pub fn claim(
+        self: &std::sync::Arc<Self>,
+        card_id: Option<&str>,
+        question_key: Option<&str>,
+        workspace: Option<&Value>,
+        current_login: Option<u64>,
+        settle: std::time::Duration,
+    ) -> Option<(Claim, String, String)> {
+        let (token, id, url) = self.claim_studio_artifact(card_id, question_key, workspace, current_login, settle)?;
+        Some((Claim { watching: self.clone(), token: Some(token) }, id, url))
+    }
+
+    /// Give a claimed Studio artifact back when the reply carrying it never reached the agent, so the next
+    /// `loop.answer` attaches it.
+    pub fn release_studio_artifact(&self, token: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = inner.rounds.iter_mut().find(|r| r.token == token) {
+            if let StudioState::Done(Some(pub_art)) = &mut r.studio {
+                pub_art.claimed = false;
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    /// A deferred publish in flight for a slot, its content not known until it finishes (what a late-picture round's
+    /// final shot starts).
+    #[cfg(test)]
+    fn deferred_publishing_for_test(&self, question_key: &str, payload: &str, look_ids: &[String], started_as: Option<u64>) -> u64 {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.next += 1;
+        let token = inner.next;
+        inner.rounds.push(Tracked {
+            token,
+            card_id: None,
+            question_key: Some(question_key.into()),
+            payload: payload.into(),
+            folder_pin: None,
+            expected_look_ids: look_ids.to_vec(),
+            content_fingerprint: None,
+            started_as,
+            workspace: None,
+            looks: Vec::new(),
+            reported_unscoped: false,
+            studio: StudioState::Publishing,
+        });
+        token
+    }
+
+    /// A newer finished-but-empty record for the slot with known content (a later post of other content).
+    #[cfg(test)]
+    fn mark_newer_for_test(&self, question_key: &str, payload: &str, look_ids: &[String], started_as: Option<u64>, fp: &str) {
+        let token = self.deferred_publishing_for_test(question_key, payload, look_ids, started_as);
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = inner.rounds.iter_mut().find(|r| r.token == token) {
+            r.content_fingerprint = Some(fp.into());
+            r.studio = StudioState::None;
         }
     }
 
@@ -2913,26 +3008,88 @@ mod tests {
             watch.finish_studio(t2, None, None);
 
             // Item B: unscoped answer, missing workspace (no wildcard!), wrong workspace, and wrong login all return None.
-            assert!(watch.peek_studio_artifact(None, None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO).is_none());
-            assert!(watch.peek_studio_artifact(Some("card-1"), None, None, Some(1), std::time::Duration::ZERO).is_none());
-            assert!(watch.peek_studio_artifact(Some("card-1"), None, Some(&json!("other")), Some(1), std::time::Duration::ZERO).is_none());
-            assert!(watch.peek_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(2), std::time::Duration::ZERO).is_none());
+            assert!(watch.claim_studio_artifact(None, None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO).is_none());
+            assert!(watch.claim_studio_artifact(Some("card-1"), None, None, Some(1), std::time::Duration::ZERO).is_none());
+            assert!(watch.claim_studio_artifact(Some("card-1"), None, Some(&json!("other")), Some(1), std::time::Duration::ZERO).is_none());
+            assert!(watch.claim_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(2), std::time::Duration::ZERO).is_none());
 
-            // Item F: peek does NOT consume on error replies; consume only removes after successful attach.
-            let (tok, aid, aurl) = watch
-                .peek_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO)
-                .expect("matching scoped peek succeeds");
+            // Item F: a claim is not consumed; an error reply releases it, and consume removes it only after delivery.
+            let claim = |w: &Watching| w.claim_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO);
+            let (tok, aid, aurl) = claim(&watch).expect("matching scoped claim succeeds");
             assert_eq!((aid.as_str(), aurl.as_str()), ("art-9", "https://app.impeccable.style/app/-/artifacts/art-9"));
+            // Catches: two concurrent answers both attaching the same artifact before either consumes it.
+            assert!(claim(&watch).is_none(), "a claimed artifact is not handed to a second answer");
             let mut err_reply = json!({ "jsonrpc": "2.0", "id": 1, "result": { "isError": true, "content": [{ "type": "text", "text": "err" }] } });
             assert!(!attach_artifact_to_reply(&mut err_reply, &aid, &aurl));
-            // Still present after error reply!
-            assert!(watch.peek_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO).is_some());
+            watch.release_studio_artifact(tok);
+            // Still present after the error reply gave it back.
+            let (tok, aid, aurl) = claim(&watch).expect("released artifact can be claimed again");
             let mut ok_reply = json!({ "jsonrpc": "2.0", "id": 2, "result": { "content": [{ "type": "text", "text": "{\"items\":[]}" }] } });
             assert!(attach_artifact_to_reply(&mut ok_reply, &aid, &aurl));
             watch.consume_studio_artifact(tok);
-            assert!(watch.peek_studio_artifact(Some("card-1"), None, Some(&json!("acme")), Some(1), std::time::Duration::ZERO).is_none());
+            assert!(claim(&watch).is_none());
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eager_publish_dedupes_across_every_record_for_the_slot() {
+        // Catches: publishing content X, then Y, then X again while both are still publishing claimed a second X
+        // publish, because only the newest record for the slot was checked.
+        let watch = Watching::default();
+        let ids = ["a".to_string()];
+        let eager = |fp: &str| {
+            watch.begin_or_reuse_eager(Some("qk"), "round/payload.json", None, &ids, fp, Some(1), None, std::time::Duration::ZERO)
+        };
+        let EagerStudio::Publish(x) = eager("fp-x") else { panic!("first X publishes") };
+        let EagerStudio::Publish(y) = eager("fp-y") else { panic!("Y is new content and publishes") };
+        assert_eq!(eager("fp-x"), EagerStudio::Skip, "X is still publishing in an older record");
+        // X finished: a third X reuses it even though Y is the newer record.
+        watch.finish_studio(x, Some(("art-x".into(), "https://app.impeccable.style/a/x".into())), Some("fp-x".into()));
+        assert_eq!(eager("fp-x"), EagerStudio::Reuse(x, "art-x".into(), "https://app.impeccable.style/a/x".into()));
+        // New content Z is still published fresh.
+        let EagerStudio::Publish(z) = eager("fp-z") else { panic!("Z is new content") };
+        watch.finish_studio(y, None, None);
+        watch.finish_studio(z, None, None);
+
+        // A deferred publish (content not known until it finishes) is waited on while it is the newest record...
+        let late = Watching::default();
+        late.deferred_publishing_for_test("qk", "round/payload.json", &ids, Some(1));
+        let eager_late = |fp: &str| {
+            late.begin_or_reuse_eager(Some("qk"), "round/payload.json", None, &ids, fp, Some(1), None, std::time::Duration::ZERO)
+        };
+        assert_eq!(eager_late("fp-x"), EagerStudio::Skip, "the newest record's deferred publish may be this content");
+        // ...but a stalled one that newer content superseded never holds a changed repost back (an older record with
+        // unknown content is not a match).
+        let late = Watching::default();
+        let _stalled = late.deferred_publishing_for_test("qk", "round/payload.json", &ids, Some(1));
+        late.mark_newer_for_test("qk", "round/payload.json", &ids, Some(1), "fp-x");
+        let eager_late = |fp: &str| {
+            late.begin_or_reuse_eager(Some("qk"), "round/payload.json", None, &ids, fp, Some(1), None, std::time::Duration::ZERO)
+        };
+        assert!(matches!(eager_late("fp-y"), EagerStudio::Publish(_)), "a stalled older deferred publish must not block");
+    }
+
+    #[test]
+    fn a_claim_settles_with_the_replys_delivery() {
+        // Catches: a worker finishing after its `loop.answer` timed out consuming the artifact, so no answer ever
+        // carried it.
+        let watch = std::sync::Arc::new(Watching::default());
+        let EagerStudio::Publish(tok) =
+            watch.begin_or_reuse_eager(Some("qk"), "p.json", None, &[], "fp", Some(1), None, std::time::Duration::ZERO)
+        else {
+            panic!("publishes")
+        };
+        watch.finish_studio(tok, Some(("art".into(), "https://app.impeccable.style/a".into())), Some("fp".into()));
+        let take = || watch.claim(None, Some("qk"), None, Some(1), std::time::Duration::ZERO);
+        let (lost, _, _) = take().expect("published");
+        lost.undelivered();
+        // A claim dropped unsettled (a reply left unsent when the session closed) gives it back too.
+        drop(take().expect("given back"));
+        let (sent, id, _) = take().expect("an undelivered reply gives the artifact back");
+        assert_eq!(id, "art");
+        sent.delivered();
+        assert!(take().is_none(), "a delivered reply consumes it");
     }
 }
