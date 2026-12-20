@@ -389,6 +389,12 @@ fn save_for_subject(account: &Account, subject: &str, kinds: &[Kind]) -> Result<
     save_with_meta(account, subject, kinds, &[], &StoredMeta::default())
 }
 
+/// Whether a choice can be recorded for the stored sign-in: it is signed in and names its account
+/// (a subject). [`set_explicit_for_signed_in`] saves nothing otherwise.
+pub fn can_record_choice(io: &Io) -> bool {
+    Account::from_env(&io.env).is_ok_and(|a| active_subject_identity(&a).is_some())
+}
+
 /// Whether this machine holds a sign-in (the stored state only: no Keychain prompt, no network).
 pub fn signed_in(io: &Io) -> bool {
     Account::from_env(&io.env).is_ok_and(|a| is_signed_in(&a))

@@ -2350,6 +2350,10 @@ fn login_records_the_answers_a_person_gave_their_agent_and_signs_in_to_nothing()
     let (code, out, err) = record(&["--setup-report", "yes"]);
     assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
     assert!(err.contains("needs a sign-in"), "{err}");
+    // Given together, a refused setup answer records the other one neither.
+    let (code, _, err) = record(&["--agent-files", "yes", "--setup-report", "yes"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(!config().contains("agentFiles"), "the agent-files answer was saved beside a refused one: {}", config());
     // Only the person's yes or no, and nothing beside the answers.
     for bad in [&["--agent-files", "sure"][..], &["--agent-files"][..], &["--agent-files", "no", "--no-browser"][..]] {
         let (code, out, _) = record(bad);

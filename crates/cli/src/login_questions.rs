@@ -104,6 +104,11 @@ pub(crate) fn record(args: &[String], io: &mut Io) -> Option<i32> {
             }
         });
     }
+    // Checked before anything is saved, so a refused setup answer records nothing at all.
+    if setup.is_some() && !impeccable_account::uploads::can_record_choice(io) {
+        io.err("The setup report answer needs a sign-in to your Impeccable account: run impeccable login first. Nothing was recorded.\n");
+        return Some(1);
+    }
     let mut code = 0;
     if let Some(yes) = files {
         match crate::agent_consent::record(io, yes) {
@@ -116,10 +121,6 @@ pub(crate) fn record(args: &[String], io: &mut Io) -> Option<i32> {
         }
     }
     if let Some(yes) = setup {
-        if !impeccable_account::sign_in_recorded(io) {
-            io.err("The setup report answer needs a sign-in: run impeccable login first.\n");
-            return Some(1);
-        }
         match impeccable_account::uploads::set_explicit_for_signed_in(io, Kind::Setup, yes) {
             Ok(()) if yes => {
                 // The first report goes now rather than after the next sign-in.

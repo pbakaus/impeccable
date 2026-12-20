@@ -3432,8 +3432,12 @@ With nothing open it prints no block.
 `login --agent-files yes|no` and `login --setup-report yes|no` (either or both)
 record the answer and sign in to nothing:
 - `--agent-files yes` also adds the session lines now, for a recorded
-  production or staging sign-in, as the terminal question's yes does.
-- `--setup-report` needs a sign-in, and syncs the choice to the account.
+  production or staging sign-in, as the terminal question's yes does. It
+  installs the Claude Code and Codex hooks and starts the switch sync, which
+  writes the block for agents without a hook.
+- `--setup-report` needs a sign-in that names its account. Without one it
+  exits 1 and records nothing, including an `--agent-files` answer given with
+  it. A yes syncs the choice to the account and schedules the first report.
 - Each prints one `Saved: ...` line on stderr.
 - A value other than `yes` or `no`, or any other option beside them, exits 2
   and records nothing.

@@ -104,6 +104,9 @@ pub(crate) fn record(io: &mut Io, yes: bool) -> Result<(), String> {
     if yes && impeccable_account::sign_in_recorded(io) && crate::loop_connect::known_account(io) && !crate::install_sign_in::own_home(&io.env) {
         crate::claude_session::install_all(io);
         crate::codex_session::install(io);
+        // Agents without a session hook (Gemini CLI, Copilot, opencode) get their lines from the
+        // switch sync, which now has the yes: start it rather than wait for the next boot.
+        crate::setup_report::spawn_refresh(io, "switches-refresh");
     }
     Ok(())
 }
