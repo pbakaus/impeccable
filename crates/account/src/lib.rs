@@ -440,9 +440,6 @@ pub fn scope_offered(account: &config::Account, scope: &str, within: std::time::
     stale_grant::offers_checked(account, scope, within)
 }
 
-/// Whether an active sign-in is recorded on this machine and lacks `taste:read`
-/// (pure local state read: no network, no Keychain prompt). Returns `false` when
-/// signed out or when the current sign-in already holds `taste:read`.
 /// Whether a sign-in to another account service is recorded in this Impeccable home: production
 /// while staging signs out, say. Their agents' lines are the same, so a sign-out leaves them while
 /// the other sign-in stands. Files only.
@@ -459,6 +456,9 @@ pub fn other_sign_in_recorded(io: &Io) -> bool {
     })
 }
 
+/// Whether an active sign-in is recorded on this machine and lacks `taste:read`
+/// (pure local state read: no network, no Keychain prompt). Returns `false` when
+/// signed out or when the current sign-in already holds `taste:read`.
 pub fn sign_in_lacks_taste_read(io: &Io) -> bool {
     Account::from_env(&io.env).ok().is_some_and(|account| {
         store::Store::new(&account)
