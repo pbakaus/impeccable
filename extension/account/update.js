@@ -38,3 +38,22 @@ export function keptNewer(kept, { issuer, now, every, version, site }) {
   if (kept?.issuer !== issuer || !(now - kept.at < every)) return undefined;
   return newerFrom(kept.latest, version, site, issuer);
 }
+
+/**
+ * Ask `/extension/v1/latest` at most once per `every` ms per server. Any HTTP response — including non-ok answers such
+ * as 404 or 5xx — records the cooldown timestamp so installs never loop on a missing or failing endpoint; a non-ok or
+ * unreachable check still keeps the last known answer.
+ */
+export async function checkNewer({ issuer, site, version, every, now = () => Date.now(), fetch: load = fetch, read, write }) {
+  const kept = await read().catch(() => null);
+  const ours = kept?.issuer === issuer ? kept : null;
+  const said = (latest) => newerFrom(latest, version, site, issuer);
+  const fresh = keptNewer(ours, { issuer, now: now(), every, version, site });
+  if (fresh !== undefined) return fresh;
+  const res = await load(`${issuer}/extension/v1/latest`, { credentials: 'omit' }).catch(() => null);
+  if (!res) return ours ? said(ours.latest) : null;
+  const body = res.ok ? await res.json().catch(() => null) : null;
+  const latest = body ?? ours?.latest ?? null;
+  await write({ issuer, at: now(), latest }).catch(() => undefined);
+  return said(latest);
+}

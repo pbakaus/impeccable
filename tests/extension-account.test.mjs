@@ -590,7 +590,7 @@ describe('account session', () => {
 // A copy loaded from the app's download, which Chrome doesn't update: told when a newer one is out, and sent only to a
 // page of our own.
 describe('a newer version for a copy Chrome won’t update', async () => {
-  const { keptNewer, newerFrom } = await import('../extension/account/update.js');
+  const { checkNewer, keptNewer, newerFrom } = await import('../extension/account/update.js');
   const SITE = 'https://impeccable.reviews';
   const API = 'https://api.impeccable.style';
   // As the server sends it: both links on the account's app host, the issuer's pair.
@@ -618,6 +618,65 @@ describe('a newer version for a copy Chrome won’t update', async () => {
     assert.equal(newerFrom({ ...latest, page: 'https://evil.example/steps', url: 'https://evil.example/x.zip' }, '1.0', SITE, API), null, 'never off our own hosts');
     assert.equal(newerFrom({ ...latest, version: '2.0 beta' }, '1.0', SITE, API), null, 'a version that isn’t one');
     assert.equal(newerFrom(null, '1.0', SITE, API), null);
+  });
+
+  it('caches the cooldown on non-ok HTTP answers so a missing or failing endpoint is not polled repeatedly', async () => {
+    const EVERY = 6 * 3600_000;
+    let clock = 1000;
+    let stored = null;
+    let calls = 0;
+    let reply = () => json(404, { error: 'not published' });
+    const check = () => checkNewer({
+      issuer: API,
+      site: SITE,
+      version: '1.5.6',
+      every: EVERY,
+      now: () => clock,
+      fetch: async () => { calls += 1; return reply(); },
+      read: async () => stored,
+      write: async (entry) => { stored = entry; },
+    });
+
+    assert.equal(await check(), null);
+    assert.equal(calls, 1);
+    assert.deepEqual(stored, { issuer: API, at: 1000, latest: null });
+
+    // Within the 6-hour cooldown, no second request goes out.
+    clock += 60_000;
+    assert.equal(await check(), null);
+    assert.equal(calls, 1, '404 caches cooldown for six hours');
+
+    // Once the cooldown expires, a published update is picked up.
+    clock += EVERY;
+    reply = () => json(200, { version: '1.5.7', url: `${APP}/app/-/extension/download` });
+    assert.deepEqual(await check(), { version: '1.5.7', link: `${APP}/app/-/extension/download` });
+    assert.equal(calls, 2);
+
+    // A later 500 after cooldown keeps the last known answer and engages cooldown again.
+    clock += EVERY;
+    reply = () => json(500, { error: 'boom' });
+    assert.deepEqual(await check(), { version: '1.5.7', link: `${APP}/app/-/extension/download` });
+    assert.equal(calls, 3);
+    clock += 60_000;
+    assert.deepEqual(await check(), { version: '1.5.7', link: `${APP}/app/-/extension/download` });
+    assert.equal(calls, 3, '500 also engages six-hour cooldown');
+
+    // An explicit 200 { version: null } clears a stale update notice and engages cooldown.
+    clock += EVERY;
+    reply = () => json(200, { version: null });
+    assert.equal(await check(), null);
+    assert.equal(calls, 4);
+    assert.deepEqual(stored, { issuer: API, at: clock, latest: { version: null } });
+
+    // Network failure (no HTTP response) does not lock out retries for six hours.
+    clock += EVERY;
+    reply = () => { throw new TypeError('offline'); };
+    assert.equal(await check(), null);
+    assert.equal(calls, 5);
+    clock += 60_000;
+    reply = () => json(200, { version: '1.5.8', url: `${APP}/app/-/extension/download` });
+    assert.deepEqual(await check(), { version: '1.5.8', link: `${APP}/app/-/extension/download` });
+    assert.equal(calls, 6);
   });
 });
 
