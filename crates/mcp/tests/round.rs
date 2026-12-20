@@ -723,6 +723,8 @@ struct StudioService {
     sign_out_on_reserve: bool,
     switch_login_after_create: Option<u64>,
     fail_answer_once: Mutex<bool>,
+    /// The next `loop.answer` takes this long, past a short call limit.
+    slow_answer_once: Mutex<Option<Duration>>,
     login: Mutex<Option<u64>>,
     sign_in_count: Mutex<usize>,
     calls: Mutex<Vec<Value>>,
@@ -743,6 +745,7 @@ impl StudioService {
             sign_out_on_reserve: false,
             switch_login_after_create: None,
             fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
             login: Mutex::new(Some(1)),
             sign_in_count: Mutex::new(0),
             calls: Mutex::new(Vec::new()),
@@ -763,6 +766,7 @@ impl StudioService {
             sign_out_on_reserve: false,
             switch_login_after_create: None,
             fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
             login: Mutex::new(Some(1)),
             sign_in_count: Mutex::new(0),
             calls: Mutex::new(Vec::new()),
@@ -835,6 +839,10 @@ impl Upstream for StudioService {
                         json!({ "content": [{ "type": "text", "text": json!({ "id": args["id"], "ok": true }).to_string() }] })
                     }
                     Some("loop.answer") => {
+                        let slow = self.slow_answer_once.lock().unwrap().take();
+                        if let Some(wait) = slow {
+                            std::thread::sleep(wait);
+                        }
                         let mut fail = self.fail_answer_once.lock().unwrap();
                         if *fail {
                             *fail = false;
@@ -939,6 +947,49 @@ fn ready_html_round_publishes_studio_artifact_and_links_it_from_loop_card() {
     let notes = loop_post["arguments"]["notes"].as_str().unwrap();
     assert!(notes.contains("[Open interactive preview in Studio](https://app.impeccable.style/app/-/artifacts/art-42)"), "{notes}");
     assert_eq!(loop_post["arguments"]["interaction"]["kind"], "looks");
+
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_timed_out_answer_leaves_the_studio_link_for_the_next_one() {
+    // Catches: a `loop.answer` the session already timed out (the agent was told to try again) still consuming the
+    // round's Studio artifact when its worker finished later, so no answer ever carried the link.
+    let dir = project("studio-timeout");
+    let decision = dir.join(".impeccable/mocks/decision");
+    std::fs::create_dir_all(&decision).unwrap();
+    std::fs::write(decision.join("a.png"), b"png-a").unwrap();
+    std::fs::write(decision.join("b.png"), b"png-b").unwrap();
+    std::fs::write(decision.join("a.html"), "<!doctype html><body><h1>A</h1></body>").unwrap();
+    std::fs::write(decision.join("b.html"), "<!doctype html><body><h1>B</h1></body>").unwrap();
+    write_payload_older(&decision, json!({
+        "title": "Pick a direction",
+        "options": [
+            { "id": "editorial", "label": "Editorial", "thesis": "Broadsheet calm.", "picture": "a.png", "html": "a.html" },
+            { "id": "atelier", "label": "Atelier", "thesis": "Tactile studio.", "picture": "b.png", "html": "b.html" }
+        ]
+    }));
+    let service = StudioService::new(true, false);
+    let limits = Limits { call: Duration::from_millis(800), ..Limits::default() };
+    let session = Interactive::start(service.clone(), &dir, limits);
+    session.send(tools_list(1));
+    let posted = session.send(post(2, json!({ "round": ".impeccable/mocks/decision/payload.json", "workspace": "acme", "from": "claude" })));
+    assert_ne!(posted["result"]["isError"], true, "{posted}");
+
+    *service.slow_answer_once.lock().unwrap() = Some(Duration::from_millis(2000));
+    let timed_out = session.send(answer_call(3, json!({ "id": "card-1", "workspace": "acme" })));
+    assert_eq!(timed_out["result"]["isError"], true, "{timed_out}");
+    // The slow answer finishes behind the agent's back.
+    std::thread::sleep(Duration::from_millis(2500));
+
+    let next = session.send(answer_call(4, json!({ "id": "card-1", "workspace": "acme" })));
+    let parsed: Value = serde_json::from_str(next["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["artifact"], json!({ "id": "art-42", "url": "https://app.impeccable.style/app/-/artifacts/art-42" }), "{next}");
+    // Delivered once: the answer after that carries no link.
+    let after = session.send(answer_call(5, json!({ "id": "card-1", "workspace": "acme" })));
+    let parsed: Value = serde_json::from_str(after["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(parsed.get("artifact").is_none(), "{after}");
 
     session.close();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1117,6 +1168,7 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
         sign_out_on_reserve: true,
         switch_login_after_create: None,
         fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
         login: Mutex::new(Some(7)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1145,6 +1197,7 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
         sign_out_on_reserve: false,
         switch_login_after_create: None,
         fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
         login: Mutex::new(Some(7)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1175,6 +1228,7 @@ fn sign_out_mid_publication_and_foreign_origin_abort_studio_link_cleanly() {
             sign_out_on_reserve: false,
             switch_login_after_create: None,
             fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
             login: Mutex::new(Some(7)),
             sign_in_count: Mutex::new(0),
             calls: Mutex::new(Vec::new()),
@@ -1372,6 +1426,7 @@ fn closed_loop_prefers_studio_artifact_and_probes_artifact_can_when_unavailable(
         sign_out_on_reserve: false,
         switch_login_after_create: None,
         fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
         login: Mutex::new(Some(1)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1408,6 +1463,7 @@ fn closed_loop_prefers_studio_artifact_and_probes_artifact_can_when_unavailable(
         sign_out_on_reserve: false,
         switch_login_after_create: None,
         fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
         login: Mutex::new(Some(1)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1442,6 +1498,7 @@ fn closed_loop_prefers_studio_artifact_and_probes_artifact_can_when_unavailable(
         sign_out_on_reserve: false,
         switch_login_after_create: None,
         fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
         login: Mutex::new(Some(1)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1514,6 +1571,7 @@ fn late_studio_aborts_on_sign_out_auth_failure_or_post_land_symlink_escape() {
         sign_out_on_reserve: false,
         switch_login_after_create: None,
         fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
         login: Mutex::new(Some(1)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
@@ -1693,6 +1751,7 @@ fn account_switch_between_eager_publish_and_loop_post_drops_studio_link() {
         sign_out_on_reserve: false,
         switch_login_after_create: Some(2),
         fail_answer_once: Mutex::new(false),
+            slow_answer_once: Mutex::new(None),
         login: Mutex::new(Some(1)),
         sign_in_count: Mutex::new(0),
         calls: Mutex::new(Vec::new()),
