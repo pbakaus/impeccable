@@ -579,7 +579,8 @@ pub(crate) fn drop_unoffered(io: &Io) -> Vec<String> {
         let Some(d) = description(&spec.harness) else { continue };
         let mut changed = false;
         for file in d.rule_files(&spec.root) {
-            changed |= agent_block::set(&file, "loop", false).unwrap_or(false);
+            // Only the Loop line goes: the rest of the block keeps its bytes.
+            changed |= agent_block::drop_switches(&file, &["loop"]).unwrap_or(false);
         }
         if !spec.hooks.is_empty() || spec.wake_plugin.is_some() {
             let rest = Spec { hooks: vec![], wake_plugin: None, ..spec.clone() };
@@ -1371,7 +1372,7 @@ pub(crate) fn taste_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
 pub(crate) fn taste_line_answered(io: &Io, file: &Path) -> bool {
     let Ok(home) = home(io) else { return false };
     let support = support_path(io, &home);
-    read_json(&support.join(TARGETS)).is_some_and(|note| note[TASTE_KEY][file.display().to_string()] == "on")
+    read_json(&support.join(TARGETS)).is_some_and(|note| rule_taste_answer(&note, file) == Some("on"))
 }
 
 /// Whether any detected coding agent on this machine already has an enabled

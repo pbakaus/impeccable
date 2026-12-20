@@ -171,14 +171,27 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
             if crate::loop_connect::migrate_claude_taste_to_hook(io, &root).is_err() {
                 return "skipped: a rule file couldn't be written";
             }
-            match agent_block::write_switches(&root.join("CLAUDE.md"), &[]) {
+            // The hook carries the lines, so CLAUDE.md's block goes; without a yes, by deleting its
+            // switch lines alone, so nothing else in the file moves.
+            let file = root.join("CLAUDE.md");
+            let every: Vec<&str> = agent_block::CATALOG.iter().map(|(id, _, _)| *id).collect();
+            let cleared = if allowed { agent_block::write_switches(&file, &[]) } else { agent_block::drop_switches(&file, &every) };
+            match cleared {
                 Ok(wrote) => changed |= wrote,
                 Err(_) => return "skipped: a rule file couldn't be written",
             }
         }
     }
-    // A repository kept at the home folder makes its Cursor rule a user-level file: it waits for a yes too.
-    let cursor = agent_block::cursor_personal_file(io).filter(|f| allowed || !rooted_at_home(io, f));
+    // A repository kept at the home folder makes its Cursor rule a user-level file: without a yes,
+    // it only loses lines.
+    let mut cursor = agent_block::cursor_personal_file(io);
+    if let Some(file) = cursor.as_ref().filter(|f| !allowed && rooted_at_home(io, f)) {
+        if link.still_current() {
+            let gone: Vec<&str> = agent_block::switches_in(file).unwrap_or_default().into_iter().filter(|id| !refs.contains(id)).collect();
+            let _ = agent_block::drop_switches(file, &gone);
+        }
+        cursor = None;
+    }
     if let Some(cursor) = cursor {
         if link.still_current() {
             // Cursor isn't offered Loop (REN-3045): its rule holds the page's set without the Loop line.
@@ -216,9 +229,14 @@ pub(crate) fn strip_on_logout(io: &Io) -> (Vec<PathBuf>, Vec<(PathBuf, String)>)
             Err(e) => failed.push((file, e)),
         }
     }
-    // Cursor isn't offered Loop: its rule goes whole.
+    // This repository's Cursor rule: its Loop line stays where Loop wrote one; otherwise the rule goes.
     if let Some(cursor) = agent_block::cursor_personal_file(io).filter(|f| f.exists()) {
-        match agent_block::write_cursor(&cursor, &[]) {
+        let result = if agent_block::present(&cursor, "loop") {
+            agent_block::drop_switches(&cursor, &not_loop)
+        } else {
+            agent_block::write_cursor(&cursor, &[])
+        };
+        match result {
             Ok(true) => changed.push(cursor),
             Ok(false) => {}
             Err(e) => failed.push((cursor, e)),

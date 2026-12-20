@@ -349,25 +349,47 @@ pub(crate) fn drop_switches(path: &Path, ids: &[&str]) -> Result<bool> {
         return Ok(false);
     }
     locked(path, || {
-        let Some(before) = read(path)? else { return Ok(false) };
-        let Some((a, b)) = span(&before, START, END)? else { return Ok(false) };
+        let Some(mut before) = read(path)? else { return Ok(false) };
+        let original = before.clone();
+        // The taste block from before the single Impeccable block: it goes whole when taste goes.
+        if ids.contains(&"taste") {
+            if let Some((a, b)) = span(&before, OLD_TASTE.0, OLD_TASTE.1)? {
+                before = cut(&before, a, b);
+            }
+        }
+        let Some((a, b)) = span(&before, START, END)? else {
+            if before == original { return Ok(false) }
+            write(path, before.as_bytes())?;
+            return Ok(true);
+        };
         let inner = &before[a + START.len()..b - END.len()];
         let kept: Vec<&str> = inner
             .split_inclusive('\n')
             .filter(|l| !switch_of(l.trim_end_matches(['\n', '\r'])).is_some_and(|id| ids.contains(&id)))
             .collect();
-        if kept.concat() == inner {
+        let after = if kept.concat() == inner {
+            before.clone()
+        } else if kept.iter().all(|l| l.trim().is_empty()) {
+            // Only the block goes: a legacy taste block that stays is left as it is.
+            cut(&before, a, b)
+        } else {
+            format!("{}{START}{}{END}{}", &before[..a], kept.concat(), &before[b..])
+        };
+        if after == original {
             return Ok(false);
         }
-        if kept.iter().all(|l| l.trim().is_empty()) {
-            let after = with_switches_inner(&before, &[], None, false)?;
-            write(path, after.as_bytes())?;
-            return Ok(true);
-        }
-        let after = format!("{}{START}{}{END}{}", &before[..a], kept.concat(), &before[b..]);
         write(path, after.as_bytes())?;
         Ok(true)
     })
+}
+
+/// `text` without the block at `a..b`, its line break, and the blank line that set it apart.
+fn cut(text: &str, a: usize, b: usize) -> String {
+    let mut end = b;
+    if text[end..].starts_with("\r\n") { end += 2 } else if text[end..].starts_with('\n') { end += 1 }
+    let head = &text[..a];
+    let start = if head.ends_with("\r\n\r\n") { a - 2 } else if head.ends_with("\n\n") { a - 1 } else { a };
+    format!("{}{}", &text[..start], &text[end..])
 }
 
 /// Run `f` holding the lock that serializes every read-modify-write of one rule file
@@ -692,6 +714,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("# mine\n\n{START}\n{old_loop}\n\nmy own note\n{END}\nafter\n"));
         std::fs::write(&file, format!("# mine\n\n{START}\n{a11y}\n{END}\n")).unwrap();
         assert!(super::drop_switches(&file, &["a11y"]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+        // A legacy taste block that stays is left as it is when the modern block empties, and goes
+        // when taste does.
+        let legacy = format!("{}\n{}\n{}\n", OLD_TASTE.0, super::line_for("taste", None).unwrap(), OLD_TASTE.1);
+        std::fs::write(&file, format!("# mine\n\n{legacy}\n{START}\n{a11y}\n{END}\n")).unwrap();
+        assert!(super::drop_switches(&file, &["a11y"]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("# mine\n\n{legacy}"));
+        assert!(super::drop_switches(&file, &["taste"]).unwrap());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
         assert!(!super::drop_switches(&dir.join("missing.md"), &["a11y"]).unwrap());
         assert!(!dir.join("missing.md").exists());
