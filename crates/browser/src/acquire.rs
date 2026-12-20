@@ -120,13 +120,65 @@ pub fn parse_viewport(s: &str) -> Option<Viewport> {
 
 /// Let the page finish arriving: lazy images loaded (below the fold they would
 /// capture as blank boxes), fonts ready, and a short beat for late scripts.
+///
+/// Lazy images are loaded by scrolling them into view, never by rewriting
+/// their `loading` attribute: a framework that has not hydrated yet compares
+/// the server's markup with the DOM, and a changed attribute is a hydration
+/// mismatch in the page under test. See [`SETTLE_JS`].
 pub fn settle(page: &mut Page<'_>) {
-    let _ = page.evaluate(
-        "(async () => { for (const i of document.querySelectorAll('img[loading=lazy]')) i.loading = 'eager'; \
-         await Promise.all([...document.images].map((i) => i.complete ? null : new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); setTimeout(r, 5000); }))); \
-         await document.fonts.ready; await new Promise((r) => setTimeout(r, 400)); })()",
-    );
+    let _ = page.evaluate(SETTLE_JS);
 }
+
+/// The script behind [`settle`]. It changes nothing in the DOM. For each lazy
+/// image that has not loaded and has a layout box, it scrolls the image into
+/// view (the page and any scroll container around it, which is what a
+/// full-page capture shows), unless an earlier step already brought it into
+/// view. An `IntersectionObserver` with no margin records which images have
+/// been in view, and the browser starts the load for those itself. Every
+/// scroll position is then put back at once, containers inside shadow roots
+/// included (a smooth scroll back could still be moving at capture time), and
+/// `settle` waits for those images and every other unfinished image, five
+/// seconds at most, then fonts, then a short beat. A lazy image no scroll
+/// brings into view (in a hidden or clipped box) is not in a capture either,
+/// so it is not waited on.
+pub const SETTLE_JS: &str = r#"(async () => {
+  const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  const loaded = (img) => img.complete ? null : new Promise((r) => {
+    img.addEventListener('load', r, { once: true });
+    img.addEventListener('error', r, { once: true });
+    setTimeout(r, 5000);
+  });
+  const lazy = [...document.images].filter((i) => i.loading === 'lazy' && !i.complete && i.getClientRects().length > 0);
+  const shown = new Set();
+  if (lazy.length) {
+    // Up through slots and shadow hosts too: scrollIntoView moves a scroll container inside a shadow root.
+    const up = (n) => n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) || null;
+    const scrolled = new Map();
+    const remember = (el) => { if (!scrolled.has(el)) scrolled.set(el, [el.scrollLeft, el.scrollTop]); };
+    remember(document.scrollingElement || document.documentElement);
+    for (const img of lazy) {
+      for (let el = up(img); el; el = up(el)) {
+        if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) remember(el);
+      }
+    }
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) shown.add(e.target);
+    });
+    lazy.forEach((i) => io.observe(i));
+    await frame(); await frame();
+    for (const img of lazy) {
+      if (shown.has(img) || img.complete) continue;
+      img.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      await frame(); await frame();
+    }
+    io.disconnect();
+    // Instant, so a page with `scroll-behavior: smooth` is not still scrolling back at capture time.
+    for (const [el, [left, top]] of scrolled) el.scrollTo({ left, top, behavior: 'instant' });
+  }
+  await Promise.all([...[...document.images].filter((i) => i.loading !== 'lazy'), ...shown].map(loaded));
+  await document.fonts.ready;
+  await new Promise((r) => setTimeout(r, 400));
+})()"#;
 
 #[cfg(test)]
 mod tests {
