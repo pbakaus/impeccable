@@ -75,33 +75,35 @@ pub(crate) fn print_for_agent(io: &mut Io) {
 /// `login --agent-files yes|no` and `login --setup-report yes|no`: records the person's answers and
 /// signs in to nothing. `None` when `args` holds neither flag, so login goes on as usual.
 pub(crate) fn record(args: &[String], io: &mut Io) -> Option<i32> {
-    let value = |flag: &str| {
-        args.iter().position(|a| a == flag).map(|i| args.get(i + 1).map(String::as_str))
-    };
-    let (files, setup) = (value("--agent-files"), value("--setup-report"));
-    if files.is_none() && setup.is_none() {
+    if !args.iter().any(|a| a == "--agent-files" || a == "--setup-report") {
         return None;
     }
-    let known = ["--agent-files", "--setup-report", "yes", "no"];
-    if let Some(other) = args.iter().find(|a| !known.contains(&a.as_str())) {
-        io.err(&format!("Unknown option for recording an answer: {other}\nUsage: impeccable login --agent-files yes|no --setup-report yes|no\n"));
-        return Some(2);
-    }
-    let parse = |v: Option<Option<&str>>, flag: &str| -> Result<Option<bool>, String> {
-        match v {
-            None => Ok(None),
-            Some(Some("yes")) => Ok(Some(true)),
-            Some(Some("no")) => Ok(Some(false)),
-            Some(_) => Err(format!("{flag} takes yes or no: the person's own answer")),
-        }
-    };
-    let (files, setup) = match (parse(files, "--agent-files"), parse(setup, "--setup-report")) {
-        (Ok(f), Ok(s)) => (f, s),
-        (Err(e), _) | (_, Err(e)) => {
-            io.err(&format!("{e}\n"));
+    let usage = "Usage: impeccable login --agent-files yes|no --setup-report yes|no\n";
+    // In order: each flag once, each followed by the person's yes or no, and nothing else.
+    let (mut files, mut setup) = (None, None);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let slot = match flag.as_str() {
+            "--agent-files" => &mut files,
+            "--setup-report" => &mut setup,
+            other => {
+                io.err(&format!("Unknown option for recording an answer: {other}\n{usage}"));
+                return Some(2);
+            }
+        };
+        if slot.is_some() {
+            io.err(&format!("{flag} was given twice: record one answer\n{usage}"));
             return Some(2);
         }
-    };
+        *slot = Some(match it.next().map(String::as_str) {
+            Some("yes") => true,
+            Some("no") => false,
+            _ => {
+                io.err(&format!("{flag} takes yes or no: the person's own answer\n{usage}"));
+                return Some(2);
+            }
+        });
+    }
     let mut code = 0;
     if let Some(yes) = files {
         match crate::agent_consent::record(io, yes) {
@@ -119,7 +121,11 @@ pub(crate) fn record(args: &[String], io: &mut Io) -> Option<i32> {
             return Some(1);
         }
         match impeccable_account::uploads::set_explicit_for_signed_in(io, Kind::Setup, yes) {
-            Ok(()) if yes => io.err("Saved: this machine's setup is reported once a day.\n"),
+            Ok(()) if yes => {
+                // The first report goes now rather than after the next sign-in.
+                crate::setup_report::schedule(io);
+                io.err("Saved: this machine's setup is reported once a day.\n");
+            }
             Ok(()) => io.err("Saved: this machine's setup isn't reported.\n"),
             Err(e) => {
                 io.err(&format!("Couldn't record the answer: {e}\n"));
@@ -168,6 +174,9 @@ mod tests {
         let (mut io, _) = impeccable_common::Io::captured("", home.clone(), env_at(&home));
         assert_eq!(super::record(&args(&["--agent-files", "sure"]), &mut io), Some(2));
         assert_eq!(super::record(&args(&["--agent-files", "no", "--force"]), &mut io), Some(2));
+        assert_eq!(super::record(&args(&["--agent-files", "yes", "--agent-files", "no"]), &mut io), Some(2));
+        assert_eq!(super::record(&args(&["--agent-files", "yes", "yes"]), &mut io), Some(2));
+        assert_eq!(super::record(&args(&["yes", "--agent-files", "yes"]), &mut io), Some(2));
         assert_eq!(crate::agent_consent::answer(&io.env), None);
         assert_eq!(super::record(&args(&["--no-browser"]), &mut io), None, "a plain login goes on as usual");
         assert_eq!(super::record(&args(&["--agent-files", "no"]), &mut io), Some(0));
