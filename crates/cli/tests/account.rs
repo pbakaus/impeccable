@@ -674,11 +674,48 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
         assert!(lines(&codex).contains(loop_plain));
     }
     // A sign-in kept in its own Impeccable home (this one is HOME itself, not ~/.impeccable) never
-    // cleans the machine's agents on logout.
+    // cleans the machine's agents on logout: not their rule files, nor their session hooks.
+    let settings_path = home.join(".claude/settings.json");
+    std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    let hook = serde_json::json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command",
+        "command": format!("IMPECCABLE_HOOK_HARNESS=claude '{}' hook", home.join(".impeccable/bin/impeccable").display())}]}]}});
+    std::fs::write(&settings_path, hook.to_string()).unwrap();
     let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
     assert!(lines(&codex).contains("<!-- impeccable start -->"), "{}", lines(&codex));
     assert!(!String::from_utf8_lossy(&out.stderr).contains("Took Impeccable's lines out"));
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), hook.to_string(), "own-home logout changed the Claude hook");
+}
+
+#[test]
+fn without_a_yes_claude_md_loses_only_its_switch_lines_where_the_hook_carries_them() {
+    // Catches (review): the refresh rewriting CLAUDE.md wholesale without the person's yes once
+    // Claude Code's user hook is wired, which also moved or dropped their own lines.
+    let fake = Fake::start();
+    let mut env = fake.env("switch-no-yes-claude");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
+    let project = home.join("site");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    wire_user_claude_hook(&home);
+    let settings = std::fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+    let claude_md = home.join(".claude/CLAUDE.md");
+    let use_line = "For design or UI work, use the impeccable skill (/impeccable).";
+    let a11y = "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls.";
+    std::fs::write(&claude_md, format!("# mine\n\n<!-- impeccable start -->\n{use_line}\n\nmy own note\n{a11y}\n<!-- impeccable end -->\nafter\n")).unwrap();
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["use","a11y"]}"#);
+    assert!(impeccable(&env, &["switches-refresh"]).current_dir(&project).status().unwrap().success());
+    assert_eq!(
+        std::fs::read_to_string(&claude_md).unwrap(),
+        "# mine\n\n<!-- impeccable start -->\n\nmy own note\n<!-- impeccable end -->\nafter\n"
+    );
+    assert_eq!(std::fs::read_to_string(home.join(".claude/settings.json")).unwrap(), settings, "no yes, so no hook change");
 }
 
 #[test]
