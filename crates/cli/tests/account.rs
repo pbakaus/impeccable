@@ -279,7 +279,9 @@ fn login_offers_loop_connect_only_when_loop_is_installed_and_an_agent_is_not_con
     env.insert("IMPECCABLE_CURSOR_BIN".into(), home.join("no-cursor").display().to_string());
 
     let (out, err) = login_output(&env, &home);
-    assert!(!err.contains("Loop"), "no Loop, no offer: {err}");
+    // The closing questions name Loop only as the way an agent can ask; they offer nothing.
+    let before_questions = err.split("QUESTIONS FOR THE PERSON").next().unwrap_or_default();
+    assert!(!before_questions.contains("Loop"), "no Loop, no offer: {err}");
     assert_eq!(out, "", "stdout carries the link alone");
 
     let macos = home.join("Applications/Impeccable Loop.app/Contents/MacOS");
