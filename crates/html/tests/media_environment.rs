@@ -76,12 +76,13 @@ fn inactive_parent_stays_inactive_and_layer_contents_are_preserved() {
         contrast_count("@media print{@media screen{body{color:#eee}}}"),
         0
     );
+    // `!important` carries the layered color over the page's unlayered ink.
     assert_eq!(
-        contrast_count("@layer theme{@media print{body{color:#eee}}}"),
+        contrast_count("@layer theme{@media print{body{color:#eee!important}}}"),
         0
     );
     assert_eq!(
-        contrast_count("@media screen{@layer theme{body{color:#eee}}}"),
+        contrast_count("@media screen{@layer theme{body{color:#eee!important}}}"),
         1
     );
 }

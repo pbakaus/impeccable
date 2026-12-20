@@ -46,6 +46,7 @@ fn normalize_color_for_check_matches_node() {
 fn meta(important: bool, specificity: [u32; 3], order: i64, inline: bool) -> DeclMeta {
     DeclMeta {
         important,
+        layer: 0,
         specificity,
         order,
         inline,
@@ -842,7 +843,7 @@ fn background_longhands_ride_beside_the_expansion() {
 #[test]
 fn a_foreign_sheet_resolves_its_urls_against_itself() {
     use impeccable_html::cascade::rules::{
-        collect_static_css_rules, collect_static_css_rules_from, UrlBase,
+        collect_static_css_rules, collect_static_css_rules_from, LayerOrder, UrlBase,
     };
 
     let css = concat!(
@@ -858,7 +859,7 @@ fn a_foreign_sheet_resolves_its_urls_against_itself() {
         ":root { --hero: url(\"../img/hero.jpg\") ; --tint: rgba(0, 0, 0, 0.4); --note: \"url(k.png)\" }\n",
     );
     let base = UrlBase::new("/site/css", "/site");
-    let rules = collect_static_css_rules_from(css, 40, Some(&base));
+    let rules = collect_static_css_rules_from(css, 40, Some(&base), &mut LayerOrder::default());
     let value = |selector: &str, prop: &str| -> String {
         rules
             .iter()
@@ -904,11 +905,12 @@ fn a_foreign_sheet_resolves_its_urls_against_itself() {
         ".a { background: url(light.png) }",
         0,
         Some(&UrlBase::new("/site", "/site/pages")),
+        &mut LayerOrder::default(),
     );
     assert_eq!(up[0].declarations[0].value, "url(../light.png)");
     assert_eq!(
         collect_static_css_rules(css),
-        collect_static_css_rules_from(css, 0, None)
+        collect_static_css_rules_from(css, 0, None, &mut LayerOrder::default())
     );
     assert_eq!(
         collect_static_css_rules(css)[0].declarations[0].value,

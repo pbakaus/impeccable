@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>low-contrast reads the color the cascade layers leave on the text</title>
+<!--
+  Cascade layers sort before specificity: an unlayered rule beats every layer,
+  a later layer beats an earlier one, and `!important` turns that around. This
+  page orders its layers the way Tailwind CSS v4 does. Read without the layers,
+  each paragraph takes its color from the other rule, so the five on the left
+  would pass and the five on the right would be reported. The browser engine
+  reads the computed color, so both engines flag the same five.
+-->
+<style>
+  @layer theme, base, components, utilities;
+
+  body { font-family: system-ui, sans-serif; font-size: 16px; color: #1a1a1a; background: #fff; margin: 24px; }
+  .col { display: inline-block; width: 440px; vertical-align: top; }
+  h2 { font-size: 20px; margin: 0 0 16px; }
+  p { margin: 0 0 16px; line-height: 1.5; }
+
+  @layer utilities {
+    .text-ink { color: #1f2937; }
+    .text-mist { color: #c8c8c8; }
+    .text-fog { color: #cccccc; }
+    p.force-ink { color: #1f2937 !important; }
+    p.force-mist { color: #bebebe !important; }
+  }
+
+  @layer components {
+    .card p.note-ink { color: #1f2937; }
+    .card p.note-mist { color: #bababa; }
+    .tag-ink { color: #1f2937; }
+    .tag-mist { color: #d0d0d0; }
+    @layer parts {
+      #fail-sublayer { color: #1f2937; }
+      #pass-sublayer { color: #bcbcbc; }
+    }
+  }
+
+  /* Written after the utilities, and still below them. */
+  @layer base {
+    #fail-unlayered { color: #1f2937; }
+    #pass-unlayered { color: #b8b8b8; }
+    .lock-ink { color: #1f2937 !important; }
+    .lock-mist { color: #cecece !important; }
+    .base-ink { color: #1f2937; }
+    .base-mist { color: #c0c0c0; }
+  }
+
+  /* An older stylesheet, outside every layer. */
+  .legacy-ink { color: #1f2937; }
+  .legacy-mist { color: #c4c4c4; }
+</style>
+</head>
+<body>
+
+<div class="col" id="fails">
+  <h2>Fails</h2>
+
+  <!-- an unlayered class over an id in a layer: #c4c4c4 -->
+  <p class="legacy-mist" id="fail-unlayered">Three agents at forty dollars a seat, with the report cited line by line.</p>
+
+  <!-- a utility over a more specific component rule: #c8c8c8 -->
+  <div class="card"><p class="note-ink text-mist">Two reviewers and one owner for each change, with the audit trail kept.</p></div>
+
+  <!-- !important in the earlier layer over a more specific one in a later layer: #cecece -->
+  <p class="lock-mist force-ink">Read receipts and delivery notes stay on the page for thirty days.</p>
+
+  <!-- a layer's own class over an id in its sublayer: #d0d0d0 -->
+  <p class="tag-mist" id="fail-sublayer">Notes from the last review are kept with the draft for the next reader.</p>
+
+  <!-- a utility over a base rule written later in the file: #cccccc -->
+  <p class="base-ink text-fog">The weekly summary reaches the account owner on Monday morning.</p>
+</div>
+
+<div class="col" id="passes">
+  <h2>Passes</h2>
+
+  <!-- an unlayered class over an id in a layer -->
+  <p class="legacy-ink" id="pass-unlayered">Three agents at forty dollars a seat, with the report cited line by line.</p>
+
+  <!-- a utility over a more specific component rule -->
+  <div class="card"><p class="note-mist text-ink">Two reviewers and one owner for each change, with the audit trail kept.</p></div>
+
+  <!-- !important in the earlier layer over a more specific one in a later layer -->
+  <p class="lock-ink force-mist">Read receipts and delivery notes stay on the page for thirty days.</p>
+
+  <!-- a layer's own class over an id in its sublayer -->
+  <p class="tag-ink" id="pass-sublayer">Notes from the last review are kept with the draft for the next reader.</p>
+
+  <!-- a utility over a base rule written later in the file -->
+  <p class="base-mist text-ink">The weekly summary reaches the account owner on Monday morning.</p>
+</div>
+
+</body>
+</html>
