@@ -122,7 +122,7 @@ fn without_a_sign_in_scans_run_the_open_engine_silently() {
 }
 
 #[test]
-fn pro_not_ready_refuses_silent_open_fallback_on_scans_and_skips_hooks() {
+fn pro_not_ready_runs_open_rules_with_a_note_for_people_exits_for_programs_and_skips_hooks() {
     let fake = Fake::start();
     let mut env = fake.env("pro-not-ready-cli");
     login(
@@ -154,19 +154,28 @@ fn pro_not_ready_refuses_silent_open_fallback_on_scans_and_skips_hooks() {
     let target_str = target.to_string_lossy().into_owned();
     let want_msg = pro::not_ready_message();
 
-    // Every detect invocation (plain, --json, --github, --quiet, and path shorthand) prints the
-    // plain message on stderr, never runs open rules on stdout, and exits 1.
+    // Output for a program (--json, --github, --sarif, --gitlab, --quiet) can't show a note, so a build
+    // never passes on weaker rules unseen: the plain message on stderr, no open-rule output, exit 1.
     for args in [
-        vec!["detect", target_str.as_str()],
         vec!["detect", "--json", target_str.as_str()],
         vec!["detect", "--github", target_str.as_str()],
+        vec!["detect", "--sarif", target_str.as_str()],
+        vec!["detect", "--gitlab", target_str.as_str()],
         vec!["detect", "--quiet", target_str.as_str()],
-        vec![target_str.as_str()],
     ] {
         let (code, out, err) = run_with_stdin(&env, &[], &args, None);
         assert_eq!(code, 1, "args={args:?} out={out} err={err}");
         assert!(out.is_empty(), "must not emit open-rule scan output: args={args:?} out={out}");
         assert!(err.contains(&want_msg), "args={args:?} err={err}");
+    }
+    // A person's own scan (plain, or the path shorthand) runs the open rules and says so in one line:
+    // a Pro person's first critique still finds things.
+    for args in [vec!["detect", target_str.as_str()], vec![target_str.as_str()]] {
+        let (code, out, err) = run_with_stdin(&env, &[], &args, None);
+        assert_ne!(code, 1, "args={args:?} out={out} err={err}");
+        assert!(format!("{out}{err}").contains("[overused-font]"), "the open rules ran: args={args:?} out={out} err={err}");
+        assert!(err.contains(pro::WHY_NOT_READY), "args={args:?} err={err}");
+        assert!(!err.contains(&want_msg), "args={args:?} err={err}");
     }
 
     // Background pro-refresh was triggered to fetch the new engine's Pro build.
