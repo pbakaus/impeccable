@@ -567,6 +567,26 @@ jobs:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: node scripts/release-finish.mjs checksums --branch "$BRANCH" --file release-src/skill/scripts/engine-checksums.txt --base "$SHA" --lockfile
+      # Production Pro rules gate (fail-closed): never create skill/CLI prereleases,
+      # publish the npm shim, or move the beta pointer unless production Pro rules
+      # exist for this engine. When missing, dispatch the Pro engine bump first so
+      # staging + production approval start, then stop cleanly so a rerun after Pro
+      # ships publishes everything together.
+      - name: Verify production Pro rules exist for engine ${{ env.ENGINE }}
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if ! err="$(node scripts/check-pro-rules.mjs --engine "$ENGINE" 2>&1)"; then
+            echo "$err" >&2
+            engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha || true)"
+            if [ -n "$engine_sha" ]; then
+              node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$engine_sha" --ticket "$TICKET" || true
+            fi
+            exit 1
+          fi
+          echo "$err"
       - name: Does skill-v${{ env.VERSION }} already exist?
         id: skill
         run: |
@@ -687,25 +707,6 @@ jobs:
             --prerelease --latest=false
           tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/cli-v${VERSION}" --jq .sha)"
           [ "$tagged" = "$TAG_SHA" ] || { echo "::error::published tag cli-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
-      # Production Pro rules gate (fail-closed): never publish the npm shim unless
-      # production Pro rules exist for this engine. When missing, dispatch the Pro
-      # engine bump first so staging + production approval start, then stop before
-      # npm publish so a rerun after Pro ships completes cleanly.
-      - name: Verify production Pro rules exist for engine ${{ env.ENGINE }}
-        env:
-          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
-          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          if ! err="$(node scripts/check-pro-rules.mjs --engine "$ENGINE" 2>&1)"; then
-            echo "$err" >&2
-            engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha || true)"
-            if [ -n "$engine_sha" ]; then
-              node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$engine_sha" --ticket "$TICKET" || true
-            fi
-            exit 1
-          fi
-          echo "$err"
       - name: Publish the npm shim to the beta tag
         run: |
           set -euo pipefail

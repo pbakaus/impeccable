@@ -160,13 +160,17 @@ describe('workflow execution boundaries', () => {
     expect(skillPublish?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
     const cliPublish = publish.steps.find((st) => st.name?.startsWith('Publish cli-v'));
     expect(cliPublish?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
-    // Production Pro rules gate runs BEFORE npm publish and beta pointer; if missing,
-    // it dispatches the Pro engine bump and fails closed before npm publish.
+    // Production Pro rules gate runs BEFORE skill/cli prereleases, npm publish, and beta pointer;
+    // if missing, it dispatches the Pro engine bump and fails closed before publishing anything.
     const proRulesIdx = publish.steps.findIndex((st) => st.name?.startsWith('Verify production Pro rules exist for engine'));
+    const skillPublishIdx = publish.steps.indexOf(skillPublish);
+    const cliPublishIdx = publish.steps.indexOf(cliPublish);
     const npmShimIdx = publish.steps.indexOf(npmShimStep);
     const pointerIdx = publish.steps.findIndex((st) => st.name === 'Move the beta pointer');
     expect(proRulesIdx).toBeGreaterThan(publish.steps.indexOf(record));
-    expect(proRulesIdx).toBeLessThan(npmShimIdx);
+    expect(proRulesIdx).toBeLessThan(skillPublishIdx);
+    expect(skillPublishIdx).toBeLessThan(cliPublishIdx);
+    expect(cliPublishIdx).toBeLessThan(npmShimIdx);
     expect(npmShimIdx).toBeLessThan(pointerIdx);
     expect(publish.steps[proRulesIdx]?.['continue-on-error']).toBeUndefined();
     expect(publish.steps[proRulesIdx]?.run).toContain('check-pro-rules.mjs --engine "$ENGINE"');
