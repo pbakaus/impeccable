@@ -108,7 +108,11 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     let Some(remote) = link.fetch() else { return "skipped: Impeccable didn't answer" };
     let page = remote.me.unwrap_or_default();
     let catalog: Vec<&str> = agent_block::CATALOG.iter().map(|(id, _, _)| *id).collect();
-    let refs: Vec<&str> = page.iter().map(String::as_str).filter(|id| catalog.contains(id)).collect();
+    // Only the session-wide switches go to agents; `context` prints the rest.
+    let refs: Vec<&str> = page.iter().map(String::as_str).filter(|id| catalog.contains(id) && agent_block::session_switch(id)).collect();
+    // Without the person's yes, files outside the project only lose lines: whatever an older
+    // version wrote that no longer belongs comes out, and nothing is added.
+    let allowed = crate::agent_consent::allowed(&io.env);
     let mut changed = false;
     // An agent connected to Loop on this machine keeps the Loop line whatever the page holds, so a
     // `loop connect` is never undone in silence by the next refresh (impeccable-lead, REN-2877).
@@ -127,7 +131,19 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         if !loop_line_allowed(agent, keeps) {
             on.retain(|id| *id != "loop");
         }
-        match agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps))) {
+        let there = agent_block::switches_in(&file).unwrap_or_default();
+        // A taste line `loop connect --taste` added at the person's yes is Loop's to take out.
+        if there.contains(&"taste") && !on.contains(&"taste") && crate::loop_connect::taste_line_answered(io, &file) {
+            on.push("taste");
+        }
+        // Without a yes, only lines come out: what stays keeps its bytes.
+        let written = if allowed {
+            agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps)))
+        } else {
+            let gone: Vec<&str> = there.iter().copied().filter(|id| !on.contains(id)).collect();
+            agent_block::drop_switches(&file, &gone)
+        };
+        match written {
             Ok(wrote) => changed |= wrote,
             Err(_) => return "skipped: a rule file couldn't be written",
         }
@@ -136,18 +152,50 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     // Claude config folder we touch, then strip any legacy Impeccable block from its CLAUDE.md.
     for root in crate::claude_session::config_dirs(io) {
         if !link.still_current() { return "skipped: not signed in"; }
-        crate::claude_session::install_for(io, &root);
+        if allowed {
+            crate::claude_session::install_for(io, &root);
+        } else {
+            // No hook without a yes: a block an older version left in CLAUDE.md keeps only its
+            // session lines.
+            let file = root.join("CLAUDE.md");
+            let taste = crate::loop_connect::taste_line_answered(io, &file);
+            let gone: Vec<&str> = agent_block::switches_in(&file).unwrap_or_default().into_iter()
+                .filter(|id| !agent_block::session_switch(id) && !(taste && *id == "taste"))
+                .collect();
+            match agent_block::drop_switches(&file, &gone) {
+                Ok(wrote) => changed |= wrote,
+                Err(_) => return "skipped: a rule file couldn't be written",
+            }
+        }
         if claude_user_hook_wired(io, &root) {
             if crate::loop_connect::migrate_claude_taste_to_hook(io, &root).is_err() {
                 return "skipped: a rule file couldn't be written";
             }
-            match agent_block::write_switches(&root.join("CLAUDE.md"), &[]) {
+            // The hook carries the lines, so CLAUDE.md's block goes; without a yes, by deleting its
+            // switch lines alone, so nothing else in the file moves.
+            let file = root.join("CLAUDE.md");
+            let every: Vec<&str> = agent_block::CATALOG.iter().map(|(id, _, _)| *id).collect();
+            let cleared = if allowed { agent_block::write_switches(&file, &[]) } else { agent_block::drop_switches(&file, &every) };
+            match cleared {
                 Ok(wrote) => changed |= wrote,
                 Err(_) => return "skipped: a rule file couldn't be written",
             }
         }
     }
-    if let Some(cursor) = agent_block::cursor_personal_file(io) {
+    // A repository kept at the home folder makes its Cursor rule a user-level file: without a yes,
+    // it only loses lines.
+    let mut cursor = agent_block::cursor_personal_file(io);
+    if let Some(file) = cursor.as_ref().filter(|f| !allowed && rooted_at_home(io, f)) {
+        if link.still_current() {
+            // Loop's own lines (its Loop line, a taste line it asked for) are Loop's to take out.
+            let gone: Vec<&str> = agent_block::switches_in(file).unwrap_or_default().into_iter()
+                .filter(|id| !refs.contains(id) && *id != "loop" && *id != "taste")
+                .collect();
+            let _ = agent_block::drop_switches(file, &gone);
+        }
+        cursor = None;
+    }
+    if let Some(cursor) = cursor {
         if link.still_current() {
             // Cursor isn't offered Loop (REN-3045): its rule holds the page's set without the Loop line.
             let without_loop: Vec<&str> = refs.iter().copied().filter(|id| crate::loop_connect::offered("cursor") || *id != "loop").collect();
@@ -157,6 +205,51 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     let next = json!({ "issuer": account.issuer, "fetchedAt": impeccable_account::session::now() });
     let _ = impeccable_account::store::write_private(&cache_path(&account), next.to_string().as_bytes());
     if changed { "synced" } else { "unchanged" }
+}
+
+/// After a sign-out: Impeccable's lines out of every agent's user-level rule file (both of Codex's
+/// when an override sits beside `AGENTS.md`), out of `CLAUDE.md` and out of this repository's
+/// Cursor rule. A Loop line stays, word for word: it is Loop's, and `loop disconnect` takes it
+/// out. Returns each file it changed and each it couldn't, for logout to name.
+pub(crate) fn strip_on_logout(io: &Io) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    let (mut changed, mut failed) = (Vec::new(), Vec::new());
+    let Ok(_connect) = crate::loop_connect::connect_guard(io) else {
+        return (changed, vec![(PathBuf::new(), "loop connect is running; log out again in a moment".into())]);
+    };
+    let mut files: Vec<PathBuf> = agent_block::user_rule_files(io).into_iter().map(|(_, f)| f).collect();
+    let codex = io.env.get("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(impeccable_context::util::homedir(&io.env)).join(".codex"));
+    files.push(codex.join("AGENTS.md"));
+    for root in crate::claude_session::config_dirs(io) {
+        files.push(root.join("CLAUDE.md"));
+    }
+    files.dedup();
+    let not_loop: Vec<&str> = agent_block::CATALOG.iter().map(|(id, _, _)| *id).filter(|id| *id != "loop").collect();
+    for file in files {
+        match agent_block::drop_switches(&file, &not_loop) {
+            Ok(true) => changed.push(file),
+            Ok(false) => {}
+            Err(e) => failed.push((file, e)),
+        }
+    }
+    // This repository's Cursor rule: its Loop line stays where Loop wrote one; a rule left with only
+    // its header goes.
+    if let Some(cursor) = agent_block::cursor_personal_file(io).filter(|f| f.exists()) {
+        match agent_block::drop_cursor(&cursor, &not_loop) {
+            Ok(true) => changed.push(cursor),
+            Ok(false) => {}
+            Err(e) => failed.push((cursor, e)),
+        }
+    }
+    (changed, failed)
+}
+
+/// Whether `file` sits in a repository whose root is the home folder.
+fn rooted_at_home(io: &Io, file: &std::path::Path) -> bool {
+    let home = PathBuf::from(impeccable_context::util::homedir(&io.env));
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    // `<root>/.cursor/rules/impeccable.mdc`
+    file.ancestors().nth(3).is_some_and(|root| canon(root) == canon(&home))
 }
 
 /// How a harness receives its How we build lines: exactly one of these, never both

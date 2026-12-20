@@ -111,6 +111,9 @@ fn print(io: &mut Io, json: bool, explain: bool, with_loop: bool, with_taste: bo
     };
     let rev = remote.rev;
     let (from, mut ids) = impeccable_account::switches::in_force(remote);
+    // A session carries only the session-wide switches; `context` prints the rest whenever
+    // Impeccable runs. Taste still rides along where `loop connect --taste` asked for it.
+    ids.retain(|i| crate::agent_block::session_switch(i));
     if !json && impeccable_account::sign_in_lacks_taste_read(io) {
         ids.retain(|i| i != "taste");
     } else if with_taste && !ids.iter().any(|i| i == "taste") {
@@ -223,18 +226,18 @@ mod tests {
         let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
         impeccable_account::store::private_dir(&account.dir()).unwrap();
         let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
-            "remote": {"rev": 2, "me": ["skiplayouts", "a11y", "skipdirections"], "team": [], "teamSet": false}});
+            "remote": {"rev": 2, "me": ["skiplayouts", "critique", "skipdirections"], "team": [], "teamSet": false}});
         impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
-        let a11y = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
+        let critique = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "critique").unwrap().2;
         let (mut io, out) = io_at(&dir);
         print(&mut io, false, false, false, false, None);
         drop(io);
-        assert_eq!(String::from_utf8(out.stdout.borrow().clone()).unwrap(), format!("{a11y}\n"));
+        assert_eq!(String::from_utf8(out.stdout.borrow().clone()).unwrap(), format!("{critique}\n"));
         let (mut io, out) = io_at(&dir);
         print(&mut io, true, false, false, false, None);
         drop(io);
         let v: serde_json::Value = serde_json::from_slice(&out.stdout.borrow()).unwrap();
-        assert_eq!(v["ids"], serde_json::json!(["a11y"]));
+        assert_eq!(v["ids"], serde_json::json!(["critique"]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -245,7 +248,7 @@ mod tests {
     fn claude_code_gets_its_lines_from_exactly_one_source() {
         use crate::switch_sync::{Source, file_set, source};
         use impeccable_context::hook_wiring::{HOOK_MANIFEST_TARGETS, claude_manifest_for_command};
-        let line = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
+        let line = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "critique").unwrap().2;
         let loop_line = crate::agent_block::LOOP_DESIGNER;
         #[derive(Default)]
         struct State { standalone: bool, user_skill: bool, project: bool, loop_on: bool }
@@ -298,11 +301,11 @@ mod tests {
             let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
             impeccable_account::store::private_dir(&account.dir()).unwrap();
             let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
-                "remote": {"rev": 1, "me": ["a11y"], "team": [], "teamSet": false}});
+                "remote": {"rev": 1, "me": ["critique"], "team": [], "teamSet": false}});
             impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
 
             assert_eq!(source(&io, "claude", &claude), Source::Hook, "{name}: Claude Code is always hook-only");
-            let block = file_set(&["a11y"], true, st.loop_on);
+            let block = file_set(&["critique"], true, st.loop_on);
             assert!(block.is_empty(), "{name}: no block ever written to CLAUDE.md");
 
             let mut printed = String::new();
@@ -328,7 +331,7 @@ mod tests {
                 printed.push_str(&String::from_utf8(out.stdout.borrow().clone()).unwrap());
             }
             let hook_lines: Vec<&str> = printed.lines().collect();
-            let want_lines = if st.loop_on { vec![loop_line, line] } else { vec![line] };
+            let want_lines = if st.loop_on { vec![line, loop_line] } else { vec![line] };
             assert_eq!(hook_lines, want_lines, "{name}: printed exactly once");
             let _ = std::fs::remove_dir_all(&root);
         }
@@ -339,7 +342,7 @@ mod tests {
     #[test]
     fn codex_gets_its_lines_from_exactly_one_source() {
         use crate::switch_sync::{Source, file_set, source};
-        let line = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
+        let line = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "critique").unwrap().2;
         let root = std::env::temp_dir().join(format!("codex-one-source-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (home, project) = (root.join("home"), root.join("project"));
@@ -353,12 +356,12 @@ mod tests {
         let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
         impeccable_account::store::private_dir(&account.dir()).unwrap();
         let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
-            "remote": {"rev": 1, "me": ["a11y"], "team": [], "teamSet": false}});
+            "remote": {"rev": 1, "me": ["critique"], "team": [], "teamSet": false}});
         impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
         let agents_md = codex.join("AGENTS.md");
         // The refresh: writes the block exactly as the decision says.
         let refresh = |io: &Io| {
-            let on = file_set(&["a11y"], source(io, "codex", &codex) == Source::Hook, false);
+            let on = file_set(&["critique"], source(io, "codex", &codex) == Source::Hook, false);
             crate::agent_block::write_switches_for(&agents_md, &on, Some("codex")).unwrap();
         };
         // A Codex session starting: what its session hook prints, if it is wired to run.
@@ -374,7 +377,7 @@ mod tests {
         };
         let block = || crate::agent_block::switches_in(&agents_md).unwrap_or_default();
         let exactly_one = |name: &str, printed: &[String]| {
-            let from_block = block().contains(&"a11y");
+            let from_block = block().contains(&"critique");
             let from_hook = printed.iter().filter(|l| l.as_str() == line).count();
             assert_eq!(u8::from(from_block) + u8::try_from(from_hook).unwrap(), 1, "{name}: block {from_block}, hook printed {printed:?}");
         };
@@ -403,7 +406,7 @@ mod tests {
         std::fs::write(codex.join("config.toml"), "[features]\nhooks = false\n").unwrap();
         refresh(&io);
         assert_eq!(source(&io, "codex", &codex), Source::Block);
-        assert!(block().contains(&"a11y"));
+        assert!(block().contains(&"critique"));
         // Hooks switched off for Impeccable: the block, never the hook.
         io.env.insert("IMPECCABLE_HOOK_DISABLED".into(), "1".into());
         settle();
@@ -446,7 +449,7 @@ mod tests {
         let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
         impeccable_account::store::private_dir(&account.dir()).unwrap();
         let entry = serde_json::json!({"issuer": account.issuer, "fetchedAt": impeccable_account::session::now(),
-            "remote": {"rev": 1, "me": ["a11y"], "team": [], "teamSet": false}});
+            "remote": {"rev": 1, "me": ["critique"], "team": [], "teamSet": false}});
         impeccable_account::store::write_private(&account.dir().join("agent-lines-personal.json"), entry.to_string().as_bytes()).unwrap();
         let (mut io, out) = io_at(&home);
         io.cwd = project.clone();
@@ -454,8 +457,8 @@ mod tests {
         for_session(&mut io, "codex");
         drop(io);
         let printed = String::from_utf8(out.stdout.borrow().clone()).unwrap();
-        let a11y = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "a11y").unwrap().2;
-        assert_eq!(printed.lines().collect::<Vec<_>>(), vec![crate::agent_block::LOOP, a11y]);
+        let critique = crate::agent_block::CATALOG.iter().find(|(id, _, _)| *id == "critique").unwrap().2;
+        assert_eq!(printed.lines().collect::<Vec<_>>(), vec![critique, crate::agent_block::LOOP]);
         assert!(!printed.contains("designer --wait"));
 
         let _ = std::fs::remove_dir_all(&root);
@@ -578,7 +581,7 @@ mod tests {
         let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
         impeccable_account::store::private_dir(&account.dir()).unwrap();
         let entry = serde_json::json!({"issuer": account.issuer, "login": 1, "fetchedAt": impeccable_account::session::now(),
-            "remote": {"rev": 1, "me": ["taste", "a11y"], "team": [], "teamSet": false}});
+            "remote": {"rev": 1, "me": ["taste", "critique"], "team": [], "teamSet": false}});
         impeccable_account::store::write_private(
             &account.dir().join("agent-lines-personal.json"),
             entry.to_string().as_bytes(),
@@ -613,7 +616,7 @@ mod tests {
         drop(run);
         let without_scope = String::from_utf8(out.stdout.borrow().clone()).unwrap();
         assert!(!without_scope.contains(crate::agent_block::TASTE), "{without_scope}");
-        assert!(without_scope.contains("WCAG 2.2 AA"), "{without_scope}");
+        assert!(without_scope.contains("run /impeccable critique"), "{without_scope}");
 
         // Active sign-in WITH taste:read -> taste.get line is emitted.
         write_state(true, vec!["account:read", "taste:read"]);

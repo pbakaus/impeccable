@@ -579,7 +579,8 @@ pub(crate) fn drop_unoffered(io: &Io) -> Vec<String> {
         let Some(d) = description(&spec.harness) else { continue };
         let mut changed = false;
         for file in d.rule_files(&spec.root) {
-            changed |= agent_block::set(&file, "loop", false).unwrap_or(false);
+            // Only the Loop line goes: the rest of the block keeps its bytes.
+            changed |= agent_block::drop_switches(&file, &["loop"]).unwrap_or(false);
         }
         if !spec.hooks.is_empty() || spec.wake_plugin.is_some() {
             let rest = Spec { hooks: vec![], wake_plugin: None, ..spec.clone() };
@@ -1365,6 +1366,13 @@ pub(crate) fn taste_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
     let support = support_path(io, &home);
     let Some(note) = read_json(&support.join(TARGETS)) else { return false };
     taste_hook_answer(&note, harness, root) == Some("on")
+}
+
+/// Whether the person said yes to the taste line in `file` through `loop connect --taste`.
+pub(crate) fn taste_line_answered(io: &Io, file: &Path) -> bool {
+    let Ok(home) = home(io) else { return false };
+    let support = support_path(io, &home);
+    read_json(&support.join(TARGETS)).is_some_and(|note| rule_taste_answer(&note, file) == Some("on"))
 }
 
 /// Whether any detected coding agent on this machine already has an enabled
@@ -2210,7 +2218,9 @@ fn disconnect_agents(io: &Io, only: Option<&str>, remove_mcp: bool) -> (Result<S
         let undo_ok = match run_spec("undo", spec) {
             Ok(result) => {
                 disconnected_any = true;
-                if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
+                // How we build keeps its own session hook after Loop goes, if the person said yes
+                // to Impeccable's lines in their agents' settings.
+                if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) && crate::agent_consent::allowed(&io.env) {
                     crate::claude_session::install_for(io, &spec.root);
                 }
                 if spec.harness == "codex" && !codex_trust::opted_out(io) {
@@ -4522,7 +4532,7 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     (out, rows)
 }
 
-fn yes_answer(bytes_read: usize, line: &str) -> bool {
+pub(crate) fn yes_answer(bytes_read: usize, line: &str) -> bool {
     bytes_read > 0 && matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
 }
 

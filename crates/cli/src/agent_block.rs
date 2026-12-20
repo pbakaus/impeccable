@@ -22,8 +22,8 @@ pub(crate) const LOOP_DESIGNER: &str = "Ask the person through Loop: loop.post (
 /// Loop instruction for Antigravity: written into `~/.gemini/GEMINI.md`, which Gemini CLI also
 /// reads, so the `designer --wait` sentence stays scoped to Antigravity.
 pub(crate) const LOOP_ANTIGRAVITY: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
-/// Matches the MCP server's own instruction text.
-pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
+/// Matches the MCP server's own instruction text. `context` prints it now.
+pub(crate) const TASTE: &str = impeccable_context::context_cli::CONTEXT_SWITCHES[0].1;
 
 /// Per-harness line overrides: `(switch_id, harnesses, line)`. Named harnesses get `line`
 /// instead of `CATALOG`'s default; every variant still reads and removes as `switch_id`.
@@ -38,14 +38,28 @@ const HARNESS_LINES: &[(&str, &[&str], &str)] = &[
 pub(crate) const CATALOG: [(&str, &str, &str); 9] = [
     ("use", "Use Impeccable for design work", "For design or UI work, use the impeccable skill (/impeccable)."),
     ("taste", "Follow my taste", TASTE),
-    ("wide", "Go wide before building new UI", "New UI: show three or four quick directions that differ in idea, let the person pick, then build only that one."),
-    ("browser", "Check UI in a real browser", "Before calling UI done, check it in a real browser at 1440 and 390 px wide."),
-    ("system", "Use the design system", "Use DESIGN.md's tokens and components, not one-off colors, sizes or components."),
+    ("wide", "Go wide before building new UI", context_line(1)),
+    ("browser", "Check UI in a real browser", context_line(2)),
+    ("system", "Use the design system", context_line(3)),
     ("critique", "Critique before a pull request", "Before a pull request that changes UI, run /impeccable critique on those pages and fix what it raises."),
     ("loop", "Ask through Loop", LOOP),
-    ("voice", "Write in the product's voice", "Write interface copy in the voice PRODUCT.md describes."),
-    ("a11y", "Meet WCAG 2.2 AA", "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls."),
+    ("voice", "Write in the product's voice", context_line(4)),
+    ("a11y", "Meet WCAG 2.2 AA", context_line(5)),
 ];
+
+const fn context_line(i: usize) -> &'static str {
+    impeccable_context::context_cli::CONTEXT_SWITCHES[i].1
+}
+
+/// The switches agents carry for a whole session: their user-level session hook, or a block in
+/// their rule file where they have no hook. Every other switch only matters while Impeccable
+/// runs, so `context` prints it and no agent file ever holds it.
+pub(crate) const SESSION_SWITCHES: [&str; 3] = ["use", "critique", "loop"];
+
+/// Whether `id` is one an agent's own files may carry.
+pub(crate) fn session_switch(id: &str) -> bool {
+    SESSION_SWITCHES.contains(&id)
+}
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -326,6 +340,71 @@ fn write_switches_unlocked(path: &Path, on: &[&str], harness: Option<&str>) -> R
     Ok(true)
 }
 
+/// Take the lines of the switches in `ids` out of `path`'s block and change nothing else: the
+/// other lines keep their wording, order and spacing. A block left with no line of any kind goes
+/// whole, as [`write_switches`] takes it out. For files Impeccable may only take lines out of
+/// (no yes from the person, a sign-out). `Ok(false)` when nothing changed.
+pub(crate) fn drop_switches(path: &Path, ids: &[&str]) -> Result<bool> {
+    if ids.is_empty() || matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(false);
+    }
+    locked(path, || {
+        let Some(mut before) = read(path)? else { return Ok(false) };
+        let original = before.clone();
+        // The taste block from before the single Impeccable block: it goes whole when taste goes.
+        if ids.contains(&"taste") {
+            if let Some((a, b)) = span(&before, OLD_TASTE.0, OLD_TASTE.1)? {
+                before = cut(&before, a, b);
+            }
+        }
+        let Some((a, b)) = span(&before, START, END)? else {
+            if before == original { return Ok(false) }
+            write(path, before.as_bytes())?;
+            return Ok(true);
+        };
+        let inner = &before[a + START.len()..b - END.len()];
+        let kept: Vec<&str> = inner
+            .split_inclusive('\n')
+            .filter(|l| !switch_of(l.trim_end_matches(['\n', '\r'])).is_some_and(|id| ids.contains(&id)))
+            .collect();
+        let after = if kept.concat() == inner {
+            before.clone()
+        } else if kept.iter().all(|l| l.trim().is_empty()) {
+            // Only the block goes: a legacy taste block that stays is left as it is.
+            cut(&before, a, b)
+        } else {
+            format!("{}{START}{}{END}{}", &before[..a], kept.concat(), &before[b..])
+        };
+        if after == original {
+            return Ok(false);
+        }
+        write(path, after.as_bytes())?;
+        Ok(true)
+    })
+}
+
+/// Cursor's rule on a sign-out: every switch line but Loop's comes out, as [`drop_switches`] does,
+/// and a rule of ours left with nothing but its header goes. Nothing else is reformatted, and git's
+/// exclude list isn't touched.
+pub(crate) fn drop_cursor(path: &Path, ids: &[&str]) -> Result<bool> {
+    let changed = drop_switches(path, ids)?;
+    let left = read(path)?.unwrap_or_default();
+    if left.starts_with(CURSOR_HEAD) && left[CURSOR_HEAD.len()..].trim().is_empty() {
+        fs::remove_file(path).map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    Ok(changed)
+}
+
+/// `text` without the block at `a..b`, its line break, and the blank line that set it apart.
+fn cut(text: &str, a: usize, b: usize) -> String {
+    let mut end = b;
+    if text[end..].starts_with("\r\n") { end += 2 } else if text[end..].starts_with('\n') { end += 1 }
+    let head = &text[..a];
+    let start = if head.ends_with("\r\n\r\n") { a - 2 } else if head.ends_with("\n\n") { a - 1 } else { a };
+    format!("{}{}", &text[..start], &text[end..])
+}
+
 /// Run `f` holding the lock that serializes every read-modify-write of one rule file
 /// across processes (`loop connect` and the sync worker): a lock file beside the file
 /// itself, taken with `create_new`, treated as stale after 30 s.
@@ -567,13 +646,15 @@ pub(crate) fn listing(io: &impeccable_common::Io) -> String {
     if let Some(root) = claude {
         let shown = show_path(&root.join("settings.json"));
         if crate::switch_sync::claude_user_hook_wired(io, &root) {
-            let mut ids: Vec<String> = impeccable_account::switches::cached_read(
+            let ids: Vec<String> = impeccable_account::switches::cached_read(
                 io,
                 None,
                 std::time::Instant::now(),
             )
             .map(|r| impeccable_account::switches::in_force(r).1)
             .unwrap_or_default();
+            // What the hook prints: the session switches, plus Loop's taste line where it said yes.
+            let mut ids: Vec<String> = ids.into_iter().filter(|i| session_switch(i)).collect();
             if crate::loop_connect::taste_enabled_for(io, "claude", &root)
                 && !ids.iter().any(|i| i == "taste")
             {
@@ -628,6 +709,59 @@ pub(crate) fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    // Catches (review): logout reformatting the Cursor rule or adding to git's exclude list instead of
+    // only taking Impeccable's lines out, and an emptied rule of ours staying behind.
+    #[test]
+    fn cursors_rule_loses_only_impeccables_lines_on_sign_out() {
+        let dir = std::env::temp_dir().join(format!("agent-block-cursor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rule = dir.join("impeccable.mdc");
+        let use_line = super::line_for("use", None).unwrap();
+        let loop_line = super::line_for("loop", None).unwrap();
+        let not_loop: Vec<&str> = CATALOG.iter().map(|(id, _, _)| *id).filter(|id| *id != "loop").collect();
+        std::fs::write(&rule, format!("{CURSOR_HEAD}{START}\n{use_line}\n{loop_line}\n{END}\nmine\n")).unwrap();
+        assert!(super::drop_cursor(&rule, &not_loop).unwrap());
+        assert_eq!(std::fs::read_to_string(&rule).unwrap(), format!("{CURSOR_HEAD}{START}\n{loop_line}\n{END}\nmine\n"));
+        std::fs::write(&rule, format!("{CURSOR_HEAD}{START}\n{use_line}\n{END}\n")).unwrap();
+        assert!(super::drop_cursor(&rule, &not_loop).unwrap());
+        assert!(!rule.exists(), "a rule of ours with only its header left stays behind");
+        assert!(!dir.join(".git").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Catches: a removal without the person's yes rewording, reordering or respacing the lines it
+    // keeps, or leaving an empty block behind.
+    #[test]
+    fn dropping_switches_changes_only_their_lines() {
+        let dir = std::env::temp_dir().join(format!("agent-block-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("AGENTS.md");
+        let old_loop = "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+        let a11y = super::line_for("a11y", None).unwrap();
+        let body = format!("# mine\n\n{START}\n{old_loop}\n\nmy own note\n{a11y}\n{END}\nafter\n");
+        std::fs::write(&file, &body).unwrap();
+        assert!(!super::drop_switches(&file, &["wide"]).unwrap(), "nothing of that switch is there");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+        assert!(super::drop_switches(&file, &["a11y"]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("# mine\n\n{START}\n{old_loop}\n\nmy own note\n{END}\nafter\n"));
+        std::fs::write(&file, format!("# mine\n\n{START}\n{a11y}\n{END}\n")).unwrap();
+        assert!(super::drop_switches(&file, &["a11y"]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+        // A legacy taste block that stays is left as it is when the modern block empties, and goes
+        // when taste does.
+        let legacy = format!("{}\n{}\n{}\n", OLD_TASTE.0, super::line_for("taste", None).unwrap(), OLD_TASTE.1);
+        std::fs::write(&file, format!("# mine\n\n{legacy}\n{START}\n{a11y}\n{END}\n")).unwrap();
+        assert!(super::drop_switches(&file, &["a11y"]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("# mine\n\n{legacy}"));
+        assert!(super::drop_switches(&file, &["taste"]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+        assert!(!super::drop_switches(&dir.join("missing.md"), &["a11y"]).unwrap());
+        assert!(!dir.join("missing.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]
@@ -879,13 +1013,14 @@ mod tests {
             "{wired}"
         );
 
-        // Cached personal How we build switches appear on Claude's row in catalog order.
+        // Cached personal How we build switches appear on Claude's row in catalog order: the session
+        // ones only, since `context` prints the others and the hook doesn't.
         let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
         impeccable_account::store::private_dir(&account.dir()).unwrap();
         let cached = serde_json::json!({
             "issuer": account.issuer,
             "fetchedAt": impeccable_account::session::now(),
-            "remote": { "rev": 1, "me": ["a11y", "browser"], "team": [], "teamSet": false }
+            "remote": { "rev": 1, "me": ["a11y", "critique", "browser", "use"], "team": [], "teamSet": false }
         });
         impeccable_account::store::write_private(
             &account.dir().join("agent-lines-personal.json"),
@@ -895,7 +1030,7 @@ mod tests {
         let with_switches = listing(&io).replace('\\', "/");
         assert!(
             with_switches.contains(
-                "Claude Code (SessionStart hook in ~/.claude/settings.json): browser, a11y\n"
+                "Claude Code (SessionStart hook in ~/.claude/settings.json): use, critique\n"
             ),
             "{with_switches}"
         );

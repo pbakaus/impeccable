@@ -2869,7 +2869,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   `.cursor/rules` or the rule is a symlink, when a rule of that name without this header
   is already there, or when git wouldn't ignore it (a repository `.gitignore` re-including
   it). Being per repository, it is never read as an edit: the sync only brings it to the
-  page's set. The switch sync writes the same files with the person's own set: it reads
+  page's set. The switch sync writes the same files with the person's own set (its session switches alone, and adding a line only after the person's yes: see "Agents carry three switches" below): it reads
   `GET /cli/v1/agents` with no repository, so `me` is their own choices over an all-on
   team, wherever it runs. A team's switches reach agents through the repository's own
   AGENTS.md block, never through these user-level files. Until they
@@ -3367,6 +3367,75 @@ for exactly these two ids.
 The two ids never reach a rule file: they are not `agent_block` switches, so
 the AGENTS.md / CLAUDE.md block, the session hook and `agent-lines` (text and
 `--json`) leave them out.
+
+## Agents carry three switches; `context` prints the rest
+
+Of the nine How we build switches, only the three that matter for a whole
+session go to the agents: `use`, `critique` and `loop`. They come from the
+agent's user-level `SessionStart` hook where it has one (Claude Code; Codex
+once its hook runs), else from the Impeccable block in its user-level rule
+file. The other six (`taste`, `wide`, `browser`, `system`, `voice`, `a11y`)
+only matter while Impeccable runs, so `context` prints them, read from the same
+cache and with the same rules as `HOW_WE_BUILD:` above. Their ids reach it in
+`IMPECCABLE_CONTEXT_HOW_WE_BUILD` too, and `taste` is dropped there for a sign-in
+without Taste access. For those that are on, `context` prints one part, after
+the `HOW_WE_BUILD:` lines, in catalog order:
+
+```
+HOW_WE_BUILD_RULES: the person's How we build choices for this work. Follow each one:
+- <the switch's line>
+```
+
+The lines are compiled in (`CONTEXT_SWITCHES`), the same text `switches
+--catalog` lists. The session hook, the rule-file block and `agent-lines`
+(text and `--json`) carry none of these six from the page, and the switch sync
+takes them out of any block an older version wrote. One exception stays:
+`loop connect --taste` still adds its taste line to a rule file, and its
+session-hook taste line, after asking per file. The sync keeps a taste line
+only in a file whose recorded `loop connect` answer is `on`, and takes it out
+of any other.
+
+### Files outside the project wait for a yes
+
+Impeccable adds its session lines (the hooks in `settings.json` and Codex's
+`hooks.json`, with Codex's trust in `config.toml`, and a hookless agent's
+rule-file block) only after the person says yes, kept as `"agentFiles": true`
+in `~/.impeccable/config.json` (`false` is a no). After a sign-in, `login` asks
+once at a terminal, naming each file, `Add them? [Y/n]`. Without a terminal it
+asks nothing, writes none of them and prints on stderr: `Your agents' session
+lines wait for a yes: they go in <files>, outside this project. To answer, run
+npx impeccable login in a terminal.` `loop connect` is the yes for what it
+connects, and `loop disconnect` puts Claude Code's How we build hook back only
+after a yes.
+
+Without a yes, the switch sync only takes lines out, and what stays keeps its
+bytes: the remaining lines keep their wording, order and spacing, and a block
+left with no line goes whole. A legacy `CLAUDE.md` block keeps only its session
+lines (and a taste line Loop recorded a yes for), and no hook is installed. A
+repository kept at the home folder makes its Cursor rule a user-level file, so
+the sync writes it only after a yes. A repeat install that skips the design
+hook in the agents' user settings doesn't repair the hooks there either. `login`'s own first install passes
+`--ask-user-hooks`, so its `-y` answers for the skill and never for the design
+hook in the agents' user settings. That hook is asked for at a terminal and
+skipped otherwise, with `Skipped the design hook: ...`. A global install, a
+project install whose root is the home folder, and an install that targets
+Hermes (whose plugin always goes in its user folder) follow the same rule, and
+a project's recorded `accepted` never answers for them.
+
+`logout` takes Impeccable's lines out again, signed in or not (so running it
+again finishes a cleanup that failed). It never does so from a sign-in kept in
+its own Impeccable home (`IMPECCABLE_HOME` other than `~/.impeccable`), nor
+while a sign-in to another account service is recorded in the same home: the
+lines are the same for both. A `settings.json` with no Impeccable hook in it
+is left as written. It removes the Claude Code and
+Codex session hooks (Claude Code keeps its hook while Loop is connected). It
+also removes every switch line but Loop's from the block in each agent's
+user-level rule file, in both Codex files when `AGENTS.override.md` sits beside
+`AGENTS.md`, and in `CLAUDE.md`, and it removes this repository's Cursor rule.
+A Loop line stays word for word: it is Loop's, and `loop disconnect` takes it
+out. It prints `Took Impeccable's lines out of <file>.` for each file it
+changed, and `Couldn't take Impeccable's lines out of <file>: <why>` for each
+it couldn't, then exits 1.
 
 ## `login` when already signed in
 

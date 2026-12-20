@@ -59,9 +59,12 @@ pub(crate) fn add_mcp(io: &mut Io) -> bool {
     let mut added = false;
     if crate::loop_connect::known_account(io) {
         added = connect_mcp_and_say(io);
-        // How we build reaches Claude Code and Codex at each session start (never CLAUDE.md).
-        crate::claude_session::install_all(io);
-        crate::codex_session::install(io);
+        // How we build's session lines reach Claude Code and Codex at each session start, from
+        // their user settings: outside the project, so only after the person's yes.
+        if crate::agent_consent::ask_after_sign_in(io) {
+            crate::claude_session::install_all(io);
+            crate::codex_session::install(io);
+        }
     }
     match before {
         Some(v) => io.env.insert(ACCOUNT_VAR.into(), v),
