@@ -174,6 +174,7 @@ describe('workflow execution boundaries', () => {
     expect(npmShimIdx).toBeLessThan(pointerIdx);
     expect(publish.steps[proRulesIdx]?.['continue-on-error']).toBeUndefined();
     expect(publish.steps[proRulesIdx]?.run).toContain('check-pro-rules.mjs --engine "$ENGINE"');
+    expect(publish.steps[proRulesIdx]?.run).toContain('are not published yet');
     expect(publish.steps[proRulesIdx]?.run).toContain('release-pro.mjs --dispatch-only');
     expect(publish.steps[proRulesIdx]?.run).toContain('commits/refs/tags/engine-v${ENGINE}');
     expect(publish.steps[proRulesIdx]?.run).toContain('--sha "$engine_sha"');

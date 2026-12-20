@@ -580,9 +580,15 @@ jobs:
           set -euo pipefail
           if ! err="$(node scripts/check-pro-rules.mjs --engine "$ENGINE" 2>&1)"; then
             echo "$err" >&2
-            engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha || true)"
-            if [ -n "$engine_sha" ]; then
-              node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$engine_sha" --ticket "$TICKET" || true
+            if printf '%s' "$err" | grep -q "are not published yet"; then
+              engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha || true)"
+              if [ -n "$engine_sha" ]; then
+                if ! node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$engine_sha" --ticket "$TICKET"; then
+                  echo "::warning::failed to dispatch the Pro engine bump for ${ENGINE}; check the Pro repository workflow"
+                fi
+              else
+                echo "::warning::missing engine-v${ENGINE} tag commit; skipped Pro engine bump dispatch"
+              fi
             fi
             exit 1
           fi

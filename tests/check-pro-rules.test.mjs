@@ -57,7 +57,7 @@ describe('checkProRules', () => {
     assert.deepEqual(result.targets, ENGINE_TARGETS);
   });
 
-  it('fails closed with one plain line on 404 (with and without missing list)', async () => {
+  it('fails closed with one plain line on JSON 404 (not published) and non-JSON 404 (endpoint unavailable)', async () => {
     const withMissing = await checkProRules({
       version: '0.1.54',
       fetchImpl: async () => jsonRes(404, { engine: '0.1.54', ready: false, missing: ['darwin-arm64', 'linux-x64'] }),
@@ -72,7 +72,14 @@ describe('checkProRules', () => {
     });
     assert.equal(plain404.ok, false);
     assert.equal(plain404.message.includes('\n'), false);
-    assert.match(plain404.message, /production Pro rules for engine 0\.1\.54 are not published yet\./);
+    assert.match(plain404.message, /production Pro rules check endpoint is unavailable for engine 0\.1\.54 \(HTTP 404\)\./);
+
+    const mismatched404 = await checkProRules({
+      version: '0.1.54',
+      fetchImpl: async () => jsonRes(404, { error: 'not_found' }),
+    });
+    assert.equal(mismatched404.ok, false);
+    assert.match(mismatched404.message, /endpoint is unavailable for engine 0\.1\.54 \(HTTP 404\)\./);
   });
 
   it('fails closed on 200 with incomplete targets, ready:false, wrong engine, or invalid JSON', async () => {

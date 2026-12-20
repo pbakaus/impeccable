@@ -179,22 +179,30 @@ export async function checkProRules({
     }
 
     if (res.status === 404) {
-      let missing = [];
+      let doc = null;
       try {
-        const doc = await readJsonWithSignal(res, controller.signal);
-        if (Array.isArray(doc?.missing)) {
-          missing = doc.missing.filter((t) => typeof t === 'string' && TARGET_NAME.test(t)).slice(0, 10);
-        }
+        doc = await readJsonWithSignal(res, controller.signal);
       } catch {
-        // Non-JSON 404 still fails closed with the plain missing message.
+        // Non-JSON 404 means the route is absent or the service is not serving it yet.
       }
-      const suffix = missing.length > 0 ? ` (missing: ${missing.join(', ')})` : '';
+      if (doc && typeof doc === 'object' && !Array.isArray(doc) && doc.ready === false && doc.engine === engine) {
+        const missing = Array.isArray(doc.missing)
+          ? doc.missing.filter((t) => typeof t === 'string' && TARGET_NAME.test(t)).slice(0, 10)
+          : [];
+        const suffix = missing.length > 0 ? ` (missing: ${missing.join(', ')})` : '';
+        return {
+          ok: false,
+          version: engine,
+          status: 404,
+          missing,
+          message: `Refusing to publish impeccable: production Pro rules for engine ${engine} are not published yet${suffix}.`,
+        };
+      }
       return {
         ok: false,
         version: engine,
         status: 404,
-        missing,
-        message: `Refusing to publish impeccable: production Pro rules for engine ${engine} are not published yet${suffix}.`,
+        message: `Refusing to publish impeccable: production Pro rules check endpoint is unavailable for engine ${engine} (HTTP 404).`,
       };
     }
 
