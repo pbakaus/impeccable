@@ -1,0 +1,25 @@
+{
+  "name": "impeccable-design-hook",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Runs the Impeccable design detector after UI-file edits in DeepSeek Harness and feeds the findings back before the turn closes.",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale",
+    "README.md",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
