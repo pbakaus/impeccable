@@ -578,7 +578,7 @@ jobs:
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if ! err="$(node scripts/check-pro-rules.mjs --engine "$ENGINE" 2>&1)"; then
+          if ! err="$(node scripts/check-pro-rules.mjs --engine "$ENGINE" --root release-src 2>&1)"; then
             echo "$err" >&2
             if printf '%s' "$err" | grep -q "are not published yet"; then
               engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha || true)"

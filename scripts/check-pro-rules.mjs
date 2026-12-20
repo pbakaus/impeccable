@@ -57,7 +57,7 @@ export function resolveEngineVersion({ engine, root = ROOT } = {}) {
   }
 
   const pkgPath = path.join(root, 'package.json');
-  if (engine === undefined && fs.existsSync(pkgPath)) {
+  if (fs.existsSync(pkgPath)) {
     let pkg;
     try {
       pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
@@ -72,7 +72,7 @@ export function resolveEngineVersion({ engine, root = ROOT } = {}) {
     }
     if (mismatched.length > 0) {
       throw new Error(
-        `Refusing to publish impeccable: package.json pins ${mismatched.join(', ')} but ENGINE_VERSION is ${version}.`
+        `Refusing to publish impeccable: package.json pins ${mismatched.join(', ')} but expected engine ${version}.`
       );
     }
   }

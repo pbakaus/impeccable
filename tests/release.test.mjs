@@ -18,6 +18,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { armLiveServerReaper, trackServerChild } from './lib/live-servers.mjs';
+
+armLiveServerReaper();
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE_SCRIPT = path.join(REPO_ROOT, 'scripts', 'release.mjs');
@@ -92,6 +95,8 @@ describe('release.mjs guards', () => {
   before(async () => {
     const serverScript = `
       const http = require('node:http');
+      process.stdin.resume();
+      process.stdin.on('end', () => process.exit(0));
       const server = http.createServer((req, res) => {
         if (req.url === '/cli/v1/releases/0.1.0') {
           res.writeHead(200, { 'content-type': 'application/json' });
@@ -109,7 +114,7 @@ describe('release.mjs guards', () => {
         process.stdout.write(String(server.address().port) + '\\n');
       });
     `;
-    proRulesServer = spawn(process.execPath, ['-e', serverScript], { stdio: ['ignore', 'pipe', 'inherit'] });
+    proRulesServer = trackServerChild(spawn(process.execPath, ['-e', serverScript], { stdio: ['pipe', 'pipe', 'inherit'] }));
     const port = await new Promise((resolve, reject) => {
       let buf = '';
       proRulesServer.stdout.on('data', (chunk) => {
