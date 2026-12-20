@@ -334,6 +334,7 @@ async function startFakeAccountServer(initial) {
         refresh_token: 'matrix-refresh-token',
         token_type: 'Bearer',
         expires_in: 3600,
+        sub: MATRIX_SUBJECT,
         scope: mode.tasteBetaWithoutScope
           ? 'account:read rules:read critiques:write needs-you:read needs-you:write artifacts:write journeys:start personas:read'
           : 'account:read rules:read critiques:write needs-you:read needs-you:write artifacts:write journeys:start personas:read taste:read taste:write',
@@ -585,7 +586,9 @@ function accountDir(impeccableHome, issuer) {
   return join(impeccableHome, 'account', digest);
 }
 
-function seedSignedInHome(impeccableHome, issuer, opts) {
+const MATRIX_SUBJECT = 'matrix-user-1';
+
+export function seedSignedInHome(impeccableHome, issuer, opts) {
   const dir = accountDir(impeccableHome, issuer);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const scopes = [
@@ -603,6 +606,7 @@ function seedSignedInHome(impeccableHome, issuer, opts) {
     token_endpoint: `${issuer}/oauth/token`,
     revocation_endpoint: `${issuer}/oauth/revoke`,
     login: 1,
+    subject: MATRIX_SUBJECT,
     signed_out_at: 0,
     foundations: true,
     taste: opts.withTasteScope,
@@ -615,6 +619,7 @@ function seedSignedInHome(impeccableHome, issuer, opts) {
     access_expires_at: nowSec + 3600,
   }), { mode: 0o600 });
   writeFileSync(join(dir, 'uploads.json'), JSON.stringify({
+    subject: MATRIX_SUBJECT,
     on: opts.critiquesUploadOn ? ['setup', 'critiques'] : ['setup'],
   }), { mode: 0o600 });
   writeFileSync(join(dir, 'sign-in-open'), `1 ${nowSec + 86_400}\n`, { mode: 0o600 });
