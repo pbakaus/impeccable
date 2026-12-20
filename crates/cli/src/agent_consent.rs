@@ -57,27 +57,35 @@ fn files(io: &Io) -> Vec<String> {
     out
 }
 
+/// What a yes does, the same words at a terminal and in the question an agent asks.
+pub(crate) fn what_yes_does(list: &str) -> String {
+    format!("At the start of every session, your agents are told to use Impeccable for design work, to critique UI before a pull request, and to ask you through Loop. That adds a few lines to {list}, outside this project. Logging out takes them out again.")
+}
+
+/// What a no means, said before the person answers.
+pub(crate) const WHAT_NO_MEANS: &str = "Your agents won't know to use Impeccable for design work or to critique UI before a pull request unless you ask each time, and their questions won't come to you through Loop. Nothing is written outside this project.";
+
+/// The files a yes changes, joined for the question, when there are any.
+pub(crate) fn files_listed(io: &Io) -> Option<String> {
+    let files = files(io);
+    (!files.is_empty()).then(|| files.join(", "))
+}
+
 /// After a sign-in: ask once, at a terminal, whether Impeccable may add its session lines to the
-/// agents' user settings. Without a terminal (an agent ran `login`) nothing is asked or written,
-/// and one line says how to answer. Returns whether the answer is yes.
+/// agents' user settings. Without a terminal (an agent ran `login`) nothing is asked or written
+/// here: login's closing questions tell the agent to ask the person (`login_questions`). Returns
+/// whether the answer is yes.
 pub(crate) fn ask_after_sign_in(io: &mut Io) -> bool {
     if let Some(yes) = answer(&io.env) {
         return yes;
     }
-    let files = files(io);
-    if files.is_empty() {
-        return false;
-    }
-    let list = files.join(", ");
+    let Some(list) = files_listed(io) else { return false };
     if !impeccable_account::uploads::at_terminal(io) {
-        io.err(&format!(
-            "Your agents' session lines wait for a yes: they go in {list}, outside this project. To answer, run {} in a terminal.\n",
-            impeccable_account::login_command(&io.env)
-        ));
         return false;
     }
     io.err(&format!(
-        "Impeccable can tell your agents to use it for design work, to critique UI before a pull request and to ask you through Loop, at the start of every session. That adds a few lines to {list}, outside this project. Logging out takes them out again.\nAdd them? [Y/n] "
+        "\nLet Impeccable add its session lines to your agents? We strongly recommend yes.\nYes: {}\nNo: {WHAT_NO_MEANS}\nAdd them? [Y/n] ",
+        what_yes_does(&list)
     ));
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line).unwrap_or(0);
@@ -87,6 +95,20 @@ pub(crate) fn ask_after_sign_in(io: &mut Io) -> bool {
         return false;
     }
     yes
+}
+
+/// `login --agent-files yes|no`: the person's answer, given to their agent, recorded. A yes also
+/// adds the session lines now, as the terminal question's yes does.
+pub(crate) fn record(io: &mut Io, yes: bool) -> Result<(), String> {
+    save(io, yes)?;
+    if yes && impeccable_account::sign_in_recorded(io) && crate::loop_connect::known_account(io) && !crate::install_sign_in::own_home(&io.env) {
+        crate::claude_session::install_all(io);
+        crate::codex_session::install(io);
+        // Agents without a session hook (Gemini CLI, Copilot, opencode) get their lines from the
+        // switch sync, which now has the yes: start it rather than wait for the next boot.
+        crate::setup_report::spawn_refresh(io, "switches-refresh");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -107,7 +129,7 @@ mod tests {
         assert!(!super::ask_after_sign_in(&mut io));
         drop(io);
         let said = String::from_utf8(out.stderr.borrow().clone()).unwrap();
-        assert!(said.contains("wait for a yes: they go in ~/.claude/settings.json, outside this project"), "{said}");
+        assert!(said.is_empty(), "login's closing questions ask through the agent, not this: {said}");
         assert_eq!(super::answer(&env), None, "no answer is recorded for the person");
         assert!(!home.join(".claude/settings.json").exists());
 

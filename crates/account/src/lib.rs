@@ -815,6 +815,7 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
 }
 
 const LOGIN_USAGE: &str = "Usage: impeccable login [--no-browser] [--force] [--auth-only]
+       impeccable login [--agent-files yes|no] [--setup-report yes|no]
 
 Set up Impeccable: installs the skills for your coding tools first if they aren't
 there yet (as `impeccable install -y` does), then signs in to your Impeccable
@@ -824,6 +825,10 @@ Options:
   --no-browser   Print the sign-in link on stdout instead of opening a browser
   --force        Sign in again even when already signed in
   --auth-only    Sign in only; skip skill install, MCP setup, and post-login follow-ups
+
+Recording the person's answers (an agent that helped them sign in asks them, then runs this):
+  --agent-files yes|no    Whether Impeccable adds its session lines to your agents' user settings
+  --setup-report yes|no   Whether this machine reports its Impeccable setup to your account once a day
 ";
 
 /// Start the system browser on `url`. Never through a shell: the URL is an

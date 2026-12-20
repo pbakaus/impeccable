@@ -167,6 +167,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "ignores" | "ignore" => impeccable_detect::run_ignores(rest, io),
         // Account sign-in. These never dispatch to the Pro engine.
         "login" => {
+            // `login --agent-files yes|no --setup-report yes|no` records the answers a person gave
+            // their agent, and signs in to nothing.
+            if let Some(code) = crate::login_questions::record(rest, io) {
+                return code;
+            }
             // Login is the one setup command: with no skill in place for this machine's
             // agents yet, it installs as `install -y` does, then signs in.
             let help = rest.iter().any(|a| a == "--help" || a == "-h");
@@ -234,6 +239,8 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 // "the formatting and line breaks in the cli are all over the place").
                 let setup = impeccable_account::setup_status::after_login_here(io, tools_added);
                 sign_in_summary(io, setup.as_ref());
+                // No one at a terminal: the decisions only the person can make, for their agent to ask.
+                crate::login_questions::print_for_agent(io);
             }
             code
         }

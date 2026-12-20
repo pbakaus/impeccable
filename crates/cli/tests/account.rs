@@ -279,7 +279,9 @@ fn login_offers_loop_connect_only_when_loop_is_installed_and_an_agent_is_not_con
     env.insert("IMPECCABLE_CURSOR_BIN".into(), home.join("no-cursor").display().to_string());
 
     let (out, err) = login_output(&env, &home);
-    assert!(!err.contains("Loop"), "no Loop, no offer: {err}");
+    // The closing questions name Loop only as the way an agent can ask; they offer nothing.
+    let before_questions = err.split("QUESTIONS FOR THE PERSON").next().unwrap_or_default();
+    assert!(!before_questions.contains("Loop"), "no Loop, no offer: {err}");
     assert_eq!(out, "", "stdout carries the link alone");
 
     let macos = home.join("Applications/Impeccable Loop.app/Contents/MacOS");
@@ -2325,4 +2327,60 @@ fn concept_seed_uses_authenticated_pro_roll_and_never_sends_bearer_to_custom_api
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     assert!(rotated, "detached refresh must complete rotation and persist new generation");
+}
+
+#[test]
+fn login_records_the_answers_a_person_gave_their_agent_and_signs_in_to_nothing() {
+    // Catches: the commands an agent runs to record a person's answers starting a sign-in, recording
+    // something the person didn't say, or recording the setup report without a sign-in.
+    let fake = Fake::start();
+    let mut env = fake.env("login-record-answers");
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
+    let record = |args: &[&str]| {
+        let mut all = vec!["login"];
+        all.extend_from_slice(args);
+        let out = impeccable(&env, &all).stdin(Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let config = || std::fs::read_to_string(home.join(".impeccable/config.json")).unwrap_or_default();
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+
+    // Signed out: the setup report needs a sign-in, and nothing opens a sign-in.
+    let (code, out, err) = record(&["--setup-report", "yes"]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(err.contains("needs a sign-in"), "{err}");
+    // Given together, a refused setup answer records the other one neither.
+    let (code, _, err) = record(&["--agent-files", "yes", "--setup-report", "yes"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(!config().contains("agentFiles"), "the agent-files answer was saved beside a refused one: {}", config());
+    // Only the person's yes or no, and nothing beside the answers.
+    for bad in [&["--agent-files", "sure"][..], &["--agent-files"][..], &["--agent-files", "no", "--no-browser"][..]] {
+        let (code, out, _) = record(bad);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{bad:?}");
+    }
+    assert!(!config().contains("agentFiles"), "a refused answer was recorded: {}", config());
+    // A no is recorded and writes nothing outside the project.
+    let (code, out, err) = record(&["--agent-files", "no"]);
+    assert_eq!((code, out.as_str()), (Some(0), ""), "{err}");
+    assert!(err.contains("Saved: nothing is written outside this project."), "{err}");
+    let saved: serde_json::Value = serde_json::from_str(&config()).unwrap();
+    assert_eq!(saved["agentFiles"], serde_json::json!(false), "{}", config());
+    assert!(!home.join(".claude/settings.json").exists());
+    assert_eq!(fake.hits("/oauth/token"), 0, "recording an answer signed in");
+    assert!(!impeccable_account::sign_in_recorded(&impeccable_common::Io::captured("", home.clone(), env.clone()).0));
+
+    // Signed in: both answers at once, and the setup report is on.
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    let (code, out, err) = record(&["--agent-files", "no", "--setup-report", "yes"]);
+    assert_eq!((code, out.as_str()), (Some(0), ""), "{err}");
+    assert!(err.contains("Saved: this machine's setup is reported once a day."), "{err}");
+    assert!(impeccable_account::uploads::on(&account).contains(&impeccable_account::uploads::Kind::Setup));
+    let (code, _, err) = record(&["--setup-report", "no"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(impeccable_account::uploads::is_declined(&account, impeccable_account::uploads::Kind::Setup));
 }

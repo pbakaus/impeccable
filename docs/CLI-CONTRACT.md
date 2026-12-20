@@ -3401,12 +3401,49 @@ Impeccable adds its session lines (the hooks in `settings.json` and Codex's
 `hooks.json`, with Codex's trust in `config.toml`, and a hookless agent's
 rule-file block) only after the person says yes, kept as `"agentFiles": true`
 in `~/.impeccable/config.json` (`false` is a no). After a sign-in, `login` asks
-once at a terminal, naming each file, `Add them? [Y/n]`. Without a terminal it
-asks nothing, writes none of them and prints on stderr: `Your agents' session
-lines wait for a yes: they go in <files>, outside this project. To answer, run
-npx impeccable login in a terminal.` `loop connect` is the yes for what it
-connects, and `loop disconnect` puts Claude Code's How we build hook back only
-after a yes.
+once at a terminal. The question states the recommendation, what a yes does
+(naming each file) and what a no means, then asks `Add them? [Y/n]`. Without a
+terminal it asks nothing and writes none of them, and the person's agent asks
+instead (below). `loop connect` is the yes for what it connects, and
+`loop disconnect` puts Claude Code's How we build hook back only after a yes.
+
+### A sign-in an agent ran: the agent asks the person
+
+When `login` runs with no one at a terminal (stdin or stderr not a terminal;
+never under `CI`), it closes, after its setup lines, with one block on stderr
+for the agent that ran it. The block lists each decision still open, in order:
+- **Session lines:** whether Impeccable adds its session lines to the agents'
+  user settings. Asked only for a production or staging sign-in, outside a
+  sign-in kept in its own Impeccable home, and while `agentFiles` is unanswered.
+- **Setup report:** whether this machine reports its setup once a day. Asked
+  while that choice is undecided and usage data isn't switched off.
+
+```
+QUESTIONS FOR THE PERSON: if you're an AI agent helping this person sign in, ask them each question below and wait for their answer. Ask through Loop (loop.post) if its tools are in this session, otherwise with your question tool. Give them the recommendation and what each answer means, as written. Never answer for them, and record only the answer they give.
+
+1. <question> We strongly recommend yes.
+   Yes: <what a yes does>
+   No: <what a no means>
+   Record their answer: <cli> login --agent-files yes (yes) or <cli> login --agent-files no (no)
+```
+
+With nothing open it prints no block.
+
+`login --agent-files yes|no` and `login --setup-report yes|no` (either or both)
+record the answer and sign in to nothing:
+- `--agent-files yes` also adds the session lines now, for a recorded
+  production or staging sign-in, as the terminal question's yes does. It
+  installs the Claude Code and Codex hooks and starts the switch sync, which
+  writes the block for agents without a hook.
+- `--setup-report` needs a sign-in that names its account. Without one it
+  exits 1 and records nothing, including an `--agent-files` answer given with
+  it. A yes syncs the choice to the account and schedules the first report.
+- Each prints one `Saved: ...` line on stderr.
+- A value other than `yes` or `no`, or any other option beside them, exits 2
+  and records nothing.
+
+At a terminal, the setup-report question says `We strongly recommend yes.`
+and what a no means, before its `[y/N]`.
 
 Without a yes, the switch sync only takes lines out, and what stays keeps its
 bytes: the remaining lines keep their wording, order and spacing, and a block
