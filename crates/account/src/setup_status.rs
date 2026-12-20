@@ -257,6 +257,9 @@ fn project_line(v: &Value) -> Option<String> {
     })
 }
 
+/// The places the service picks `next` from; nothing else is ever promoted to it.
+const NEXT_PLACES: [&str; 4] = ["agent", "agent-tools", "extension", "github"];
+
 /// `login`'s closing lines, after its follow-ups, for the account this environment names: on stderr with the
 /// rest of login's words, so stdout keeps only what a script reads, and quiet when the read fails. When login just gave
 /// an agent Impeccable's tools, the service can't see them until the agent's next start, so `agent-tools` is shown as
@@ -299,12 +302,14 @@ fn closing(mut v: Value, tools_added: bool, named: bool) -> Value {
     };
     if v["next"].is_object() && is_suppressed(&v["next"]) {
         // Promote the next remaining eligible step from `places` so the person
-        // still gets one clear next step instead of a dead end.
+        // still gets one clear next step instead of a dead end. Only from the places
+        // the service itself picks a next step from: Loop is never the next step.
         let replacement = v["places"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|p| p["state"] == "off")
+            .filter(|p| NEXT_PLACES.contains(&p["kind"].as_str().unwrap_or("")))
             .filter_map(|p| p.get("step").filter(|s| s.is_object()))
             .find(|s| s["id"] != "upgrade" && !is_suppressed(s))
             .cloned()
@@ -461,6 +466,20 @@ mod tests {
         assert_eq!(closing(with("github"), true, false)["next"]["place"], "github");
         // Greptile on #1944: the CLI's own "impeccable loop connect" sentence already printed, so the closing lines
         // don't name it again; without that sentence they still do.
+        // Loop is never promoted to the next step, so with only Loop left there is none.
+        let only_loop = json!({
+            "next": { "id": "x", "place": "agent-tools", "label": "L", "url": null, "command": "c" },
+            "places": [
+                { "kind": "agent-tools", "state": "off", "step": { "id": "x", "place": "agent-tools", "label": "L", "command": "c" } },
+                { "kind": "extension", "state": "off", "step": null },
+                { "kind": "loop", "state": "off", "step": { "id": "try-loop", "place": "loop", "label": "Try Loop", "command": "npx impeccable loop install" } },
+                { "kind": "github", "state": "off", "step": { "id": "gh", "place": "github", "label": "Add to GitHub", "url": "https://github.com/apps/x" } },
+            ],
+        });
+        assert_eq!(closing(only_loop.clone(), true, false)["next"]["id"], "gh");
+        let mut no_github = only_loop;
+        no_github["places"][3]["step"] = Value::Null;
+        assert!(closing(no_github, true, false)["next"].is_null());
         let repair = json!({ "next": { "id": "repair-agent", "place": "agent", "label": "Repair", "url": null, "command": "npx impeccable loop connect" } });
         assert!(closing(repair.clone(), false, true)["next"].is_null());
         assert_eq!(closing(repair, false, false)["next"]["id"], "repair-agent");
@@ -506,7 +525,8 @@ mod tests {
         assert!(text.contains("Connected: Impeccable CLI, MCP tools (ready on next agent session), telepathy.\n"), "{text}");
         assert!(text.contains("Not connected yet: Loop.\n"), "{text}");
         assert!(!text.contains("Not connected yet: MCP tools"), "{text}");
-        assert!(text.contains("Next: Get it for Mac: npx impeccable loop install\n"), "{text}");
+        // Loop is never promoted to the next step: the service never makes it one.
+        assert!(!text.contains("loop install"), "{text}");
 
         // Both bare `impeccable …` and `npx impeccable …` service commands follow IMPECCABLE_SELF.
         let beta_env = std::collections::HashMap::from([(
