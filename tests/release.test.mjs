@@ -13,7 +13,7 @@
  */
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,6 +56,8 @@ const ENGINE_GUARDS_OFF = {
 // The pre-launch copy check asks the account server whether sign-in is open.
 // A closed local port answers "no" at once, which is the state before launch.
 const ACCOUNT_OFF = { IMPECCABLE_ACCOUNT_URL: 'http://127.0.0.1:9' };
+let proRulesServer;
+let proRulesUrl = '';
 
 function runRelease(cwd, ...args) {
   return runReleaseWith({}, cwd, ...args);
@@ -67,7 +69,7 @@ function runReleaseWith(env, cwd, ...args) {
       cwd,
       encoding: 'utf-8',
       timeout: 60000,
-      env: { ...process.env, ...ENGINE_GUARDS_OFF, ...ACCOUNT_OFF, ...env },
+      env: { ...process.env, ...ENGINE_GUARDS_OFF, ...ACCOUNT_OFF, IMPECCABLE_PRO_RULES_URL: proRulesUrl, ...env },
     });
     return { code: 0, stdout, stderr: '' };
   } catch (err) {
@@ -87,7 +89,39 @@ describe('release.mjs guards', () => {
     fs.writeFileSync(abs, contents);
   };
 
-  before(() => {
+  before(async () => {
+    const serverScript = `
+      const http = require('node:http');
+      const server = http.createServer((req, res) => {
+        if (req.url === '/cli/v1/releases/0.1.0') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            engine: '0.1.0',
+            ready: true,
+            targets: ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64'],
+          }));
+          return;
+        }
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ engine: req.url.split('/').pop(), ready: false, missing: ['darwin-arm64'] }));
+      });
+      server.listen(0, '127.0.0.1', () => {
+        process.stdout.write(String(server.address().port) + '\\n');
+      });
+    `;
+    proRulesServer = spawn(process.execPath, ['-e', serverScript], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const port = await new Promise((resolve, reject) => {
+      let buf = '';
+      proRulesServer.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const nl = buf.indexOf('\n');
+        if (nl !== -1) resolve(buf.slice(0, nl).trim());
+      });
+      proRulesServer.once('error', reject);
+      proRulesServer.once('exit', (code) => reject(new Error(`proRulesServer exited early (${code})`)));
+    });
+    proRulesUrl = `http://127.0.0.1:${port}`;
+
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-release-'));
     bareDir = path.join(root, 'origin.git');
     workDir = path.join(root, 'work');
@@ -103,7 +137,7 @@ describe('release.mjs guards', () => {
     // (and check-engine-release.mjs imports fetch-engine.mjs), so stage them
     // too or the dry runs fail to resolve the modules instead of exercising
     // the guard.
-    for (const dep of ['check-engine-release.mjs', 'fetch-engine.mjs', 'sign-bundle.mjs', 'bundle-signing-keys.json', 'release-gates.mjs', 'loop-fallback-matrix.mjs']) {
+    for (const dep of ['check-engine-release.mjs', 'check-pro-rules.mjs', 'fetch-engine.mjs', 'sign-bundle.mjs', 'bundle-signing-keys.json', 'release-gates.mjs', 'loop-fallback-matrix.mjs']) {
       fs.copyFileSync(path.join(REPO_ROOT, 'scripts', dep), path.join(workDir, 'scripts', dep));
     }
     write('.claude-plugin/plugin.json', JSON.stringify({ name: 'impeccable', version: '1.2.3' }));
@@ -129,6 +163,7 @@ describe('release.mjs guards', () => {
   });
 
   after(() => {
+    if (proRulesServer) proRulesServer.kill('SIGTERM');
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -468,6 +503,27 @@ describe('release.mjs guards', () => {
     assert.equal(code, 0, stdout);
     assert.match(stdout, /CLI 9\.9\.9/);
     assert.match(stdout, /- \*\*New detect flags\.\*\*/);
+  });
+
+  it('cli: refuses when production Pro rules are missing or unreachable, even with IMPECCABLE_SKIP_ENGINE_CHECK=1', () => {
+    write('ENGINE_VERSION', '0.1.99\n');
+    write('package.json', JSON.stringify({
+      name: 'impeccable',
+      version: '9.9.9',
+      optionalDependencies: { '@impeccable/cli-darwin-arm64': '0.1.99', '@impeccable/cli-linux-x64': '0.1.99' },
+    }));
+    git(workDir, 'commit', '-qam', 'bump engine without pro rules');
+    git(workDir, 'push', '-q', 'origin', 'main');
+
+    const missing = runReleaseWith({ IMPECCABLE_SKIP_ENGINE_CHECK: '1' }, workDir, 'cli');
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr, /Refusing to publish impeccable: production Pro rules for engine 0\.1\.99 are not published yet \(missing: darwin-arm64\)\./);
+    assert.doesNotMatch(missing.stdout, /Creating annotated tag/);
+
+    const unreachable = runReleaseWith({ IMPECCABLE_SKIP_ENGINE_CHECK: '1', IMPECCABLE_PRO_RULES_URL: 'http://127.0.0.1:9' }, workDir, 'cli');
+    assert.equal(unreachable.code, 1);
+    assert.match(unreachable.stderr, /Refusing to publish impeccable: could not verify production Pro rules for engine 0\.1\.99/);
+    assert.doesNotMatch(unreachable.stdout, /Creating annotated tag/);
   });
 
   // cli-v4.13.3's prerelease notes named Pro before launch. The entry is
