@@ -113,25 +113,40 @@ pub(crate) fn install(io: &mut Io) {
     }
 }
 
-/// After a sign-out: the session hook out of Codex's hooks, its trust taken back first.
-pub(crate) fn remove(io: &mut Io) {
-    let Some((exe, root)) = crate::loop_connect::codex(io) else { return };
-    let Ok(v) = read(&root.join("hooks.json")) else { return };
+/// After a sign-out: the session hook out of Codex's hooks, its trust taken back first. Without
+/// Codex on this machine the hook still goes (there is no trust to take back). Returns the file
+/// it could not clean, with why, so a sign-out can say so and fail.
+pub(crate) fn remove(io: &mut Io) -> Vec<(PathBuf, String)> {
+    let codex = crate::loop_connect::codex(io);
+    let Some(root) = codex.as_ref().map(|(_, root)| root.clone()).or_else(|| root(io)) else { return Vec::new() };
+    let path = root.join("hooks.json");
+    let v = match read(&path) {
+        Ok(v) => v,
+        // A file Codex can't read is only ours to report when our hook is written in it.
+        Err(e) => {
+            let ours = std::fs::read(&path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(MARK));
+            return if ours { vec![(path, e)] } else { Vec::new() };
+        }
+    };
     let written: Vec<crate::codex_trust::Written> = our_hooks(&v).iter()
         .filter_map(|h| Some((h["command"].as_str()?.to_string(), h["timeout"].as_u64())))
         .collect();
     if written.is_empty() {
-        return;
+        return Vec::new();
     }
     // Loop stays connected after a sign-out, and with the hook gone only the rule file can say
     // so: put its line back first (the refresh can't while signed out).
     if crate::loop_connect::loop_enabled_for(io, "codex", &root) {
-        let _ = crate::agent_block::set_for(&rule_file(&root), "loop", true, Some("codex"));
+        let _ = crate::agent_block::set(&rule_file(&root), "loop", true);
     }
-    if !crate::codex_trust::opted_out(io) {
-        let _ = crate::codex_trust::untrust(&exe, &root, &written);
+    // A trust entry left for a hook that is gone runs nothing, so only the hook's removal counts.
+    if let Some((exe, _)) = codex.as_ref().filter(|_| !crate::codex_trust::opted_out(io)) {
+        let _ = crate::codex_trust::untrust(exe, &root, &written);
     }
-    let _ = set(&root, None);
+    match set(&root, None) {
+        Ok(_) => Vec::new(),
+        Err(e) => vec![(path, e)],
+    }
 }
 
 /// Our hook is in `hooks.json` and the launcher it names is there to run.

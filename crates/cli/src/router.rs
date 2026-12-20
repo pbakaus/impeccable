@@ -254,11 +254,17 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let clean_agents = !crate::install_sign_in::own_home(&io.env) && !impeccable_account::other_sign_in_recorded(io);
             let code = impeccable_account::run_logout(rest, io);
             // How we build needs a sign-in: session hooks go with it (Claude keeps its hook while Loop is connected).
-            if code == 0 && rest.is_empty() && clean_agents {
-                crate::claude_session::remove_unused(io);
-                crate::codex_session::remove(io);
+            // Also after a sign-out that failed to clear the stored sign-in: the person asked to leave, and the
+            // files are cleaned the same either way. Bad arguments (a non-empty `rest`) clean nothing.
+            if rest.is_empty() && clean_agents {
+                let mut failed = crate::claude_session::remove_unused(io);
+                failed.extend(crate::codex_session::remove(io));
                 // And the lines Impeccable put in the agents' rule files.
-                let (changed, failed) = crate::switch_sync::strip_on_logout(io);
+                let (changed, stripped_failed) = crate::switch_sync::strip_on_logout(io);
+                failed.extend(stripped_failed);
+                // Each lock that was held says so once.
+                let mut seen = Vec::new();
+                failed.retain(|f| { let new = !seen.contains(f); if new { seen.push(f.clone()); } new });
                 let home = std::path::PathBuf::from(impeccable_context::util::homedir(&io.env));
                 let shown = |p: &std::path::Path| match p.strip_prefix(&home) {
                     Ok(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),

@@ -862,6 +862,20 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
     let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
     assert_eq!(read(&opencode), "Fresh.\n", "a second logout left Impeccable's lines");
+    // A Claude Code settings.json with our session hook that no longer parses can't be cleaned: the
+    // logout says which file and fails, so the person knows a hook is left. One with no hook of ours
+    // that doesn't parse is the person's, and the logout says nothing about it.
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let settings = home.join(".claude/settings.json");
+    std::fs::write(&settings, "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"command\": \"IMPECCABLE_HOOK_HARNESS=claude x hook\"}]}]},").unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("Couldn't take Impeccable's lines out of ~/.claude/settings.json: Claude Code's settings.json isn't valid JSON"), "{said}");
+    std::fs::write(&settings, "{\"model\": ").unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::remove_dir_all(home.join(".claude")).unwrap();
     // While another service's sign-in stands in this home (production, as staging signs out), the
     // lines are the same for both, so a logout leaves them.
     let other = impeccable_account::config::Account { issuer: "https://api.impeccable-staging.style".into(), home: home.join(".impeccable") };
