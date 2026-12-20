@@ -688,6 +688,38 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
 }
 
 #[test]
+fn without_a_yes_a_home_rooted_cursor_rule_only_loses_lines_and_keeps_loops() {
+    // Catches (review): a repository kept at the home folder, whose Cursor rule is a user-level
+    // file, getting lines added without the person's yes, or losing the Loop line Loop wrote there.
+    let fake = Fake::start();
+    let mut env = fake.env("switch-home-cursor");
+    env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
+    let home = std::path::PathBuf::from(&env["HOME"]);
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
+    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&home).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/dotfiles.git"]);
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    browser(url.trim());
+    assert!(child.wait().unwrap().success());
+    let rule = home.join(".cursor/rules/impeccable.mdc");
+    std::fs::create_dir_all(rule.parent().unwrap()).unwrap();
+    let head = "---\ndescription: Impeccable, your personal switches (kept out of git)\nalwaysApply: true\n---\n";
+    let use_line = "For design or UI work, use the impeccable skill (/impeccable).";
+    let loop_line = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+    std::fs::write(&rule, format!("{head}<!-- impeccable start -->\n{use_line}\n{loop_line}\n<!-- impeccable end -->\n")).unwrap();
+    fake.route("GET", "/cli/v1/agents", 200, vec![], r#"{"rev":1,"team":null,"me":["critique"]}"#);
+    assert!(impeccable(&env, &["switches-refresh"]).current_dir(&home).status().unwrap().success());
+    // `use` is off on the page, so it goes; Loop's line stays word for word; `critique` isn't added.
+    assert_eq!(
+        std::fs::read_to_string(&rule).unwrap(),
+        format!("{head}<!-- impeccable start -->\n{loop_line}\n<!-- impeccable end -->\n")
+    );
+}
+
+#[test]
 fn without_a_yes_claude_md_loses_only_its_switch_lines_where_the_hook_carries_them() {
     // Catches (review): the refresh rewriting CLAUDE.md wholesale without the person's yes once
     // Claude Code's user hook is wired, which also moved or dropped their own lines.
