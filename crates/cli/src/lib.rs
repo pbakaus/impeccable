@@ -41,6 +41,7 @@ mod setup_report;
 mod engine_cleanup;
 mod install_sign_in;
 mod walkthrough;
+mod film_admit;
 mod try_target;
 
 /// Applies a leading hidden `--local` or `--staging` (strips it, sets the rehearsal target's environment in
