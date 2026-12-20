@@ -673,6 +673,12 @@ fn two_agents_follow_the_page_and_an_unreadable_file_sends_nothing() {
         assert_eq!(fake.hits("/cli/v1/agents/me"), before);
         assert!(lines(&codex).contains(loop_plain));
     }
+    // A sign-in kept in its own Impeccable home (this one is HOME itself, not ~/.impeccable) never
+    // cleans the machine's agents on logout.
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    assert!(out.status.success());
+    assert!(lines(&codex).contains("<!-- impeccable start -->"), "{}", lines(&codex));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("Took Impeccable's lines out"));
 }
 
 #[test]
@@ -720,6 +726,8 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
     let mut env = fake.env("switch-harnesses");
     env.insert("IMPECCABLE_NO_UPDATE_CHECK".into(), "1".into());
     let home = std::path::PathBuf::from(&env["HOME"]);
+    // The default ~/.impeccable home: logout cleans agents' files only for the machine's own sign-in.
+    env.insert("IMPECCABLE_HOME".into(), home.join(".impeccable").display().to_string());
     let project = home.join("site");
     std::fs::create_dir_all(&project).unwrap();
     let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&project).output().unwrap().status.success());
@@ -778,6 +786,11 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
         assert!(said.contains(&format!("Took Impeccable's lines out of {shown}.")), "{said}");
     }
     assert_eq!(read(&opencode), "Fresh.\n");
+    // Logging out again, signed out, touches nothing.
+    std::fs::write(&opencode, "Fresh.\n\n<!-- impeccable start -->\nFor design or UI work, use the impeccable skill (/impeccable).\n<!-- impeccable end -->\n").unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    assert!(out.status.success());
+    assert!(read(&opencode).contains("<!-- impeccable start -->"), "a logout with no sign-in cleaned the agents' files");
 }
 
 #[test]

@@ -1367,6 +1367,13 @@ pub(crate) fn taste_enabled_for(io: &Io, harness: &str, root: &Path) -> bool {
     taste_hook_answer(&note, harness, root) == Some("on")
 }
 
+/// Whether the person said yes to the taste line in `file` through `loop connect --taste`.
+pub(crate) fn taste_line_answered(io: &Io, file: &Path) -> bool {
+    let Ok(home) = home(io) else { return false };
+    let support = support_path(io, &home);
+    read_json(&support.join(TARGETS)).is_some_and(|note| note[TASTE_KEY][file.display().to_string()] == "on")
+}
+
 /// Whether any detected coding agent on this machine already has an enabled
 /// Impeccable MCP server entry serving the current account locally (read-only,
 /// no subprocesses, no Keychain).

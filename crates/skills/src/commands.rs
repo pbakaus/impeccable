@@ -900,7 +900,12 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
             // It runs before the duplicate cleanup below, as `update` does, so a
             // stale project manifest it retargets at the home skill is then
             // pruned rather than left as a second home hook.
-            hook_manifest::repair_stale_hook_manifests(&sys, &hook_root, &hook_targets, Some(&install_root))?;
+            // Not where the person just held back the hook in their agents' user settings: a
+            // repair there could bring a dead hook back to life without their yes.
+            let user_settings = scope == Scope::User || home_project || hook_targets.contains(&".hermes");
+            if want_hooks || !user_settings {
+                hook_manifest::repair_stale_hook_manifests(&sys, &hook_root, &hook_targets, Some(&install_root))?;
+            }
             // A repeat user-scope install whose user hook is already current
             // never sends Claude through copy_provider_hooks, so the
             // duplicate-hook cleanup that function ends with runs here as well.

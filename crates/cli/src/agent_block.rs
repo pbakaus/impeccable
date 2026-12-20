@@ -340,6 +340,36 @@ fn write_switches_unlocked(path: &Path, on: &[&str], harness: Option<&str>) -> R
     Ok(true)
 }
 
+/// Take the lines of the switches in `ids` out of `path`'s block and change nothing else: the
+/// other lines keep their wording, order and spacing. A block left with no line of any kind goes
+/// whole, as [`write_switches`] takes it out. For files Impeccable may only take lines out of
+/// (no yes from the person, a sign-out). `Ok(false)` when nothing changed.
+pub(crate) fn drop_switches(path: &Path, ids: &[&str]) -> Result<bool> {
+    if ids.is_empty() || matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(false);
+    }
+    locked(path, || {
+        let Some(before) = read(path)? else { return Ok(false) };
+        let Some((a, b)) = span(&before, START, END)? else { return Ok(false) };
+        let inner = &before[a + START.len()..b - END.len()];
+        let kept: Vec<&str> = inner
+            .split_inclusive('\n')
+            .filter(|l| !switch_of(l.trim_end_matches(['\n', '\r'])).is_some_and(|id| ids.contains(&id)))
+            .collect();
+        if kept.concat() == inner {
+            return Ok(false);
+        }
+        if kept.iter().all(|l| l.trim().is_empty()) {
+            let after = with_switches_inner(&before, &[], None, false)?;
+            write(path, after.as_bytes())?;
+            return Ok(true);
+        }
+        let after = format!("{}{START}{}{END}{}", &before[..a], kept.concat(), &before[b..]);
+        write(path, after.as_bytes())?;
+        Ok(true)
+    })
+}
+
 /// Run `f` holding the lock that serializes every read-modify-write of one rule file
 /// across processes (`loop connect` and the sync worker): a lock file beside the file
 /// itself, taken with `create_new`, treated as stale after 30 s.
@@ -581,13 +611,15 @@ pub(crate) fn listing(io: &impeccable_common::Io) -> String {
     if let Some(root) = claude {
         let shown = show_path(&root.join("settings.json"));
         if crate::switch_sync::claude_user_hook_wired(io, &root) {
-            let mut ids: Vec<String> = impeccable_account::switches::cached_read(
+            let ids: Vec<String> = impeccable_account::switches::cached_read(
                 io,
                 None,
                 std::time::Instant::now(),
             )
             .map(|r| impeccable_account::switches::in_force(r).1)
             .unwrap_or_default();
+            // What the hook prints: the session switches, plus Loop's taste line where it said yes.
+            let mut ids: Vec<String> = ids.into_iter().filter(|i| session_switch(i)).collect();
             if crate::loop_connect::taste_enabled_for(io, "claude", &root)
                 && !ids.iter().any(|i| i == "taste")
             {
@@ -642,6 +674,30 @@ pub(crate) fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    // Catches: a removal without the person's yes rewording, reordering or respacing the lines it
+    // keeps, or leaving an empty block behind.
+    #[test]
+    fn dropping_switches_changes_only_their_lines() {
+        let dir = std::env::temp_dir().join(format!("agent-block-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("AGENTS.md");
+        let old_loop = "Ask the person through Loop: needs_you.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool.";
+        let a11y = super::line_for("a11y", None).unwrap();
+        let body = format!("# mine\n\n{START}\n{old_loop}\n\nmy own note\n{a11y}\n{END}\nafter\n");
+        std::fs::write(&file, &body).unwrap();
+        assert!(!super::drop_switches(&file, &["wide"]).unwrap(), "nothing of that switch is there");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+        assert!(super::drop_switches(&file, &["a11y"]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("# mine\n\n{START}\n{old_loop}\n\nmy own note\n{END}\nafter\n"));
+        std::fs::write(&file, format!("# mine\n\n{START}\n{a11y}\n{END}\n")).unwrap();
+        assert!(super::drop_switches(&file, &["a11y"]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+        assert!(!super::drop_switches(&dir.join("missing.md"), &["a11y"]).unwrap());
+        assert!(!dir.join("missing.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]
@@ -893,13 +949,14 @@ mod tests {
             "{wired}"
         );
 
-        // Cached personal How we build switches appear on Claude's row in catalog order.
+        // Cached personal How we build switches appear on Claude's row in catalog order: the session
+        // ones only, since `context` prints the others and the hook doesn't.
         let account = impeccable_account::config::Account::from_env(&io.env).unwrap();
         impeccable_account::store::private_dir(&account.dir()).unwrap();
         let cached = serde_json::json!({
             "issuer": account.issuer,
             "fetchedAt": impeccable_account::session::now(),
-            "remote": { "rev": 1, "me": ["a11y", "browser"], "team": [], "teamSet": false }
+            "remote": { "rev": 1, "me": ["a11y", "critique", "browser", "use"], "team": [], "teamSet": false }
         });
         impeccable_account::store::write_private(
             &account.dir().join("agent-lines-personal.json"),
@@ -909,7 +966,7 @@ mod tests {
         let with_switches = listing(&io).replace('\\', "/");
         assert!(
             with_switches.contains(
-                "Claude Code (SessionStart hook in ~/.claude/settings.json): browser, a11y\n"
+                "Claude Code (SessionStart hook in ~/.claude/settings.json): use, critique\n"
             ),
             "{with_switches}"
         );

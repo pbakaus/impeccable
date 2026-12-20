@@ -133,13 +133,17 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         }
         let there = agent_block::switches_in(&file).unwrap_or_default();
         // A taste line `loop connect --taste` added at the person's yes is Loop's to take out.
-        if there.contains(&"taste") && !on.contains(&"taste") {
+        if there.contains(&"taste") && !on.contains(&"taste") && crate::loop_connect::taste_line_answered(io, &file) {
             on.push("taste");
         }
-        if !allowed {
-            on.retain(|id| there.contains(id));
-        }
-        match agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps))) {
+        // Without a yes, only lines come out: what stays keeps its bytes.
+        let written = if allowed {
+            agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps)))
+        } else {
+            let gone: Vec<&str> = there.iter().copied().filter(|id| !on.contains(id)).collect();
+            agent_block::drop_switches(&file, &gone)
+        };
+        match written {
             Ok(wrote) => changed |= wrote,
             Err(_) => return "skipped: a rule file couldn't be written",
         }
@@ -154,9 +158,11 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
             // No hook without a yes: a block an older version left in CLAUDE.md keeps only its
             // session lines.
             let file = root.join("CLAUDE.md");
-            let there = agent_block::switches_in(&file).unwrap_or_default();
-            let keep: Vec<&str> = there.into_iter().filter(|id| agent_block::session_switch(id) || *id == "taste").collect();
-            match agent_block::write_switches(&file, &keep) {
+            let taste = crate::loop_connect::taste_line_answered(io, &file);
+            let gone: Vec<&str> = agent_block::switches_in(&file).unwrap_or_default().into_iter()
+                .filter(|id| !agent_block::session_switch(id) && !(taste && *id == "taste"))
+                .collect();
+            match agent_block::drop_switches(&file, &gone) {
                 Ok(wrote) => changed |= wrote,
                 Err(_) => return "skipped: a rule file couldn't be written",
             }
@@ -171,7 +177,9 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
             }
         }
     }
-    if let Some(cursor) = agent_block::cursor_personal_file(io) {
+    // A repository kept at the home folder makes its Cursor rule a user-level file: it waits for a yes too.
+    let cursor = agent_block::cursor_personal_file(io).filter(|f| allowed || !rooted_at_home(io, f));
+    if let Some(cursor) = cursor {
         if link.still_current() {
             // Cursor isn't offered Loop (REN-3045): its rule holds the page's set without the Loop line.
             let without_loop: Vec<&str> = refs.iter().copied().filter(|id| crate::loop_connect::offered("cursor") || *id != "loop").collect();
@@ -183,28 +191,48 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     if changed { "synced" } else { "unchanged" }
 }
 
-/// After a sign-out: Impeccable's lines out of every agent's user-level rule file, keeping only a
-/// Loop line where that agent is still connected to Loop (Loop's own, which `loop disconnect`
-/// takes out). Returns each file it changed and each it couldn't, for logout to name.
+/// After a sign-out: Impeccable's lines out of every agent's user-level rule file (both of Codex's
+/// when an override sits beside `AGENTS.md`), out of `CLAUDE.md` and out of this repository's
+/// Cursor rule. A Loop line stays, word for word: it is Loop's, and `loop disconnect` takes it
+/// out. Returns each file it changed and each it couldn't, for logout to name.
 pub(crate) fn strip_on_logout(io: &Io) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let (mut changed, mut failed) = (Vec::new(), Vec::new());
     let Ok(_connect) = crate::loop_connect::connect_guard(io) else {
         return (changed, vec![(PathBuf::new(), "loop connect is running; log out again in a moment".into())]);
     };
-    let loop_agents = loop_connected_agents(io);
-    let mut files: Vec<(&str, PathBuf)> = agent_block::user_rule_files(io);
+    let mut files: Vec<PathBuf> = agent_block::user_rule_files(io).into_iter().map(|(_, f)| f).collect();
+    let codex = io.env.get("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(impeccable_context::util::homedir(&io.env)).join(".codex"));
+    files.push(codex.join("AGENTS.md"));
     for root in crate::claude_session::config_dirs(io) {
-        files.push(("Claude Code", root.join("CLAUDE.md")));
+        files.push(root.join("CLAUDE.md"));
     }
-    for (agent, file) in files {
-        let keep: Vec<&str> = if keeps_loop_line(agent, &loop_agents) && agent_block::present(&file, "loop") { vec!["loop"] } else { vec![] };
-        match agent_block::write_switches_for(&file, &keep, Some(block_harness(agent, !keep.is_empty()))) {
+    files.dedup();
+    let not_loop: Vec<&str> = agent_block::CATALOG.iter().map(|(id, _, _)| *id).filter(|id| *id != "loop").collect();
+    for file in files {
+        match agent_block::drop_switches(&file, &not_loop) {
             Ok(true) => changed.push(file),
             Ok(false) => {}
             Err(e) => failed.push((file, e)),
         }
     }
+    // Cursor isn't offered Loop: its rule goes whole.
+    if let Some(cursor) = agent_block::cursor_personal_file(io).filter(|f| f.exists()) {
+        match agent_block::write_cursor(&cursor, &[]) {
+            Ok(true) => changed.push(cursor),
+            Ok(false) => {}
+            Err(e) => failed.push((cursor, e)),
+        }
+    }
     (changed, failed)
+}
+
+/// Whether `file` sits in a repository whose root is the home folder.
+fn rooted_at_home(io: &Io, file: &std::path::Path) -> bool {
+    let home = PathBuf::from(impeccable_context::util::homedir(&io.env));
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    // `<root>/.cursor/rules/impeccable.mdc`
+    file.ancestors().nth(3).is_some_and(|root| canon(root) == canon(&home))
 }
 
 /// How a harness receives its How we build lines: exactly one of these, never both

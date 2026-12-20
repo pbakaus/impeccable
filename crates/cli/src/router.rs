@@ -240,13 +240,16 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "setup" => impeccable_account::setup::run(rest, io),
         "setup-report" => crate::setup_report::run(io),
         "logout" => {
+            // Agents' files are cleaned only for a sign-in this run took out, and never from a sign-in
+            // kept in its own Impeccable home (a walk or a rehearsal), whose agents are the machine's.
+            let clean_agents = impeccable_account::sign_in_recorded(io) && !crate::install_sign_in::own_home(&io.env);
             let code = impeccable_account::run_logout(rest, io);
             // How we build needs a sign-in: session hooks go with it (Claude keeps its hook while Loop is connected).
             if code == 0 && rest.is_empty() {
                 crate::claude_session::remove_unused(io);
                 crate::codex_session::remove(io);
                 // And the lines Impeccable put in the agents' rule files.
-                let (changed, failed) = crate::switch_sync::strip_on_logout(io);
+                let (changed, failed) = if clean_agents { crate::switch_sync::strip_on_logout(io) } else { (Vec::new(), Vec::new()) };
                 let home = std::path::PathBuf::from(impeccable_context::util::homedir(&io.env));
                 let shown = |p: &std::path::Path| match p.strip_prefix(&home) {
                     Ok(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
