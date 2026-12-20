@@ -320,6 +320,11 @@ pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider)
         let loaded = env_nonempty(env, crate::pi::HOOK_SESSION_ENV);
         return if loaded.is_some() && loaded == env_nonempty(env, "PI_SESSION_ID") { "stop" } else { "none" };
     }
+    // DeepSeek Harness does the same from a bundle the profile loads (#1663).
+    if provider.id == "dsh" {
+        let home = crate::dsh::dsh_home(env, cwd, &crate::util::homedir(env));
+        return if crate::dsh::plugin_enabled(&home) { "stop" } else { "none" };
+    }
     // Gemini's manifest carries only the session and build-completion hooks,
     // no detector pass, so it never counts as automatic coverage.
     if provider.id == "gemini" {
@@ -481,7 +486,7 @@ fn read_polish_align_at(root: &str) -> Option<bool> {
     found
 }
 
-/// Whether `polish` should run `measure align` + `shot --view guides`.
+/// Whether `polish` should run `measure align` + `shot --view guides` (on by default).
 /// `IMPECCABLE_POLISH_ALIGN` in env overrides project/repo/user config;
 /// within a root `config.local.json` overrides `config.json`.
 fn polish_align_enabled(ctx: &Ctx, cwd: &str, env: &Env) -> bool {
@@ -511,7 +516,7 @@ fn polish_align_enabled(ctx: &Ctx, cwd: &str, env: &Env) -> bool {
             }
         }
     }
-    false
+    true
 }
 
 fn append_instruments_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env) {
@@ -2489,6 +2494,35 @@ mod user_scope_hook_tests {
         assert_eq!(fixture.mode(), "none", "environment disabled");
     }
 
+    const DSH_BUNDLE: &str = "home/.dsh/profiles/web/package.json";
+    const DSH_ENABLED: &str = r#"{"dsh":{"profile":{"bundles":["impeccable-design-hook"]}}}"#;
+
+    #[test]
+    fn dsh_profile_bundle_supplies_stop_coverage() {
+        // The bundle ships inside the skill, so the profile's bundle list is what
+        // says the hook is on; without it the manual detector stays in charge.
+        let fixture = UserHookFixture::new("dsh");
+        assert_eq!(fixture.mode(), "none", "no profile entry");
+        fixture.put(DSH_BUNDLE, DSH_ENABLED);
+        assert_eq!(fixture.mode(), "stop", "bundle is listed in a profile");
+        let patched = UserHookFixture::new("dsh");
+        patched.put(
+            "home/.dsh/profiles/web/cordis.patch.yml",
+            "- insert:\n    - id: impeccable-design-hook\n      name: impeccable-design-hook\n",
+        );
+        assert_eq!(patched.mode(), "stop", "patch layer insert");
+        let turned_off = UserHookFixture::new("dsh");
+        turned_off.put(DSH_BUNDLE, DSH_ENABLED);
+        turned_off.put(
+            "home/.dsh/profiles/web/cordis.patch.yml",
+            "- id: impeccable-design-hook\n  disabled: true\n- id: other-plugin\n  disabled: false\n",
+        );
+        assert_eq!(turned_off.mode(), "none", "the patch layer switched it off");
+        let wrong = UserHookFixture::new("dsh");
+        wrong.put(DSH_BUNDLE, r#"{"dsh":{"profile":{"bundles":["some-other-plugin"]}}}"#);
+        assert_eq!(wrong.mode(), "none", "a different bundle is not coverage");
+    }
+
     #[test]
     fn claude_user_settings_supply_automatic_hook_coverage() {
         let root = std::env::temp_dir().join(format!(
@@ -3517,10 +3551,10 @@ mod instruments_flag_tests {
         };
         let has_line = |s: &str| s.contains("INSTRUMENTS: measure align available; polish runs it.");
 
-        // 1. Default off across separate home, repo, and child project dirs.
+        // 1. Default on across separate home, repo, and child project dirs.
         let base = boot(&[]);
         assert!(base.contains("apps/web") || base.contains(r"apps\\web"), "expected child projectRoot in {base}");
-        assert!(!base.contains("INSTRUMENTS:"));
+        assert!(has_line(&base), "expected INSTRUMENTS on by default: {base}");
 
         // 2. All supported env truthy spellings enable it on web; falsy spellings disable it.
         for truthy in ["1", "true", "TRUE", "yes", "on"] {
@@ -3528,11 +3562,13 @@ mod instruments_flag_tests {
             assert!(has_line(&out), "expected INSTRUMENTS for env={truthy:?}: {out}");
         }
 
-        // 3. Separate user config (~/.impeccable/config.json) enables it when repo & project are unset.
+        // 3. Separate user config (~/.impeccable/config.json) turns it off or on when repo & project are unset.
         let home_cfg = home.join(".impeccable/config.json");
         let repo_cfg = repo.join(".impeccable/config.json");
         let proj_cfg = project.join(".impeccable/config.json");
         let proj_local = project.join(".impeccable/config.local.json");
+        std::fs::write(&home_cfg, r#"{"polishAlign": false}"#).unwrap();
+        assert!(!boot(&[]).contains("INSTRUMENTS:"), "user config false should turn INSTRUMENTS off");
         std::fs::write(&home_cfg, r#"{"polishAlign": true}"#).unwrap();
         assert!(has_line(&boot(&[])), "user-only config should enable INSTRUMENTS");
 
@@ -3544,6 +3580,10 @@ mod instruments_flag_tests {
         assert!(has_line(&boot(&[])), "repo true should enable INSTRUMENTS");
         std::fs::write(&proj_cfg, r#"{"polishAlign": false}"#).unwrap();
         assert!(!boot(&[]).contains("INSTRUMENTS:"), "project false should override repo/user true");
+        assert!(
+            crate::staleness::check_config(&project.to_string_lossy(), Some(&repo.to_string_lossy())).is_empty(),
+            "polishAlign must be recognized by config staleness checks"
+        );
 
         // 5. Project config.local.json overrides project config.json.
         std::fs::write(&proj_local, r#"{"polishAlign": true}"#).unwrap();

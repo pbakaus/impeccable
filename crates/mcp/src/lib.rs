@@ -219,8 +219,9 @@ pub fn serve_session(
 enum Msg {
     Line(String),
     Eof,
-    /// A call's reply, by its id's text.
-    Done(String, Value),
+    /// A call's reply, by its id's text, and the Studio artifact it carries: consumed once the reply is written to
+    /// the agent, given back when it never is.
+    Done(String, Value, Option<round::Claim>),
     /// A frame for the agent (progress, tools changed).
     Frame(Value),
     /// A line for stderr.
@@ -338,15 +339,22 @@ pub fn serve_limited(
                         f.until = Instant::now() + f.allowance + limits.hold;
                     }
                 }
-                Ok(Msg::Done(key, mut reply)) => {
+                Ok(Msg::Done(key, mut reply, claim)) => {
+                    let mut delivered = false;
                     if let Some(f) = flying.remove(&key) {
                         let handed = inbox.as_deref().map(|c| told(c, &f.request, &mut reply)).unwrap_or_default();
                         // Received means handed over: the receipt follows the written reply, never precedes it.
                         if sent(out, &reply) {
+                            delivered = true;
                             if let Some(c) = &inbox {
                                 c.received(handed);
                             }
                         }
+                    }
+                    // A reply that timed out (the agent was told to try again) or couldn't be written never carried
+                    // its Studio artifact: the next answer gets it.
+                    if let Some(claim) = claim {
+                        if delivered { claim.delivered() } else { claim.undelivered() }
                     }
                     if browsing.remove(&key) && browsing.is_empty() {
                         for request in std::mem::take(&mut deferred) {
@@ -503,12 +511,12 @@ pub fn serve_limited(
                                     // Past its deadline the agent was already told it timed out: it never reaches
                                     // the browser, so a retry can't click or type twice.
                                     if Instant::now() >= until {
-                                        let _ = tx.send(Msg::Done(key, said(&request["id"], &request, TIMED_OUT)));
+                                        let _ = tx.send(Msg::Done(key, said(&request["id"], &request, TIMED_OUT), None));
                                         continue;
                                     }
                                     let reply = browsed(&request, &socket, env.as_ref(), &agent, &upstream, &mut link).unwrap_or(Value::Null);
                                     driving.store(link.is_some(), std::sync::atomic::Ordering::SeqCst);
-                                    let _ = tx.send(Msg::Done(key, reply));
+                                    let _ = tx.send(Msg::Done(key, reply, None));
                                 }
                             });
                             calls
@@ -548,16 +556,18 @@ pub fn serve_limited(
                                 if let Some((c, ticket)) = settle {
                                     c.settle(ticket, Duration::from_secs(5));
                                 }
-                                let reply = if upload {
-                                    uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref(), cwd_dir.as_deref())
+                                let (reply, claim) = if upload {
+                                    (uploaded(&request, &key, &tx, upstream.as_ref(), cwd.as_deref(), cwd_dir.as_deref()), None)
                                 } else if a_round {
-                                    rounded(&request, &key, &tx, &upstream, cwd_dir.as_deref(), round_caps, late_budget, &watching)
+                                    (rounded(&request, &key, &tx, &upstream, cwd_dir.as_deref(), round_caps, late_budget, &watching), None)
                                 } else if a_loop_answer {
                                     answered(&request, &key, &tx, upstream.as_ref(), &watching)
                                 } else {
-                                    answer(&request, &key, &tx, upstream.as_ref())
+                                    (answer(&request, &key, &tx, upstream.as_ref()), None)
                                 };
-                                let _ = tx.send(Msg::Done(key, reply));
+                                // A session already gone drops the message, and with it the claim, which gives the
+                                // artifact back.
+                                let _ = tx.send(Msg::Done(key, reply, claim));
                             });
                         }
                     }
@@ -1083,24 +1093,26 @@ fn answered(
     key: &str,
     tx: &std::sync::mpsc::Sender<Msg>,
     upstream: &dyn Upstream,
-    watching: &round::Watching,
-) -> Value {
+    watching: &Arc<round::Watching>,
+) -> (Value, Option<round::Claim>) {
     let args = request.pointer("/params/arguments");
     let card_id = args.and_then(|a| a.get("id")).and_then(Value::as_str);
     let question_key = args.and_then(|a| a.get("question_key")).and_then(Value::as_str);
     let workspace = args.and_then(|a| a.get("workspace"));
     let Some(note) = watching.outstanding(card_id, question_key, Duration::from_secs(15)) else {
         let (mut reply, answer_login) = answer_with_login(request, key, tx, upstream);
+        let mut carried = None;
         if reply.get("result").is_some() && reply.pointer("/result/isError") != Some(&Value::Bool(true)) {
-            if let Some((tok, aid, aurl)) =
-                watching.peek_studio_artifact(card_id, question_key, workspace, answer_login, Duration::from_secs(2))
-            {
+            // Claimed, not consumed: the session consumes it once this reply reaches the agent.
+            if let Some((claim, aid, aurl)) = watching.claim(card_id, question_key, workspace, answer_login, Duration::from_secs(2)) {
                 if round::attach_artifact_to_reply(&mut reply, &aid, &aurl) {
-                    watching.consume_studio_artifact(tok);
+                    carried = Some(claim);
+                } else {
+                    claim.undelivered();
                 }
             }
         }
-        return reply;
+        return (reply, carried);
     };
     let mut ask = request.clone();
     if let Some(params) = ask.get_mut("params").and_then(Value::as_object_mut) {
@@ -1113,7 +1125,7 @@ fn answered(
     if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
         content.push(json!({ "type": "text", "text": note }));
     }
-    reply
+    (reply, None)
 }
 
 /// `loop.post` with `round`: the round's looks read here, posted as one card under the agent's own call

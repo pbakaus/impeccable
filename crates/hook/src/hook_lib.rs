@@ -2426,7 +2426,9 @@ pub fn resolve_target_files(
     };
     let ti = obj_field(event, "tool_input");
     if event.get("tool_name") == Some(&Value::String("apply_patch".to_string())) {
-        if let Some(cmd) = ti.and_then(|t| str_field_any(t, "command")) {
+        // Claude Code and Codex carry the patch in `command`; DeepSeek Harness
+        // names the same field `input` (#1663).
+        if let Some(cmd) = ti.and_then(|t| str_field_any(t, "command")).or_else(|| ti.and_then(|t| str_field_any(t, "input"))) {
             for p in parse_apply_patch_paths(rt, cmd, project_cwd) {
                 add(&p);
             }
@@ -2459,6 +2461,7 @@ pub fn resolve_harness(rt: &Runtime, event: Option<&Map<String, Value>>) -> &'st
         Some("hermes") => return "hermes",
         Some("antigravity") => return "antigravity",
         Some("pi") => return "pi",
+        Some("dsh") => return "dsh",
         _ => {}
     }
     if let Some(ev) = event {
