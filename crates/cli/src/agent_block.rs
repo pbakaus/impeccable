@@ -22,8 +22,8 @@ pub(crate) const LOOP_DESIGNER: &str = "Ask the person through Loop: loop.post (
 /// Loop instruction for Antigravity: written into `~/.gemini/GEMINI.md`, which Gemini CLI also
 /// reads, so the `designer --wait` sentence stays scoped to Antigravity.
 pub(crate) const LOOP_ANTIGRAVITY: &str = "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again.";
-/// Matches the MCP server's own instruction text.
-pub(crate) const TASTE: &str = "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note).";
+/// Matches the MCP server's own instruction text. `context` prints it now.
+pub(crate) const TASTE: &str = impeccable_context::context_cli::CONTEXT_SWITCHES[0].1;
 
 /// Per-harness line overrides: `(switch_id, harnesses, line)`. Named harnesses get `line`
 /// instead of `CATALOG`'s default; every variant still reads and removes as `switch_id`.
@@ -38,14 +38,28 @@ const HARNESS_LINES: &[(&str, &[&str], &str)] = &[
 pub(crate) const CATALOG: [(&str, &str, &str); 9] = [
     ("use", "Use Impeccable for design work", "For design or UI work, use the impeccable skill (/impeccable)."),
     ("taste", "Follow my taste", TASTE),
-    ("wide", "Go wide before building new UI", "New UI: show three or four quick directions that differ in idea, let the person pick, then build only that one."),
-    ("browser", "Check UI in a real browser", "Before calling UI done, check it in a real browser at 1440 and 390 px wide."),
-    ("system", "Use the design system", "Use DESIGN.md's tokens and components, not one-off colors, sizes or components."),
+    ("wide", "Go wide before building new UI", context_line(1)),
+    ("browser", "Check UI in a real browser", context_line(2)),
+    ("system", "Use the design system", context_line(3)),
     ("critique", "Critique before a pull request", "Before a pull request that changes UI, run /impeccable critique on those pages and fix what it raises."),
     ("loop", "Ask through Loop", LOOP),
-    ("voice", "Write in the product's voice", "Write interface copy in the voice PRODUCT.md describes."),
-    ("a11y", "Meet WCAG 2.2 AA", "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls."),
+    ("voice", "Write in the product's voice", context_line(4)),
+    ("a11y", "Meet WCAG 2.2 AA", context_line(5)),
 ];
+
+const fn context_line(i: usize) -> &'static str {
+    impeccable_context::context_cli::CONTEXT_SWITCHES[i].1
+}
+
+/// The switches agents carry for a whole session: their user-level session hook, or a block in
+/// their rule file where they have no hook. Every other switch only matters while Impeccable
+/// runs, so `context` prints it and no agent file ever holds it.
+pub(crate) const SESSION_SWITCHES: [&str; 3] = ["use", "critique", "loop"];
+
+/// Whether `id` is one an agent's own files may carry.
+pub(crate) fn session_switch(id: &str) -> bool {
+    SESSION_SWITCHES.contains(&id)
+}
 
 type Result<T> = std::result::Result<T, String>;
 

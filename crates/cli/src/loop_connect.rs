@@ -2210,7 +2210,9 @@ fn disconnect_agents(io: &Io, only: Option<&str>, remove_mcp: bool) -> (Result<S
         let undo_ok = match run_spec("undo", spec) {
             Ok(result) => {
                 disconnected_any = true;
-                if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) {
+                // How we build keeps its own session hook after Loop goes, if the person said yes
+                // to Impeccable's lines in their agents' settings.
+                if spec.harness == "claude" && impeccable_account::sign_in_recorded(io) && crate::agent_consent::allowed(&io.env) {
                     crate::claude_session::install_for(io, &spec.root);
                 }
                 if spec.harness == "codex" && !codex_trust::opted_out(io) {
@@ -4522,7 +4524,7 @@ pub(crate) fn offer_taste(io: &mut Io, agents: &[String], choice: Taste) -> (Str
     (out, rows)
 }
 
-fn yes_answer(bytes_read: usize, line: &str) -> bool {
+pub(crate) fn yes_answer(bytes_read: usize, line: &str) -> bool {
     bytes_read > 0 && matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
 }
 

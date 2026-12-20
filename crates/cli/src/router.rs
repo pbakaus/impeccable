@@ -183,10 +183,13 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 // user scope (`--user`): skills work across repos and Codex hooks land in
                 // `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json`) instead of an untrusted
                 // project `.codex/hooks.json`.
+                // `-y` answers for the skill alone: the design hook in the agents' user settings,
+                // outside any project, is asked for at a terminal and skipped otherwise.
                 let install = vec![
                     "install".to_string(),
                     "-y".to_string(),
                     "--user".to_string(),
+                    "--ask-user-hooks".to_string(),
                 ];
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
@@ -242,6 +245,23 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             if code == 0 && rest.is_empty() {
                 crate::claude_session::remove_unused(io);
                 crate::codex_session::remove(io);
+                // And the lines Impeccable put in the agents' rule files.
+                let (changed, failed) = crate::switch_sync::strip_on_logout(io);
+                let home = std::path::PathBuf::from(impeccable_context::util::homedir(&io.env));
+                let shown = |p: &std::path::Path| match p.strip_prefix(&home) {
+                    Ok(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
+                    Err(_) => p.to_string_lossy().replace('\\', "/"),
+                };
+                for file in &changed {
+                    io.err(&format!("Took Impeccable's lines out of {}.\n", shown(file)));
+                }
+                for (file, e) in &failed {
+                    let what = if file.as_os_str().is_empty() { "your agents' rule files".to_string() } else { shown(file) };
+                    io.err(&format!("Couldn't take Impeccable's lines out of {what}: {e}\n"));
+                }
+                if !failed.is_empty() {
+                    return 1;
+                }
             }
             code
         }
@@ -371,7 +391,12 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                     impeccable_common::proc::spawn_refresh_args(io, &io.cwd, "agent-lines-refresh", &args);
                 }
                 if let Some(on) = impeccable_account::switches::boot_choices(io, key.as_deref()) {
-                    io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
+                    // A sign-in that can't read Taste gets no line sending the agent to it.
+                    let lacks_taste = impeccable_account::sign_in_lacks_taste_read(io);
+                    let on: Vec<&str> = on.split(',').filter(|id| !(lacks_taste && *id == "taste")).collect();
+                    if !on.is_empty() {
+                        io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on.join(","));
+                    }
                 }
             }
             // Account-served DESIGN.md fallback: only for signed-in users with `design:read`

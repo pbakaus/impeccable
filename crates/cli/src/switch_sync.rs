@@ -108,7 +108,11 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     let Some(remote) = link.fetch() else { return "skipped: Impeccable didn't answer" };
     let page = remote.me.unwrap_or_default();
     let catalog: Vec<&str> = agent_block::CATALOG.iter().map(|(id, _, _)| *id).collect();
-    let refs: Vec<&str> = page.iter().map(String::as_str).filter(|id| catalog.contains(id)).collect();
+    // Only the session-wide switches go to agents; `context` prints the rest.
+    let refs: Vec<&str> = page.iter().map(String::as_str).filter(|id| catalog.contains(id) && agent_block::session_switch(id)).collect();
+    // Without the person's yes, files outside the project only lose lines: whatever an older
+    // version wrote that no longer belongs comes out, and nothing is added.
+    let allowed = crate::agent_consent::allowed(&io.env);
     let mut changed = false;
     // An agent connected to Loop on this machine keeps the Loop line whatever the page holds, so a
     // `loop connect` is never undone in silence by the next refresh (impeccable-lead, REN-2877).
@@ -127,6 +131,14 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
         if !loop_line_allowed(agent, keeps) {
             on.retain(|id| *id != "loop");
         }
+        let there = agent_block::switches_in(&file).unwrap_or_default();
+        // A taste line `loop connect --taste` added at the person's yes is Loop's to take out.
+        if there.contains(&"taste") && !on.contains(&"taste") {
+            on.push("taste");
+        }
+        if !allowed {
+            on.retain(|id| there.contains(id));
+        }
         match agent_block::write_switches_for(&file, &on, Some(block_harness(agent, keeps))) {
             Ok(wrote) => changed |= wrote,
             Err(_) => return "skipped: a rule file couldn't be written",
@@ -136,7 +148,19 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     // Claude config folder we touch, then strip any legacy Impeccable block from its CLAUDE.md.
     for root in crate::claude_session::config_dirs(io) {
         if !link.still_current() { return "skipped: not signed in"; }
-        crate::claude_session::install_for(io, &root);
+        if allowed {
+            crate::claude_session::install_for(io, &root);
+        } else {
+            // No hook without a yes: a block an older version left in CLAUDE.md keeps only its
+            // session lines.
+            let file = root.join("CLAUDE.md");
+            let there = agent_block::switches_in(&file).unwrap_or_default();
+            let keep: Vec<&str> = there.into_iter().filter(|id| agent_block::session_switch(id) || *id == "taste").collect();
+            match agent_block::write_switches(&file, &keep) {
+                Ok(wrote) => changed |= wrote,
+                Err(_) => return "skipped: a rule file couldn't be written",
+            }
+        }
         if claude_user_hook_wired(io, &root) {
             if crate::loop_connect::migrate_claude_taste_to_hook(io, &root).is_err() {
                 return "skipped: a rule file couldn't be written";
@@ -157,6 +181,30 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     let next = json!({ "issuer": account.issuer, "fetchedAt": impeccable_account::session::now() });
     let _ = impeccable_account::store::write_private(&cache_path(&account), next.to_string().as_bytes());
     if changed { "synced" } else { "unchanged" }
+}
+
+/// After a sign-out: Impeccable's lines out of every agent's user-level rule file, keeping only a
+/// Loop line where that agent is still connected to Loop (Loop's own, which `loop disconnect`
+/// takes out). Returns each file it changed and each it couldn't, for logout to name.
+pub(crate) fn strip_on_logout(io: &Io) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    let (mut changed, mut failed) = (Vec::new(), Vec::new());
+    let Ok(_connect) = crate::loop_connect::connect_guard(io) else {
+        return (changed, vec![(PathBuf::new(), "loop connect is running; log out again in a moment".into())]);
+    };
+    let loop_agents = loop_connected_agents(io);
+    let mut files: Vec<(&str, PathBuf)> = agent_block::user_rule_files(io);
+    for root in crate::claude_session::config_dirs(io) {
+        files.push(("Claude Code", root.join("CLAUDE.md")));
+    }
+    for (agent, file) in files {
+        let keep: Vec<&str> = if keeps_loop_line(agent, &loop_agents) && agent_block::present(&file, "loop") { vec!["loop"] } else { vec![] };
+        match agent_block::write_switches_for(&file, &keep, Some(block_harness(agent, !keep.is_empty()))) {
+            Ok(true) => changed.push(file),
+            Ok(false) => {}
+            Err(e) => failed.push((file, e)),
+        }
+    }
+    (changed, failed)
 }
 
 /// How a harness receives its How we build lines: exactly one of these, never both
