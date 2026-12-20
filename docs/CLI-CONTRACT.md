@@ -3423,8 +3423,11 @@ Hermes (whose plugin always goes in its user folder) follow the same rule, and
 a project's recorded `accepted` never answers for them.
 
 `logout` takes Impeccable's lines out again, signed in or not (so running it
-again finishes a cleanup that failed), and never from a sign-in kept in its own
-Impeccable home (`IMPECCABLE_HOME` other than `~/.impeccable`). It removes the Claude Code and
+again finishes a cleanup that failed). It never does so from a sign-in kept in
+its own Impeccable home (`IMPECCABLE_HOME` other than `~/.impeccable`), nor
+while a sign-in to another account service is recorded in the same home: the
+lines are the same for both. A `settings.json` with no Impeccable hook in it
+is left as written. It removes the Claude Code and
 Codex session hooks (Claude Code keeps its hook while Loop is connected). It
 also removes every switch line but Loop's from the block in each agent's
 user-level rule file, in both Codex files when `AGENTS.override.md` sits beside

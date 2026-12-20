@@ -828,6 +828,16 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
     let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
     assert_eq!(read(&opencode), "Fresh.\n", "a second logout left Impeccable's lines");
+    // While another service's sign-in stands in this home (production, as staging signs out), the
+    // lines are the same for both, so a logout leaves them.
+    let other = impeccable_account::config::Account { issuer: "https://api.impeccable-staging.style".into(), home: home.join(".impeccable") };
+    impeccable_account::store::private_dir(&other.dir()).unwrap();
+    impeccable_account::store::write_private(&other.dir().join("state.json"), serde_json::json!({"schema": 1, "issuer": other.issuer, "signed_in": true}).to_string().as_bytes()).unwrap();
+    let kept = "Fresh.\n\n<!-- impeccable start -->\nFor design or UI work, use the impeccable skill (/impeccable).\n<!-- impeccable end -->\n";
+    std::fs::write(&opencode, kept).unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(read(&opencode), kept, "a logout stripped the lines another sign-in still uses");
 }
 
 #[test]

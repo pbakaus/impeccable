@@ -187,7 +187,10 @@ fn refresh(args: &[String], io: &mut Io) -> &'static str {
     let mut cursor = agent_block::cursor_personal_file(io);
     if let Some(file) = cursor.as_ref().filter(|f| !allowed && rooted_at_home(io, f)) {
         if link.still_current() {
-            let gone: Vec<&str> = agent_block::switches_in(file).unwrap_or_default().into_iter().filter(|id| !refs.contains(id)).collect();
+            // Loop's own lines (its Loop line, a taste line it asked for) are Loop's to take out.
+            let gone: Vec<&str> = agent_block::switches_in(file).unwrap_or_default().into_iter()
+                .filter(|id| !refs.contains(id) && *id != "loop" && *id != "taste")
+                .collect();
             let _ = agent_block::drop_switches(file, &gone);
         }
         cursor = None;
@@ -229,14 +232,10 @@ pub(crate) fn strip_on_logout(io: &Io) -> (Vec<PathBuf>, Vec<(PathBuf, String)>)
             Err(e) => failed.push((file, e)),
         }
     }
-    // This repository's Cursor rule: its Loop line stays where Loop wrote one; otherwise the rule goes.
+    // This repository's Cursor rule: its Loop line stays where Loop wrote one; a rule left with only
+    // its header goes.
     if let Some(cursor) = agent_block::cursor_personal_file(io).filter(|f| f.exists()) {
-        let result = if agent_block::present(&cursor, "loop") {
-            agent_block::drop_switches(&cursor, &not_loop)
-        } else {
-            agent_block::write_cursor(&cursor, &[])
-        };
-        match result {
+        match agent_block::drop_cursor(&cursor, &not_loop) {
             Ok(true) => changed.push(cursor),
             Ok(false) => {}
             Err(e) => failed.push((cursor, e)),

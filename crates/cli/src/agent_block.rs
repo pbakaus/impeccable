@@ -383,6 +383,19 @@ pub(crate) fn drop_switches(path: &Path, ids: &[&str]) -> Result<bool> {
     })
 }
 
+/// Cursor's rule on a sign-out: every switch line but Loop's comes out, as [`drop_switches`] does,
+/// and a rule of ours left with nothing but its header goes. Nothing else is reformatted, and git's
+/// exclude list isn't touched.
+pub(crate) fn drop_cursor(path: &Path, ids: &[&str]) -> Result<bool> {
+    let changed = drop_switches(path, ids)?;
+    let left = read(path)?.unwrap_or_default();
+    if left.starts_with(CURSOR_HEAD) && left[CURSOR_HEAD.len()..].trim().is_empty() {
+        fs::remove_file(path).map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    Ok(changed)
+}
+
 /// `text` without the block at `a..b`, its line break, and the blank line that set it apart.
 fn cut(text: &str, a: usize, b: usize) -> String {
     let mut end = b;
@@ -696,6 +709,27 @@ pub(crate) fn run(args: &[String], io: &mut impeccable_common::Io) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    // Catches (review): logout reformatting the Cursor rule or adding to git's exclude list instead of
+    // only taking Impeccable's lines out, and an emptied rule of ours staying behind.
+    #[test]
+    fn cursors_rule_loses_only_impeccables_lines_on_sign_out() {
+        let dir = std::env::temp_dir().join(format!("agent-block-cursor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rule = dir.join("impeccable.mdc");
+        let use_line = super::line_for("use", None).unwrap();
+        let loop_line = super::line_for("loop", None).unwrap();
+        let not_loop: Vec<&str> = CATALOG.iter().map(|(id, _, _)| *id).filter(|id| *id != "loop").collect();
+        std::fs::write(&rule, format!("{CURSOR_HEAD}{START}\n{use_line}\n{loop_line}\n{END}\nmine\n")).unwrap();
+        assert!(super::drop_cursor(&rule, &not_loop).unwrap());
+        assert_eq!(std::fs::read_to_string(&rule).unwrap(), format!("{CURSOR_HEAD}{START}\n{loop_line}\n{END}\nmine\n"));
+        std::fs::write(&rule, format!("{CURSOR_HEAD}{START}\n{use_line}\n{END}\n")).unwrap();
+        assert!(super::drop_cursor(&rule, &not_loop).unwrap());
+        assert!(!rule.exists(), "a rule of ours with only its header left stays behind");
+        assert!(!dir.join(".git").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // Catches: a removal without the person's yes rewording, reordering or respacing the lines it
     // keeps, or leaving an empty block behind.
     #[test]
