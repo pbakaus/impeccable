@@ -786,11 +786,11 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
         assert!(said.contains(&format!("Took Impeccable's lines out of {shown}.")), "{said}");
     }
     assert_eq!(read(&opencode), "Fresh.\n");
-    // Logging out again, signed out, touches nothing.
+    // Logging out again, signed out, still cleans: it is how a cleanup that failed gets finished.
     std::fs::write(&opencode, "Fresh.\n\n<!-- impeccable start -->\nFor design or UI work, use the impeccable skill (/impeccable).\n<!-- impeccable end -->\n").unwrap();
     let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
-    assert!(read(&opencode).contains("<!-- impeccable start -->"), "a logout with no sign-in cleaned the agents' files");
+    assert_eq!(read(&opencode), "Fresh.\n", "a second logout left Impeccable's lines");
 }
 
 #[test]

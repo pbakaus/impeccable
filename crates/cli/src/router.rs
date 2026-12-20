@@ -240,9 +240,10 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "setup" => impeccable_account::setup::run(rest, io),
         "setup-report" => crate::setup_report::run(io),
         "logout" => {
-            // Agents' files are cleaned only for a sign-in this run took out, and never from a sign-in
-            // kept in its own Impeccable home (a walk or a rehearsal), whose agents are the machine's.
-            let clean_agents = impeccable_account::sign_in_recorded(io) && !crate::install_sign_in::own_home(&io.env);
+            // Agents' files are never cleaned from a sign-in kept in its own Impeccable home (a walk or
+            // a rehearsal), whose agents are the machine's. From the machine's own home they are, signed in
+            // or not, so a logout run again after a failed cleanup finishes it.
+            let clean_agents = !crate::install_sign_in::own_home(&io.env);
             let code = impeccable_account::run_logout(rest, io);
             // How we build needs a sign-in: session hooks go with it (Claude keeps its hook while Loop is connected).
             if code == 0 && rest.is_empty() {
