@@ -619,8 +619,9 @@ fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
     answer(&fake, "GET", ONE, 200, own);
     let mine = String::from_utf8_lossy(&run(&["journeys", "status", "j1"]).stdout).to_string();
     let issues = |text: &str| -> Vec<String> {
-        let from = text.lines().position(|l| l.contains("2 issues")).unwrap_or_else(|| panic!("{text}"));
-        text.lines().skip(from).take(4).map(str::to_string).collect()
+        // The block's count line, then its rows: led by the worst finding's title.
+        let from = text.lines().position(|l| l.contains("Pay changes the total")).unwrap_or_else(|| panic!("{text}"));
+        text.lines().skip(from - 1).take(4).map(str::to_string).collect()
     };
     assert_eq!(issues(&said), issues(&mine));
 }
