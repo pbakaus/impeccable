@@ -1787,7 +1787,7 @@ async function settleEnd() {
     const answer = await chrome.runtime.sendMessage({ account: 'journeys', id }).catch(() => null);
     const row = answer?.ok ? answer.journeys.find((one) => one.id === id) : null;
     if (!still()) return;
-    if (row && row.outcome !== 'running') { pre.settled = { issues: row.issues, ending: row.ending }; render(); return; }
+    if (row && row.outcome !== 'running') { pre.settled = { issues: row.issues, ending: row.ending }; if (screen() === 'end') render(); return; }
   }
 }
 const resultsUrl = () => view.outcome?.replayUrl ?? walkUrl;
@@ -1811,11 +1811,12 @@ const ENDED = { through: 'through', friction: 'friction', partway: 'partway', 's
  * partway (out of time, where its time limit ended it); null with no verdict.
  */
 function verdict() {
-  if (ENDED[pre.settled?.ending]) return ENDED[pre.settled.ending];
-  if (ENDED[view.outcome?.ending]) return ENDED[view.outcome.ending];
+  // Once its review settled, that ending; one without (an older server) is worked out from the settled count.
+  const ending = pre.settled ? pre.settled.ending : view.outcome?.ending;
+  if (ENDED[ending]) return ENDED[ending];
   const finished = view.outcome?.finished;
   if (typeof finished !== 'boolean') return null;
-  return !finished ? (view.outcome.outOfTime ? 'outOfTime' : 'partway') : view.outcome.issues.length ? 'friction' : 'through';
+  return !finished ? (view.outcome.outOfTime ? 'outOfTime' : 'partway') : found() ? 'friction' : 'through';
 }
 
 function end() {

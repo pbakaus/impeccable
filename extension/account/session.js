@@ -574,7 +574,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       // One fetch per face, however many of the person's journeys it walked.
       const faces = new Map();
       const faceFor = (face) => { if (!faces.has(face?.src)) faces.set(face?.src, faceOf(at, face)); return faces.get(face?.src); };
-      const drawn = await Promise.all(rows.map((j) => faceFor(j.persona.face)));
+      // The end screen's re-read draws no face.
+      const drawn = await Promise.all(rows.map((j) => (id ? null : faceFor(j.persona.face))));
       return rows.map((j, i) => ({ id: j.id, task: j.task.slice(0, 2000), persona: { name: j.persona.name.slice(0, 120), ...(drawn[i] ? { face: drawn[i] } : {}) },
         at: j.at, outcome: j.outcome, ending: ENDINGS.includes(j.ending?.outcome) ? j.ending.outcome : null, issues: Number.isInteger(j.issues) && j.issues > 0 ? j.issues : 0,
         repo: typeof j.repo === 'string' && REPO.test(j.repo) ? j.repo : null, url: j.url, reviewIncomplete: j.reviewIncomplete === true }));
