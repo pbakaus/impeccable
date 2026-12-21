@@ -3922,10 +3922,12 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   result (`isError: true`): `Not signed in to Impeccable. Ask the person
   whether to sign in, and if they say yes, call impeccable_sign_in.` No browser
   opens and no sign-in starts. Only `impeccable_sign_in` opens the browser for
-  such a machine.
-- **Sign-in again.** When a `tools/call` meets a sign-in the machine had that
-  is gone or lacks a scope (refresh refused, 401 or 403), the call
-  is held: a `notifications/progress` with `Waiting for you to approve in the
+  such a machine. A refused refresh signs the machine out, so after one (in
+  this session's start, say, or another agent's call) a call answers this way
+  too.
+- **Sign-in again.** When a `tools/call` meets a sign-in the machine still had
+  when the call began that is gone or lacks a scope (refresh refused, 401 or
+  403), the call is held: a `notifications/progress` with `Waiting for you to approve in the
   browser` (only when the request carried a `progressToken`), the CLI's
   loopback sign-in in the browser, then the call once more. One sign-in runs
   per machine at a time (a lock file under the account's own directory); a

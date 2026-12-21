@@ -11,7 +11,8 @@
 //! naming `impeccable login`. Only one sign-in runs on the machine at a time: a second agent's call waits for it.
 //!
 //! A machine that is not signed in (never was, or signed out) opens nothing for a call: the answer is at once, one
-//! line saying so and naming `impeccable_sign_in`. Only that tool opens the browser for it, when the person asks.
+//! line saying so and naming `impeccable_sign_in`. Only that tool opens the browser for it, when the person asks. A
+//! refused refresh signs the machine out, so only the call that meets it is held; later calls answer as signed out.
 //!
 //! stdout carries MCP frames only; diagnostics go to stderr. No token, authorization code, `state` or authorization
 //! URL is ever written to either.

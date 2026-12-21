@@ -83,6 +83,34 @@ fn a_signed_out_machine_opens_nothing_for_a_call() {
     assert!(!dir.join("mcp-sign-in.lock").exists());
 }
 
+// Pins a grant that ended before the session began: the start's own list meets the refused refresh, which signs the
+// machine out, so the session's calls answer as signed out rather than opening the browser.
+#[test]
+fn a_grant_ended_before_the_start_answers_as_signed_out() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-ended-before-start");
+    fake.route("POST", "/mcp", 200, vec![("content-type", "application/json".into())], json!({ "jsonrpc": "2.0", "id": 3, "result": { "tools": [] } }).to_string());
+    fake.knobs.lock().unwrap().access_ttl = 0;
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    let ended = fake.record.lock().unwrap().live_refresh_tokens();
+    for t in ended { fake.record.lock().unwrap().end_grant_of(&t); }
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = opened.clone();
+    let up = std::sync::Arc::new(service(env.clone(), true, Box::new(move |_: &str| { seen.store(true, std::sync::atomic::Ordering::SeqCst); true })));
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "setup.status", "arguments": {} } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    serve(input.as_bytes(), &mut out, &mut err, up);
+    let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let call = frames.iter().find(|f| f["id"] == 3).expect("the call is answered");
+    assert_eq!(call["result"]["content"][0]["text"], NOT_SIGNED_IN, "{frames:?}");
+    assert!(!opened.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 // Catches a browser that fails to open (DISPLAY set, no working opener) holding the agent's sign-in for five minutes.
 #[test]
 fn answers_at_once_when_the_browser_does_not_open() {
