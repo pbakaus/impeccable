@@ -4206,7 +4206,7 @@ dropped, at most 600 characters.
 The result leads with how it ended, then the task (`task`), a failed
 journey's line, the answer, the done-when checks (`met: null`, not judged,
 shows as `?`), the scores the replay has (`scores.success.value`,
-`scores.delight.value`; one left out or null is not printed, never as 0), then the things to fix: the review's `findings` when the
+`scores.delight.value`; one left out or null is not printed, never as 0), then the issues: the review's `findings` when the
 service sends them, worst first (P0 before P1 before P2), each with its
 severity, step, title and its `fix` on the line under it; else the outcome's
 `issues`. Why the journey stopped is a line of its own and never counted:
@@ -4218,8 +4218,8 @@ line is "Got through" or "With friction" by the service's `verdict` when it
 sends one, else by whether the outcome has issues. Steps
 print as they land only while a journey is followed: `status` on a journey
 that has already ended prints none. `--steps` prints every step with what the
-persona said (`said`) and its pictures (`still`, `afterStill`), each thing to
-fix's `detail` and picture, then their recap, liked and friction lines
+persona said (`said`) and its pictures (`still`, `afterStill`), each issue's
+`detail` and picture, then their recap, liked and friction lines
 (`debrief`), `satisfaction`, `wouldReturn`, and the map of where they went
 (`map.screens` with their steps, then `map.moves`). Pictures are printed as
 links, only on the service's own host, and never fetched. `status` with
@@ -4257,12 +4257,15 @@ trying the page. A cancelled journey with no replay names its page.
   <older>`. With `--pr <n>` (the repository from `--repo`, else the
   checkout) it lists everyone's journeys Impeccable ran on that pull
   request, every push, each with the commit it ran on (`head`, short), how
-  many things its review kept to fix (`findings`; nothing when null) and
+  many issues its review kept (`findings`; nothing when null) and
   its replay link.
 - `journeys status <id | run id | link> [--wait <seconds>] [--steps]` reads how a
   journey went or where it stands, following it for at most that long first.
   A link to the journey's page (`…/outings/<id>`) is read by the id in it;
-  any other link (a replay or a share link) is looked up. The id may be in
+  any other link (a replay or a share link) is looked up. A journey someone
+  shared prints as one of the person's own: the line its page leads with
+  (`ended`), then the task, scores, answer, issues and replay, and with
+  `--steps` every step and the recap first. The id may be in
   any case. A pull request run's id (`i<digits>-…`, from the check's links)
   is sent as it is and read as the journey the answer names. Without `--wait` it is one read with a 10-second deadline, tried
   once more if it goes unanswered; with `--wait`, no read starts after that

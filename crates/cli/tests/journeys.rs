@@ -640,6 +640,25 @@ fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
     answer(&fake, "GET", "/cli/v1/journeys/lookup", 200, json!({ "shared": shared }));
     let out = run(&["journeys", "status", "https://app.example/s/abc", "--json"]);
     assert_eq!((out.status.code(), stdout_json(&out)), (Some(0), json!({ "shared": shared })));
+
+    // Catches: a shared journey printed by a second, smaller formatter that dropped its scores and answer and listed
+    // its issues differently from the person's own journey.
+    let own = reviewed(&fake);
+    let shared = json!({ "persona": "Mira", "ended": "Mira got through, with friction.", "task": own["task"], "answer": "The blue one",
+        "scores": own["scores"], "findings": own["findings"], "steps": own["steps"], "replay": "https://app.example/s/abc" });
+    answer(&fake, "GET", "/cli/v1/journeys/lookup", 200, json!({ "shared": shared }));
+    let said = String::from_utf8_lossy(&run(&["journeys", "status", "https://app.example/s/abc"]).stdout).to_string();
+    for shown in ["Buy the blue mug", "success 100", "The blue one"] {
+        assert!(said.contains(shown), "{shown}: {said}");
+    }
+    answer(&fake, "GET", ONE, 200, own);
+    let mine = String::from_utf8_lossy(&run(&["journeys", "status", "j1"]).stdout).to_string();
+    let issues = |text: &str| -> Vec<String> {
+        // The block's count line, then its rows: led by the worst finding's title.
+        let from = text.lines().position(|l| l.contains("Pay changes the total")).unwrap_or_else(|| panic!("{text}"));
+        text.lines().skip(from - 1).take(4).map(str::to_string).collect()
+    };
+    assert_eq!(issues(&said), issues(&mine));
 }
 
 #[test]

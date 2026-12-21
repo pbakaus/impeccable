@@ -476,6 +476,22 @@ test('the side panel shows a finished walk on its own tab alone, with one button
   assert.deepEqual([back.body.dataset.screen, back.opened], ['home', []], 'Back in the top row goes home and opens nothing');
 });
 
+// Catches the panel counting why a journey stopped partway as one of its issues, where the terminal counts only the rest.
+test('the side panel counts a journey that stopped partway by its issues, never the reason it stopped', async () => {
+  const { reduce } = await import('../extension/walks/view.js');
+  const fix = [{ step: 1, page: '/', what: 'No price' }, { step: 2, page: '/', what: 'No delivery date' }];
+  const left = { step: 3, page: '/signup', what: 'Left: It wanted an account.' };
+  for (const outcome of [{ finished: false, issues: [left, ...fix] }, { finished: false, issues: fix, stop: left }, { finished: false, issues: [{ ...left, stop: true }, ...fix] }]) {
+    const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome, replayUrl: 'https://impeccable.reviews/app/tidy/outings/o-1' }].reduce(reduce, STUBS.waiting);
+    assert.deepEqual([ended.outcome.issues.map((one) => one.what), ended.outcome.stop?.what], [fix.map((one) => one.what), left.what]);
+    const h = await sidePanel({ view: ended, status: signedIn, tab: 7 });
+    assert.equal(h.app.querySelector('[data-act="results"]').attributes['data-issues'], '2');
+  }
+  // A journey that got there keeps every issue: only an unfinished one's first can be why it stopped.
+  const through = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome: { finished: true, issues: [left, ...fix] } }].reduce(reduce, STUBS.waiting);
+  assert.deepEqual([through.outcome.issues.length, through.outcome.stop], [3, null]);
+});
+
 // The store reviewer has no app page to open (no app session, by design): a finished journey's issues are listed in the
 // panel instead of a button to a page that asks it to sign in, and History's rows open nothing.
 test('the side panel lists a finished journey’s issues and opens no app page for an account with no app', async () => {
