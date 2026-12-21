@@ -257,6 +257,9 @@ enum Stop {
     SignIn(String),
     /// A code, and the line the command that met it gives it.
     Said(&'static str, String),
+    /// A refusal code and which of its cases the service said it was
+    /// (`why`), one [`because_line`] has a line for.
+    Because(String, String),
 }
 
 /// No journey of the person's has the id they gave.
@@ -373,6 +376,20 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
     })
 }
 
+/// The line for a refusal whose service said which of its code's cases it
+/// was (`why`). A `why` this version has no line for keeps the code's own.
+fn because_line(code: &str, why: &str) -> Option<String> {
+    const AGAIN: &str = "Run the same command without --plan for a new plan.";
+    Some(match (code, why) {
+        ("bad-plan", "expired") => format!("That plan is more than 30 minutes old. {AGAIN}"),
+        ("bad-plan", "other-journey") => {
+            format!("That plan was made for another goal, address, persona, device, repository or app. {AGAIN}")
+        }
+        ("bad-plan", "used") => format!("That plan started a journey already. {AGAIN}"),
+        _ => return None,
+    })
+}
+
 /// Why a journey that started ended `failed`, by the journey's own code,
 /// for Impeccable's own reasons and Chrome's ([`report::stopped_line`] has
 /// the page's, the tab's and the person's). `who` is the persona the
@@ -434,6 +451,7 @@ impl Stop {
             Stop::NoApp(_) => "no-app",
             Stop::SignIn(_) => "not-signed-in",
             Stop::Said(code, _) => code,
+            Stop::Because(code, _) => code,
         }
     }
 
@@ -461,6 +479,7 @@ impl Stop {
             Stop::NoApp(keys) if keys.is_empty() => refusal_line("no-app", c).unwrap_or_default(),
             Stop::NoApp(keys) => format!("{} has no app called {}. Its apps are {}: pick one with --app <key>.", c.repo, c.app, keys.join(", ")),
             Stop::Usage(line) | Stop::SignIn(line) | Stop::Said(_, line) => line.clone(),
+            Stop::Because(code, why) => because_line(code, why).unwrap_or_else(|| Stop::Refusal(code.clone()).line(c)),
         }
     }
 
@@ -478,6 +497,12 @@ impl Stop {
 /// service won't take, `unreachable` for no answer or a server error, else
 /// `unknown`.
 fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
+    // A refusal the service said which case of it was, with a line for that case.
+    if let SessionError::Api(ApiError::Status { code: Some(code), why: Some(why), .. }) = &e {
+        if because_line(code, why).is_some() {
+            return Stop::Because(code.clone(), why.clone());
+        }
+    }
     match e {
         SessionError::NotSignedIn => Stop::SignIn(signed_out(env)),
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {
@@ -1480,6 +1505,9 @@ fn journeys(
                 say.info(io, &stop.line(&each));
                 let at = each.device.clone().unwrap_or_else(|| device.clone());
                 let mut json = json!({ "error": stop.code(), "device": at });
+                if let Stop::Because(_, why) = &stop {
+                    json["why"] = why.clone().into();
+                }
                 if let Some(id) = &each.id {
                     json["id"] = id.clone().into();
                 }
@@ -2021,6 +2049,9 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         Err(stop) => {
             if a.json {
                 let mut json = json!({ "error": stop.code() });
+                if let Stop::Because(_, why) = &stop {
+                    json["why"] = why.clone().into();
+                }
                 if let Some(device) = &ctx.device {
                     json["device"] = device.clone().into();
                 }
