@@ -2218,7 +2218,7 @@ describe('walk worker', () => {
       const { ops, command, current, COPY, walk } = await walked();
       const { continuesFrom } = await import('../extension/walks/control.js');
       const words = [];
-      if (remote) continuesFrom((open, seen) => new Promise((resolve) => { words.push({ open, seen, resolve }); }));
+      if (remote) continuesFrom((open, seen, heard) => new Promise((resolve) => { words.push({ open, seen, resolve, heard }); }));
       const { get } = chrome.tabs;
       chrome.tabs.get = async (id) => ({ ...(await get(id)), title: 'Sign in' });
       walk.signInPage = !older;
@@ -2256,6 +2256,9 @@ describe('walk worker', () => {
       try {
         if (remote) {
           const at = told.length;
+          // The time left to sign in, as the server says it; gone once it goes on.
+          words.at(-1).heard(240_000);
+          assert.equal(Math.abs(current().heldUntil - (Date.now() + 240_000)) < 5_000, true);
           words.at(-1).resolve('t1');
           for (let turn = 0; turn < 40 && words.length < 2; turn++) await settle(5);
           // Still paused, waiting for a word newer than the one it took.
@@ -2263,7 +2266,7 @@ describe('walk worker', () => {
           page.seen = {};
           words[1].resolve('t2');
           for (let turn = 0; turn < 40 && current().state !== 'walking'; turn++) await settle(5);
-          assert.deepEqual([words[1].open(), told.at(-1).event], [false, 'resumed']);
+          assert.deepEqual([words[1].open(), told.at(-1).event, current().heldUntil], [false, 'resumed', undefined]);
         } else {
           // Pressed in the panel, an empty password field still on the same page is the person's word it is done.
           if (sign !== 'a visible password field') page.seen = {};
@@ -4429,7 +4432,7 @@ describe('walk worker', () => {
         const [at, heard, b0] = [sent.length, told.length, badges.length];
         move(url);
         await settle(5);
-        assert.deepEqual([current().ask, fetched(at)], [{ kind: 'go', what: new URL(url).host }, []]);
+        assert.deepEqual([{ ...current().ask, until: undefined }, fetched(at)], [{ kind: 'go', what: new URL(url).host, until: undefined }, []]);
         assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }], 'badges the toolbar icon on go-ask');
         assert.equal(titles.at(-1), `Let ${current().who?.name || 'your persona'} go to ${new URL(url).host}?`);
         await command(answer);
@@ -4540,6 +4543,29 @@ describe('walk worker', () => {
       assert.deepEqual(await write(), [done], `${answer}${late ? ' after a close' : ''}`);
       await ops.writes({ open: false });
       assert.deepEqual(await write(), ['Fetch.fulfillRequest'], 'closed by the server');
+    }
+  });
+
+  // Catches the side panel showing no time left for a question the walk raised itself, or keeping its own guess once the
+  // server said how long is left.
+  it('says the time left for another site it asks about, its own wait until the server says otherwise', async () => {
+    const { ops, command, current } = await ownTab();
+    const { answersFrom } = await import('../extension/walks/control.js');
+    let heard;
+    answersFrom((ask, open, told) => { heard = told; return new Promise(() => {}); });
+    page.seen = {};
+    try {
+      await ops.mouse(click);
+      move('https://later.example.org/');
+      for (let turn = 0; turn < 40 && !heard; turn++) await settle(5);
+      const own = current().ask.until - Date.now();
+      heard(90_000);
+      const told = current().ask.until - Date.now();
+      assert.deepEqual([own > 5 * 60_000 - 5_000 && own <= 5 * 60_000, told > 85_000 && told <= 90_000], [true, true]);
+      await command('no');
+      await settle(5);
+    } finally {
+      answersFrom(null);
     }
   });
 

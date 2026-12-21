@@ -138,11 +138,13 @@ export function continuesFrom(listener) { carriedOn = typeof listener === 'funct
 /** The last word taken, across pauses: one the server still shows from before is not taken twice. */
 let carriedAt = null;
 let carrying = 0;
+/** The time left the server says, while `open()`: the panel counts it down (`deadline`). */
+const heard = (open) => (left) => { if (open()) dispatch({ type: 'deadline', until: Date.now() + left }); };
 async function carryOnFromElsewhere() {
   const mine = ++carrying;
   const open = () => carrying === mine && current().state === 'paused' && current().held === 'sign-in';
   while (carriedOn && open()) {
-    const at = await carriedOn(open, carriedAt).catch(() => null);
+    const at = await carriedOn(open, carriedAt, heard(open)).catch(() => null);
     if (!at || !open()) return;
     carriedAt = at;
     await attempt('resume', { remote: true });
@@ -167,7 +169,7 @@ function consent(ask) {
   const mine = answering;
   const open = () => answering === mine;
   if (ask.kind !== 'site') {
-    void Promise.resolve().then(() => elsewhere(ask, open)).then((value) => { if ((value === 'yes' || value === 'no') && open()) settle(value); }, () => undefined);
+    void Promise.resolve().then(() => elsewhere(ask, open, heard(open))).then((value) => { if ((value === 'yes' || value === 'no') && open()) settle(value); }, () => undefined);
   }
   return said;
 }
@@ -180,13 +182,14 @@ function settle(said) {
   done(said);
   release();
 }
-// Another site nobody answered for in time stays shut, as a No to it does (driver.js `mayGo`).
-onAsk((ask) => consent(ask).then((said) => (said === 'timeout' ? 'no' : said)));
+// Another site nobody answered for in time stays shut, as a No to it does (driver.js `mayGo`). Raised here, so its time
+// left is this side's own wait until the server says otherwise (`heard`).
+onAsk((ask) => consent({ ...ask, left: ASK_MS }).then((said) => (said === 'timeout' ? 'no' : said)));
 /**
  * Asks the person whether their own agent may use a site (agent.js): `once`, `always`, `no`, `timeout`, or `void`
- * when the walk ended first. Only the panel's buttons answer it, never the page.
+ * when the walk ended first. Only the panel's buttons answer it, never the page. `left`: ms until what asks ends.
  */
-export const askSite = (host) => consent({ kind: 'site', what: host });
+export const askSite = (host, left) => consent({ kind: 'site', what: host, ...(left ? { left } : {}) });
 
 /** Whether the site question standing is a waiting journey's (`askJourney`), which gives way to any walk. */
 let journeyAsking = false;
@@ -194,15 +197,16 @@ let journeyAsking = false;
  * Asks the person, with the same site question, whether a journey their agent (`name`) asked for may start on `origin`
  * (account/waiting.js): `once`, `always`, `no` (Not now, or Stop), `timeout`, `void` when it gave way (`withdrawJourney`),
  * or null when the browser is busy with something else. The question is gone again before it answers, so the journey
- * can be taken on at once. Only the panel's buttons answer it, as `askSite`.
+ * can be taken on at once. Only the panel's buttons answer it, as `askSite`. `left`: ms until the journey ends if
+ * Chrome hasn't begun it, as the server said.
  */
-export async function askJourney(origin, name) {
+export async function askJourney(origin, name, left) {
   await ready;
   if (journeyAsking || !dispatch({ type: 'agent', name, site: origin })) return null;
   journeyAsking = true;
   let said;
   try {
-    said = await askSite(new URL(origin).host);
+    said = await askSite(new URL(origin).host, left);
   } finally {
     journeyAsking = false;
   }
@@ -280,7 +284,8 @@ for (const [name, run] of Object.entries(ops)) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control), q: askId() }, false];
+          // Raised here: its time left is this side's own wait until the server says otherwise (`heard`).
+          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control), q: askId(), left: ASK_MS }, false];
           continue;
         }
         if (!agreed) {

@@ -559,6 +559,26 @@ test('the side panel’s question says the time left from the server’s deadlin
   assert.deepEqual([first, left(h), left(await asking(Date.now() + 30_000)), left(await asking(undefined))], ['About 4 min left', 'About 2 min left', 'Less than a minute left', null]);
 });
 
+// Catches: no time left at a sign-in pause or on a waiting journey's site question, a line still shown once the time is
+// past or the pause is over, and the panel redrawn for every poll that says the same time again.
+test('the side panel says the time left at a sign-in pause and on a waiting journey’s site question, from the server’s deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 });
+  const { reduce } = await import('../extension/walks/view.js');
+  const left = (h) => h.app.querySelector('[data-act="ask-left"]')?.textContent ?? null;
+  const paused = (until) => reduce(STUBS['paused-sign-in'], { type: 'deadline', until });
+  const pausedAt = paused(Date.now() + 6 * 60_000);
+  const site = (until) => ({ ...STUBS['agent-asking'], ask: { ...STUBS['agent-asking'].ask, ...(until ? { until } : {}) } });
+  assert.deepEqual([
+    left(await sidePanel({ view: pausedAt, status: signedIn })),
+    left(await sidePanel({ view: paused(Date.now() - 1_000), status: signedIn })),
+    left(await sidePanel({ view: STUBS['paused-sign-in'], status: signedIn })),
+    left(await sidePanel({ view: site(Date.now() + 3 * 60_000), status: signedIn })),
+    left(await sidePanel({ view: site(undefined), status: signedIn })),
+    reduce(pausedAt, { type: 'deadline', until: pausedAt.heldUntil + 2_000 }) === pausedAt,
+    reduce(pausedAt, { type: 'resume' }).heldUntil,
+  ], ['About 6 min left', null, null, 'About 3 min left', null, true, undefined]);
+});
+
 test('the side panel’s steps list keeps its rows as a step comes, and the current step is the newest', async () => {
   const { reduce } = await import('../extension/walks/view.js');
   const h = await sidePanel({ view: STUBS.walking, status: signedIn });
