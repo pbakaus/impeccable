@@ -138,11 +138,13 @@ export function continuesFrom(listener) { carriedOn = typeof listener === 'funct
 /** The last word taken, across pauses: one the server still shows from before is not taken twice. */
 let carriedAt = null;
 let carrying = 0;
+/** The time left the server says, while `open()`: the panel counts it down (`deadline`). */
+const heard = (open) => (left) => { if (open()) dispatch({ type: 'deadline', until: Date.now() + left }); };
 async function carryOnFromElsewhere() {
   const mine = ++carrying;
   const open = () => carrying === mine && current().state === 'paused' && current().held === 'sign-in';
   while (carriedOn && open()) {
-    const at = await carriedOn(open, carriedAt).catch(() => null);
+    const at = await carriedOn(open, carriedAt, heard(open)).catch(() => null);
     if (!at || !open()) return;
     carriedAt = at;
     await attempt('resume', { remote: true });
@@ -167,7 +169,7 @@ function consent(ask) {
   const mine = answering;
   const open = () => answering === mine;
   if (ask.kind !== 'site') {
-    void Promise.resolve().then(() => elsewhere(ask, open)).then((value) => { if ((value === 'yes' || value === 'no') && open()) settle(value); }, () => undefined);
+    void Promise.resolve().then(() => elsewhere(ask, open, heard(open))).then((value) => { if ((value === 'yes' || value === 'no') && open()) settle(value); }, () => undefined);
   }
   return said;
 }
@@ -180,13 +182,14 @@ function settle(said) {
   done(said);
   release();
 }
-// Another site nobody answered for in time stays shut, as a No to it does (driver.js `mayGo`).
-onAsk((ask) => consent(ask).then((said) => (said === 'timeout' ? 'no' : said)));
+// Another site nobody answered for in time stays shut, as a No to it does (driver.js `mayGo`). Raised here, so its time
+// left is this side's own wait until the server says otherwise (`heard`).
+onAsk((ask) => consent({ ...ask, left: ASK_MS }).then((said) => (said === 'timeout' ? 'no' : said)));
 /**
  * Asks the person whether their own agent may use a site (agent.js): `once`, `always`, `no`, `timeout`, or `void`
- * when the walk ended first. Only the panel's buttons answer it, never the page.
+ * when the walk ended first. Only the panel's buttons answer it, never the page. `left`: ms until what asks ends.
  */
-export const askSite = (host) => consent({ kind: 'site', what: host });
+export const askSite = (host, left) => consent({ kind: 'site', what: host, ...(left ? { left } : {}) });
 
 /** Whether the site question standing is a waiting journey's (`askJourney`), which gives way to any walk. */
 let journeyAsking = false;
@@ -194,15 +197,16 @@ let journeyAsking = false;
  * Asks the person, with the same site question, whether a journey their agent (`name`) asked for may start on `origin`
  * (account/waiting.js): `once`, `always`, `no` (Not now, or Stop), `timeout`, `void` when it gave way (`withdrawJourney`),
  * or null when the browser is busy with something else. The question is gone again before it answers, so the journey
- * can be taken on at once. Only the panel's buttons answer it, as `askSite`.
+ * can be taken on at once. Only the panel's buttons answer it, as `askSite`. `left`: ms until the journey ends if
+ * Chrome hasn't begun it, as the server said.
  */
-export async function askJourney(origin, name) {
+export async function askJourney(origin, name, left) {
   await ready;
   if (journeyAsking || !dispatch({ type: 'agent', name, site: origin })) return null;
   journeyAsking = true;
   let said;
   try {
-    said = await askSite(new URL(origin).host);
+    said = await askSite(new URL(origin).host, left);
   } finally {
     journeyAsking = false;
   }
@@ -246,17 +250,17 @@ const RISKY = /\b(?:delete|remove|erase|revoke|archive|trash|deactivate|cancel|b
 /**
  * The `item` the server says the persona clicked for, held up against the row the press lands in (driver.js `rowAt`):
  * the item when every word that tells it from other rows is in that row; false when none is, on a delete or a pay
- * (another row's Delete, or a row that can't be told): that press is held, never asked about; else undefined, and the
- * question names only the button.
+ * (another row's Delete, or a row that can't be told; `kind` the server's own mark, if it asked): that press is held,
+ * never asked about; else undefined, and the question names only the button.
  */
-function itemIn(item, said, row) {
+function itemIn(item, said, row, kind) {
   const own = new Set(wordsOf(said));
   const tells = [...new Set(wordsOf(typeof item === 'string' ? item : ''))].filter((w) => w.length > 1 && !own.has(w) && !POINTING.test(w));
   if (tells.length === 0) return undefined;
   const there = new Set(wordsOf(row));
   const found = tells.filter((w) => there.has(w)).length;
   if (found === tells.length) return item;
-  return found === 0 && RISKY.test(said) ? false : undefined;
+  return found === 0 && (RISKY.test(said ?? '') || kind === 'delete' || kind === 'pay') ? false : undefined;
 }
 
 /**
@@ -331,7 +335,8 @@ for (const [name, run] of Object.entries(ops)) {
           if (press) {
             const item = press.said === UNREADABLE ? undefined : itemIn(req?.item, press.said, press.row);
             if (item === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
-            [ask, agreed] = [{ kind: 'send', what: press.said === UNREADABLE ? 'Press something it can’t read' : submitAsk(press.said, item), q: askId() }, false];
+            // Raised here: its time left is this side's own wait until the server says otherwise (`heard`).
+            [ask, agreed] = [{ kind: 'send', what: press.said === UNREADABLE ? 'Press something it can’t read' : submitAsk(press.said, item), q: askId(), left: ASK_MS }, false];
             askedPress = press;
           }
           continue;
@@ -339,8 +344,12 @@ for (const [name, run] of Object.entries(ops)) {
         if (!agreed) {
           // Another site the person let the walk go to is only looked at: no deed is asked for there.
           if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
-          // A click or key the server asks about is read as it is asked, as one asked here was.
-          if (!askedPress) askedPress = await pressedNow(name, req, withoutBadge);
+          // A click or key the server asks about is read as it is asked, as one asked here was, and held the same way
+          // when its row shows none of the item it is for: the server's question is never put for another row's Delete.
+          if (!askedPress) {
+            askedPress = await pressedNow(name, req, withoutBadge);
+            if (askedPress && askedPress.said !== UNREADABLE && itemIn(req?.item, askedPress.said, askedPress.row, ask.kind) === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
+          }
           // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
           // the question as the person sees it, so an answer given where the journey was started matches it.
           if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what, q: ask.q });

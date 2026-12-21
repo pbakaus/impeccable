@@ -657,7 +657,7 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
     // An id no plan was printed with is refused here, before the service hears of it.
     let out = run(&["--plan", "plan 7; ls", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
-    assert_eq!(fake.hits(START), posts + 2);
+    assert_eq!(fake.hits(START), posts + 3);
     // A plan starts one journey: several devices would hand the next one a plan already used.
     let out = run(&["--plan", &plan, "--device", "phone,tablet", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
@@ -932,6 +932,28 @@ fn a_journey_waiting_on_the_person_says_the_time_left_from_the_service() {
         assert_eq!(out.status.code(), Some(3), "{said}");
         assert_eq!(said.contains("About 4 minutes left to answer."), until.is_some(), "{said}");
         assert_eq!(said.contains("left to"), until.is_some(), "{said}");
+    }
+}
+
+#[test]
+fn a_journey_waiting_for_chrome_says_how_long_chrome_has_left_to_begin_it() {
+    // Catches: no time left while the journey waits for Chrome, a deadline dropped from --json, and a line made up when
+    // the service sends none (an older one).
+    let (fake, env) = signed_in("journeys-chrome-left");
+    let in_four_minutes = impeccable_context::util::iso_from_ms(impeccable_context::util::now_ms() + 240_000.0);
+    for until in [Some(in_four_minutes), None] {
+        let mut status = json!({ "id": "j1", "state": "waiting_for_browser", "device": "desktop", "error": null, "outcome": null, "steps": [],
+            "chrome": { "connected": true, "seenAt": "2026-12-14T11:31:32.000Z", "grants": true } });
+        if let Some(until) = &until {
+            status["chromeUntil"] = json!(until);
+        }
+        answer(&fake, "GET", ONE, 200, status);
+        let out = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert_eq!(out.status.code(), Some(3), "{said}");
+        assert_eq!(said.contains("About 4 minutes left for Chrome to begin it."), until.is_some(), "{said}");
+        let json = stdout_json(&impeccable(&env, &["journeys", "status", "j1", "--json"]).output().unwrap());
+        assert_eq!(json["chromeUntil"].as_str(), until.as_deref());
     }
 }
 

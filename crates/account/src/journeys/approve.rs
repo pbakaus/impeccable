@@ -134,8 +134,16 @@ pub(super) fn left_until(iso: &str) -> Option<String> {
     Some(time_left(unix(iso)? - now()).to_lowercase())
 }
 
+/// "About 4 minutes left for Chrome to begin it." while a journey waits for
+/// Chrome, from the service's `chromeUntil`, at `now` (seconds since 1970).
+/// `None` from a service that sends none, or once it is past.
+pub(super) fn begin_line(v: &Value, now: i64) -> Option<String> {
+    let ends = v["chromeUntil"].as_str().and_then(unix).filter(|ends| *ends > now)?;
+    Some(format!("{} left for Chrome to begin it.", time_left(ends - now)))
+}
+
 /// Seconds since 1970, now.
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
@@ -692,6 +700,23 @@ mod tests {
                 Some("About 1 minute left to answer.".into()),
                 None,
             ]
+        );
+    }
+
+    #[test]
+    fn the_wait_for_chrome_says_its_time_left_until_it_is_past() {
+        // Catches: a limit typed in where the service sent when Chrome's wait ends, and a line still said once it's past
+        // or from a service that sends none.
+        let waiting = json!({ "state": "waiting_for_browser", "chromeUntil": "2026-12-21T10:05:00.000Z" });
+        let at = |iso: &str| unix(iso).unwrap();
+        assert_eq!(
+            [
+                begin_line(&waiting, at("2026-12-21T10:01:10Z")),
+                begin_line(&waiting, at("2026-12-21T10:04:40Z")),
+                begin_line(&waiting, at("2026-12-21T10:05:00Z")),
+                begin_line(&json!({ "state": "waiting_for_browser" }), at("2026-12-21T10:01:10Z")),
+            ],
+            [Some("About 4 minutes left for Chrome to begin it.".into()), Some("Less than a minute left for Chrome to begin it.".into()), None, None]
         );
     }
 
