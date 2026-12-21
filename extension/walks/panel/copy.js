@@ -368,6 +368,11 @@ export const COPY = {
     always: 'Always allow',
     notNow: 'Not now',
   },
+  /** Journeys from the terminal or an agent that Chrome begins once it is free: under the walk, each as History draws one. */
+  waits: {
+    title: 'Waiting for Chrome',
+    line: (name) => `${name || 'A persona'} waits for Chrome`,
+  },
   /** The person's own agent driving their browser (agent.js): its line, and each step in the live log. */
   yourAgent: {
     line: (name) => `${name || 'Your agent'} is using your browser`,

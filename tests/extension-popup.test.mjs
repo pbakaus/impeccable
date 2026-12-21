@@ -358,7 +358,7 @@ const { STUBS } = await import('../extension/walks/panel/stub.js');
 await import('../extension/shared/findings-report.js'); // panel.html loads it first
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
-async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, heat = { ok: false, why: 'unset' }, animates = false } = {}) {
+async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, heat = { ok: false, why: 'unset' }, animates = false, waits } = {}) {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, style: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(value); },
@@ -400,7 +400,8 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const opened = [];
   const ports = [];
   const local = { firstRunSeen, appForSite };
-  const session = { view, connected };
+  // `waits`: the journeys waiting for Chrome, as the account worker keeps them (account/waiting.js `WAITS`).
+  const session = { view, connected, ...(waits ? { chromeWaits: waits } : {}) };
   const changed = [];
   const activated = [];
   const updated = [];
@@ -435,6 +436,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   for (let n = 0; n < 5; n += 1) await tick();
   const acts = () => app.querySelectorAll('[data-act]').map((node) => node.attributes['data-act']);
   const show = async (next) => { for (const listener of changed) listener({ view: { newValue: next } }); await tick(); };
+  const showWaits = async (next) => { for (const listener of changed) listener({ chromeWaits: { newValue: next } }); await tick(); };
   const press = async (act) => { for (const listener of app.querySelector(`[data-act="${act}"]`).listeners.click) listener({}); for (let n = 0; n < 3; n += 1) await tick(); };
   const switchTo = async (id, next = at, status = 'complete') => { front = id; at = next; load = status; for (const listener of activated) listener({ tabId: id }); for (let n = 0; n < 3; n += 1) await tick(); };
   // What Chrome says of the tab in front, as Chromium sends it: a load is { status: 'loading' } as it commits, with the
@@ -450,7 +452,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const focus = async () => { for (const listener of pageListeners.focus ?? []) listener({}); for (let n = 0; n < 3; n += 1) await tick(); };
   // What the worker or a page sends the panel.
   const message = async (said, sender) => { for (const listener of messaged) listener(said, sender); for (let n = 0; n < 5; n += 1) await tick(); };
-  return { app, body: document.body, message, scanBox, ports, sent, opened, local, session, acts, show, press, switchTo, change, navigate, loaded, reload, moveFront, close, focus };
+  return { app, body: document.body, message, scanBox, ports, sent, opened, local, session, acts, show, showWaits, press, switchTo, change, navigate, loaded, reload, moveFront, close, focus };
 }
 
 test('the side panel shows a finished walk on its own tab alone, with one button to its results naming the count', async () => {
@@ -577,6 +579,29 @@ test('the side panel says the time left at a sign-in pause and on a waiting jour
     reduce(pausedAt, { type: 'deadline', until: pausedAt.heldUntil + 2_000 }) === pausedAt,
     reduce(pausedAt, { type: 'resume' }).heldUntil,
   ], ['About 6 min left', null, null, 'About 3 min left', null, true, undefined]);
+});
+
+// Catches a journey from the terminal or an agent waiting for Chrome with no row under the walk or its end, a time left
+// that doesn't count down, and a row still shown once its time is past.
+test('the side panel lists the journeys waiting for Chrome under the walk and its end, each with its time left', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 });
+  const waits = [{ id: 'w-1', persona: 'Maya', task: 'Book a table', until: Date.now() + 4 * 60_000 + 20_000 }, { id: 'w-2', persona: 'Daniel', task: 'Start a trial', until: Date.now() + 90_000 }];
+  const rows = (h) => h.app.querySelectorAll('.waits div.hist-row').map((row) => [row.querySelector('.hist-task').textContent, row.querySelector('.hist-end').textContent, row.querySelector('.hist-when').textContent]);
+  const h = await sidePanel({ view: STUBS.walking, status: signedIn, waits });
+  const first = rows(h);
+  t.mock.timers.tick(2 * 60_000);
+  const later = rows(h);
+  await h.showWaits(undefined);
+  const none = rows(h);
+  const done = await sidePanel({ view: { ...STUBS.done, tab: 7 }, status: signedIn, tab: 7 });
+  await done.showWaits(waits.slice(0, 1));
+  assert.deepEqual([first, later, none, done.body.dataset.screen, rows(done)], [
+    [['Book a table', 'Maya waits for Chrome', 'About 4 min left'], ['Start a trial', 'Daniel waits for Chrome', 'About 2 min left']],
+    [['Book a table', 'Maya waits for Chrome', 'About 2 min left']],
+    [],
+    'end',
+    [['Book a table', 'Maya waits for Chrome', 'About 2 min left']],
+  ]);
 });
 
 test('the side panel’s steps list keeps its rows as a step comes, and the current step is the newest', async () => {

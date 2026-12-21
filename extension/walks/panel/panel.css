@@ -292,6 +292,8 @@ body.is-site-prompt .ask { margin-top: 16px; gap: 14px; padding: 18px; }
 .end-issues b { font-weight: 600; }
 .end-issues span { color: var(--muted); }
 div.hist-row { cursor: default; }
+/* Journeys waiting for Chrome, under the walk or its end: History's rows, in their card. */
+.waits { flex: none; margin-top: 16px; }
 .screen-end .btn-big { margin-top: 24px; }
 .btn.sm { height: 32px; padding: 0 12px; }
 .btn.full { width: 100%; }

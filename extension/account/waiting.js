@@ -26,6 +26,12 @@ const PERIOD = 0.5;
  */
 const SHOWN = 'agentJourneys';
 const KEEP = 20;
+/**
+ * The journeys Chrome will begin on its own once it is free (allowed where they were started, or on a site the person
+ * always allows), while it walks another: `[{ id, persona, task, until? }]`, `until` when the server said how long it
+ * waits for Chrome. The side panel shows each as a row (walks/panel/panel.js `waitingRows`).
+ */
+export const WAITS = 'chromeWaits';
 
 /** The origin of `url`, if it is a web address. */
 const originOf = (url) => {
@@ -197,6 +203,32 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
   const busy = async () => Boolean(await auto?.busy?.().catch(() => false));
   /** The journey whose site the side panel is asking about, by id: one at a time. */
   let asking = null;
+  /** The last check-in's list, its `live()`, and the ids it started: what `publish` writes the waiting rows from. */
+  let round = null;
+  /**
+   * Writes the journeys waiting for Chrome (`WAITS`) after a check-in that read the list: only while Chrome walks
+   * another, and never one started, answered, called off, tried, or asked about in the side panel. A check-in that
+   * read nothing leaves the rows as they were.
+   */
+  const publish = async () => {
+    const was = round;
+    round = null;
+    if (!was || !was.live()) return;
+    const [kept, always, walking] = [await shown(), await auto.sites(), await busy()];
+    const now = Date.now();
+    const rows = walking ? was.journeys.filter((journey) => {
+      const one = kept[journey.id];
+      const origin = originOf(journey.url);
+      return !one?.declined && !one?.answered && !one?.tried && !was.taking.has(journey.id) && journey.id !== asking
+        && (grantOf(journey) || (origin && !isOwnPage(journey.url) && always.includes(origin)));
+    }).map((journey) => ({ id: journey.id, persona: journey.persona, task: journey.task, ...(journey.left ? { until: now + journey.left } : {}) })) : [];
+    const done = writes.then(() => {
+      if (!was.live()) return undefined;
+      return rows.length ? chrome.storage.session.set({ [WAITS]: rows }) : chrome.storage.session.remove(WAITS);
+    });
+    writes = done.catch(() => undefined);
+    await done;
+  };
   /** Asks about `journey`'s site in the side panel, without waiting: the check-ins go on meanwhile. */
   const offer = (journey, still) => {
     const { id } = journey;
@@ -222,6 +254,8 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     const live = () => at === generation && server === issuer() && forgetting === 0;
     const journeys = await session.waiting({ auto: Boolean(auto) }).catch(() => null);
     if (!journeys || !live()) return;
+    const taking = new Set();
+    round = { journeys, live, taking };
     // Not nows the server has yet to hear.
     for (const [id, journey] of Object.entries(await shown())) if (journey.decline && live()) await decline(id);
     // Kept before it starts or is asked about: a worker ended between the two never takes it a second time.
@@ -240,7 +274,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
         // Chrome walks another journey: it waits, unkept, so a later check-in takes it as new once Chrome is free.
         if (begun || await busy()) { await edit((journeys) => { delete journeys[journey.id]; }, live); continue; }
         const started = await auto.start(journey, live).catch(() => ({ ok: false, why: 'failed' }));
-        if (started.ok) begun = true;
+        if (started.ok) { begun = true; taking.add(journey.id); }
         // Handed over but not walked here: called off, and called off again until the server hears. Only to the server
         // and sign-in it came from: after a switch it is that server's to end, as its wait runs out.
         if (started.why === 'refused' && live()) await decline(journey.id);
@@ -291,7 +325,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     checkIn({ start = false } = {}) {
       if (start && ran) return queue;
       ran = true;
-      queue = queue.then(once).catch(() => undefined);
+      queue = queue.then(once).then(publish).catch(() => undefined);
       return queue;
     },
 
@@ -314,7 +348,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
       // that starts meanwhile starts nothing under the sign-in that's going.
       forgetting += 1;
       const clearing = (async () => {
-        writes = writes.then(() => chrome.storage.session.remove(SHOWN)).catch(() => undefined);
+        writes = writes.then(() => Promise.all([chrome.storage.session.remove(SHOWN), chrome.storage.session.remove(WAITS)])).catch(() => undefined);
         await writes;
       })();
       void Promise.all([clearing.catch(() => undefined), Promise.resolve(until).catch(() => undefined)]).finally(() => { forgetting -= 1; });

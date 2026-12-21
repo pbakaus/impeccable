@@ -200,6 +200,15 @@ export const PRE = {
   personas: { personas: FULL, yours: FULL, screen: 'personas', here: 'https://shop.example/' },
   'personas-sure': { personas: FULL, yours: FULL, screen: 'personas', sure: 'theo', here: 'https://shop.example/' },
 };
+/** Two journeys from the terminal or an agent, waiting for Chrome while Robert walks: under the walk, and under its end. */
+const WAITS = [
+  { id: 'w-1', persona: 'Maya', task: 'Sign up with a new email and confirm it from the inbox.', until: Date.now() + 4.4 * 60_000 },
+  { id: 'w-2', persona: 'Daniel', task: 'Find the pricing page and start a free trial on the yearly plan.', until: Date.now() + 9 * 60_000 },
+];
+PRE['walking-waits'] = { ...PRE.home, waits: WAITS };
+PRE['done-waits'] = { ...PRE.home, waits: WAITS.slice(0, 1) };
+STUBS['walking-waits'] = STUBS.walking;
+STUBS['done-waits'] = STUBS.done;
 STUBS.before = STUBS.idle;
 STUBS['tab-group'] = STUBS.idle;
 STUBS.home = STUBS.idle;

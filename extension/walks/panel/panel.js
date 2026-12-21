@@ -13,6 +13,7 @@ import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
 import { BARS, listen, meter, speechCtor } from './voice.js';
 import { isLoopback } from '../guard.js';
+import { WAITS } from '../../account/waiting.js';
 
 const params = new URLSearchParams(location.search);
 const sitePrompt = params.get('prompt') === 'site';
@@ -1685,9 +1686,27 @@ function question() {
 }
 /** The time left until `until`, from the deadline the server or the walk set; nothing without one, or once it's past. */
 const timeLeft = (until) => (Number.isFinite(until) && until > Date.now() ? el('p', { class: 'ask-left', 'data-act': 'ask-left', text: COPY.ask.left(until - Date.now()) }) : null);
-/** While a question or a sign-in with a deadline stands, the panel draws again every so often so its time left counts down. */
+/** While a question, a sign-in or a journey waiting for Chrome has a deadline, the panel draws again every so often so its time left counts down. */
 let askTick = null;
-const tickAsk = () => { if (askTick === null && (Number.isFinite(view.ask?.until) || Number.isFinite(view.heldUntil))) askTick = setTimeout(() => { askTick = null; render(); }, 15_000); };
+const tickAsk = () => { if (askTick === null && (Number.isFinite(view.ask?.until) || Number.isFinite(view.heldUntil) || waits().some((one) => Number.isFinite(one.until)))) askTick = setTimeout(() => { askTick = null; render(); }, 15_000); };
+
+/**
+ * Journeys started from the terminal or by an agent that Chrome begins once it is free (account/waiting.js `WAITS`):
+ * who, the task, and how long each still waits for Chrome, as History draws a journey. One whose time is past goes.
+ */
+const waits = () => (pre.waits ?? []).filter((one) => !Number.isFinite(one.until) || one.until > Date.now());
+function waitingRows() {
+  const rows = waits();
+  if (!rows.length) return null;
+  return el('ul', { class: 'hist waits', 'aria-label': COPY.waits.title }, rows.map((one) => el('li', {},
+    el('div', { class: 'hist-row', 'data-act': `wait-${one.id}`, 'data-outcome': 'waiting' },
+      face({ name: one.persona }, 40),
+      el('span', { class: 'hist-t' },
+        el('span', { class: 'hist-task', text: one.task }),
+        el('span', { class: 'hist-foot' },
+          el('span', { class: 'hist-end', text: COPY.waits.line(one.persona) }),
+          Number.isFinite(one.until) ? el('span', { class: 'hist-when', text: COPY.ask.left(one.until - Date.now()) }) : null))))));
+}
 
 /** A walk that paused itself (a sign-in) or was held goes on only by the person's word. */
 function held() {
@@ -1716,6 +1735,7 @@ function walkingScreen() {
       el('span', { class: 'n', text: String(step.n) }),
       el('span', { class: 't' }, i === 0 ? el('b', { text: step.did }) : step.did, i === 0 && step.said ? el('q', { text: step.said }) : null)))) : view.agent && view.state === 'waiting' ? null : el('p', { class: 'task', text: view.agent ? COPY.yourAgent.first(name()) : COPY.walking.first(name()) }),
     compactPrompt ? null : el('span', { class: 'grow' }),
+    compactPrompt ? null : waitingRows(),
     compactPrompt ? null : el('div', { class: 'bar' }, el('button', { type: 'button', 'data-act': 'stop', onclick: () => act('stop') }, COPY.controls.stop)),
   ];
 }
@@ -1822,6 +1842,7 @@ function end() {
       view.left?.length ? el('p', { class: 'line task', 'data-left': '', text: COPY.end.leftTyped(name(), view.left, view.leftMore === true) }) : null,
       listed),
     el('span', { class: 'grow' }),
+    waitingRows(),
     results,
   ];
 }
@@ -2457,6 +2478,8 @@ async function start() {
     };
     chrome.storage.session.onChanged.addListener((changes) => {
       if (changes.walker || changes.walkUrl) void knowWalk().then(render);
+      // Drawn only where the rows show: a redraw elsewhere could take a box from under the person's typing.
+      if (changes[WAITS]) { pre.waits = changes[WAITS].newValue ?? []; if (!changes.view && ['walking', 'end'].includes(screen())) render(); }
       // Signed in from the popup while the panel is open.
       if (changes.connected?.newValue === true) { connect(); void knowAccount().then(render); }
       if (!changes.view) return;
@@ -2505,7 +2528,7 @@ async function start() {
       moved();
       if ((screen() === 'home' || (SCANS.has(screen()) && (site || (toolsHome() && outLens() === 'check')))) && !isLive(view)) render();
     });
-    const [{ view: kept }, { connected: just } = {}] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), look(), knowWalk()]);
+    const [{ view: kept }, { connected: just } = {}, waitsKept] = await Promise.all([chrome.storage.session.get('view'), Promise.resolve(chrome.storage.session.get('connected')).catch(() => ({})), Promise.resolve(chrome.storage.session.get(WAITS)).catch(() => ({})), look(), knowWalk()]);
     // Register this tab-scoped panel with the toolbar so clicking the icon again toggles it closed and closing disables it.
     // Skip for standalone site-approval popup windows so closing them never touches tab sidePanel options.
     if (!sitePrompt && Number.isInteger(here)) ownTab ??= here;
@@ -2532,6 +2555,7 @@ async function start() {
       registerPanel();
     }
     if (kept?.v === 1) view = kept;
+    pre.waits = waitsKept?.[WAITS] ?? [];
     if (sitePrompt && !view.ask) { globalThis.close?.(); return; }
     if (just === true) connect();
     if (!(await chrome.storage.local.get('firstRunSeen').catch(() => ({}))).firstRunSeen) pre.screen = 'before';

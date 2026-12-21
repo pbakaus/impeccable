@@ -1396,7 +1396,7 @@ describe('agent journeys that start on their own', async () => {
         ask: (origin, left) => new Promise((answer) => { panel.push({ origin, answer, ...(left ? { left } : {}) }); }), withdraw: () => { h.withdrawn += 1; for (const asked of panel) asked.answer('void'); },
       } : null,
     });
-    return Object.assign(h, { agent, tabs, starts, onces, asks, declines, allowed, waitedWith, panel, listed });
+    return Object.assign(h, { agent, tabs, starts, onces, asks, declines, allowed, waitedWith, panel, listed, kept });
   }
   const turns = async () => { for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve)); };
 
@@ -1573,6 +1573,29 @@ describe('agent journeys that start on their own', async () => {
     h.listed.splice(0, 1, one(1), one(2), one(3), one(4, { allow: 'once', origin: SITE }));
     await h.agent.checkIn();
     assert.deepEqual([h.asks.map(([id]) => id), h.starts.map(([id]) => id), h.onces, h.declines], [[1, 2, 3].map((n) => one(n).id), [one(4).id], [SITE], []]);
+  });
+
+  // Catches no row in the side panel for a journey allowed where it was started that waits while Chrome walks another, a
+  // row for one Chrome has started or one the side panel asks about, and rows left behind after a sign-out.
+  it('lists the journeys waiting for Chrome while it walks another, with the time each has left, for the side panel', async (t) => {
+    const { WAITS } = await import('../extension/account/waiting.js');
+    t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+    const h = harness();
+    const ASKED = '01a25300-0000-7000-8000-000000000003';
+    h.listed.splice(0, 1, { ...journey(`${SITE}/book`), grant: { allow: 'once', origin: SITE }, left: 240_000 }, { ...journey('http://localhost:4000/menu'), id: ASKED });
+    h.busy = true;
+    await h.agent.checkIn();
+    const waiting = h.kept[WAITS];
+    h.busy = false;
+    await h.agent.checkIn();
+    assert.deepEqual([waiting, h.panel.map((p) => p.origin), h.starts.map(([id]) => id), h.kept[WAITS]],
+      [[{ id: ID, persona: 'Maya', task: 'Book a table', until: Date.now() + 240_000 }], ['http://localhost:4000'], [ID], undefined]);
+    const later = harness({ sites: [SITE] });
+    later.busy = true;
+    await later.agent.checkIn();
+    const listed = later.kept[WAITS].map((row) => row.id);
+    await later.agent.forget();
+    assert.deepEqual([listed, later.kept[WAITS]], [[ID], undefined]);
   });
 
   it('acts on no grant for another site or for our own app: the side panel asks about the one, the other is left to its page', async () => {
