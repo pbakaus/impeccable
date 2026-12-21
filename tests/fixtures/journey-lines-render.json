@@ -1,0 +1,31 @@
+[
+  {
+    "section": "refused", "code": "not-pro", "door": "cli",
+    "vars": { "plan-page": "https://app.impeccable.style/app/-/account?tab=plan" },
+    "says": "Journeys come with Impeccable Pro. Start your 14-day trial at https://app.impeccable.style/app/-/account?tab=plan"
+  },
+  {
+    "section": "refused", "code": "not-pro", "door": "panel", "vars": {},
+    "says": "Journeys come with Impeccable Pro. Start your 14-day trial on the Plan page in Impeccable."
+  },
+  {
+    "section": "refused", "code": "bad-url", "door": "mcp", "vars": {},
+    "says": "A journey can't open that address. It opens public websites, previews Impeccable knows, and localhost. Ask the person for an address like that."
+  },
+  {
+    "section": "refused", "code": "screen-reader", "door": "cli", "vars": { "persona": "{app}" },
+    "says": "{app} uses a screen reader, and a journey in your Chrome can't do that yet. Pick another persona with --as."
+  },
+  {
+    "section": "ended", "code": "unanswered", "door": "panel", "vars": { "persona": "Mira" },
+    "says": "No answer within five minutes, so Mira stopped. No credit was used."
+  },
+  {
+    "section": "ended", "code": "unanswered", "door": "mcp", "vars": { "page": "https://app.impeccable.style/app/-/outings/o1" },
+    "says": "Nobody answered the persona's question in time, so the journey ended. No credit was used. The steps so far are at https://app.impeccable.style/app/-/outings/o1"
+  },
+  {
+    "section": "ended", "code": "held-too-long", "door": "cli", "vars": {},
+    "says": "The journey waited on you for over ten minutes in all, so it ended. No credit was used. Run this again when you're ready."
+  }
+]
