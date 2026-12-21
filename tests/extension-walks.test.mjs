@@ -4547,8 +4547,9 @@ describe('walk worker', () => {
   });
 
   // Catches the side panel showing no time left for a question the walk raised itself, or keeping its own guess once the
-  // server said how long is left.
-  it('says the time left for another site it asks about, its own wait until the server says otherwise', async () => {
+  // poll for an answer said how long is left (any question it raises takes that; another site is asked on a walk of the
+  // person's own tab, whose poll the server doesn't answer, so there its own wait is what shows).
+  it('says the time left for another site it asks about, its own wait until the poll says otherwise', async () => {
     const { ops, command, current } = await ownTab();
     const { answersFrom } = await import('../extension/walks/control.js');
     let heard;
