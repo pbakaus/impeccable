@@ -4561,7 +4561,8 @@ export const ops = {
       await unhook(tab);
       await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
       await letGo(tab, 'closed');
-      // Only the tab: Chrome brings no window to the front for it, and the person's tab in front stays in front.
+      // Only the tab, and with it the group `open` made for it alone (Chrome drops a group left empty). No window comes to
+      // the front for it, and the person's tab in front stays in front.
       if (goes) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
     }
     return tab ? { writes: writesOf(tab) } : {};

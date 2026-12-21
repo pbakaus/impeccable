@@ -4229,7 +4229,10 @@ trying the page. A cancelled journey with no replay names its page.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
   lists the person's own journeys, newest first: id, when it started, who
-  took it, how it ended and the task. `--limit` is 1 to 50. A page shorter
+  took it, how it ended and the task. A failed journey reads "Site didn't
+  load" when its first page didn't load (`unreachable`), "Didn't start" when
+  it never began (`startedAt` null), else "Stopped partway"; the result of
+  `journeys status` for either opens "didn't start". `--limit` is 1 to 50. A page shorter
   than asked that carries `older` is read on from `older` (at most five
   reads); when `older` is left, the last line names `journeys list --before
   <older>`. With `--pr <n>` (the repository from `--repo`, else the
@@ -4328,10 +4331,13 @@ them to a Chrome notification.
 Chrome. A Chrome start and `status` on a journey not yet walking print one
 line from `chrome` (`connected`, `seenAt`, `grants`; on a start, the older
 `extension` when `chrome` is absent): connected and when last seen; not
-connected and never seen (no extension set up: install it from the Chrome
-Web Store link, sign in to it with the same account, run the command again);
-not connected but seen before (Chrome isn't open: the journey begins once it
-is); or connected on an extension too old for the journey (`grants` false:
+connected and either never seen or with `install` sent (no extension signed
+in: install it from the Chrome Web Store link, sign in to it with the same
+account, run the command again); not connected but seen before (the
+extension hasn't checked in lately, which the service can't tell apart from
+Chrome closed, the extension turned off or signed in with another account,
+so the line names `chrome://extensions` and the same account: the journey
+begins once it checks in); or connected on an extension too old for the journey (`grants` false:
 the store link to update it). A start refused `no-browser` (or `not-built`)
 is Impeccable's side, never the person's extension. A Chrome start whose
 `chrome` says no extension has ever checked in for the account (not
@@ -4340,7 +4346,8 @@ true) is called off at once with the install steps, `no-browser`, exit 2,
 before anything opens. A journey that failed
 `no-browser` with `why` prints why Chrome never took it in place of the
 general line: `no-extension` the install steps with the link,
-`extension-offline` that Chrome wasn't open, `site-not-allowed` the update
+`extension-offline` that the extension didn't check in, with the fix for
+Chrome closed, the extension off and another account, `site-not-allowed` the update
 link, `not-picked-up` that Chrome had it but didn't begin it. The service
 ends a journey a command started that Chrome hasn't taken within five
 minutes (`failed`, `no-browser`, with `why`, exit 1). The command's own
@@ -4349,8 +4356,9 @@ wait runs out (error `no-browser`, the
 journey called off), its line comes from the last read in those words:
 connected with `grants` false is the update link, connected otherwise
 `not-picked-up`'s, not connected and seen before `extension-offline`'s, not
-connected and never seen `no-extension`'s; no `chrome` sent says the journey
-didn't begin in Chrome within five minutes and to check Chrome is open. A
+connected and never seen (or with `install`) `no-extension`'s; no `chrome`
+sent says the journey didn't begin in Chrome within five minutes and to
+check Chrome is open and the extension on and signed in. A
 journey whose cancel failed says instead that it may still be waiting, with
 its page. No
 line says to press Start or offers `--cloud`. That wait doesn't

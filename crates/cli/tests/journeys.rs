@@ -569,6 +569,30 @@ fn an_answer_from_todays_service_still_reads_whole() {
 }
 
 #[test]
+fn a_journey_that_never_began_says_it_didnt_start_and_a_dead_site_reads_the_same_everywhere() {
+    // Catches: a journey Chrome never took, or whose first page didn't load, reported as "stopped partway: 0 steps",
+    // and `journeys list` calling a site that didn't load "Stopped partway".
+    let (fake, env) = signed_in("journeys-never-began");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    for (error, started_at) in [("no-browser", Value::Null), ("unreachable", json!("2026-12-14T10:02:11.000Z"))] {
+        let mut v = status("failed", Value::Null);
+        (v["error"], v["startedAt"], v["steps"]) = (json!(error), started_at, json!([]));
+        answer(&fake, "GET", ONE, 200, v);
+        let said = String::from_utf8_lossy(&run(&["journeys", "status", "j1"]).stdout).to_string();
+        assert!(said.contains("didn't start") && !said.contains("stopped partway"), "{error}: {said}");
+    }
+    let row = |id: &str, error: &str, started_at: Value| {
+        json!({ "id": id, "persona": "Mira", "task": "Buy the blue mug", "state": "failed", "verdict": null, "error": error, "startedAt": started_at })
+    };
+    let started_at = json!("2026-12-14T10:02:11.000Z");
+    let rows = [row("j1", "unreachable", started_at.clone()), row("j2", "no-browser", Value::Null), row("j3", "session-failed", started_at)];
+    answer(&fake, "GET", START, 200, json!({ "journeys": rows, "more": 0 }));
+    let listed = String::from_utf8_lossy(&run(&["journeys", "list"]).stdout).to_string();
+    let word = |id: &str| listed.lines().find(|l| l.contains(id)).unwrap_or_default().rsplit(" · ").next().unwrap_or_default().to_string();
+    assert_eq!([word("j1"), word("j2"), word("j3")], ["Site didn't load", "Didn't start", "Stopped partway"], "{listed}");
+}
+
+#[test]
 fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
     // Catches: no way back to a journey whose id was never printed, a page link refused though it carries the id, a
     // replay or share link not asked about, and a service without these routes read as journeys being off or as an
