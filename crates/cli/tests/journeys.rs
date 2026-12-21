@@ -498,10 +498,11 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
     let v = stdout_json(&out);
     assert_eq!((&v["state"], &v["plan"]["id"]), (&json!("needs_confirm"), &json!("plan-7")));
     let said = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(said.contains("Pay for the mug") && said.contains("--plan plan-7") && said.contains("within 30 minutes."), "{said}");
+    assert!(said.contains("Pay for the mug") && said.contains("--plan plan-7"), "{said}");
     // Asked once, nothing started, nothing read or called off.
     assert_eq!((fake.hits(START), fake.hits(ONE)), (posts + 1, 0));
-    // The time the id still works, from the service's `plan.until`, when it sends one.
+    // The time the id still works, from the service's `plan.until`, when it sends one; 30 minutes when it sends none.
+    assert!(said.contains("within 30 minutes."), "{said}");
     let mut until = held.clone();
     until["plan"]["until"] = json!(impeccable_context::util::iso_from_ms(impeccable_context::util::now_ms() + 12.0 * 60_000.0));
     answer(&fake, "POST", START, 200, until);
