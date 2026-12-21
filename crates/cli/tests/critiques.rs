@@ -840,7 +840,7 @@ fn stale_sign_in_notice_is_shared_and_status_checks_current_offerings() {
         ),
         (
             vec!["setup", "status"],
-            "Setup status: on, but this sign-in can't save yet. Run npx impeccable login.\n",
+            "Setup status: on, but this sign-in can't save yet. Run npx impeccable@latest login.\n",
         ),
     ] {
         let out = impeccable(&env, root, &args).output().unwrap();

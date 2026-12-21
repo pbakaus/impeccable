@@ -177,11 +177,12 @@ async function locate() {
   return download().catch((err) => { process.stderr.write(`impeccable: ${err.message}\n`); return null; });
 }
 
-// `--version` / `-v` is answered by the shim itself: the number users mean
-// is this npm package's version, not the engine's (docs/CLI-CONTRACT.md).
+// `--version` / `-v` is answered by the shim itself, without a binary: this
+// package's version, then the engine it pins, the line the engine prints too
+// (docs/CLI-CONTRACT.md).
 const argv = process.argv.slice(2);
 if (argv[0] === '--version' || argv[0] === '-v') {
-  process.stdout.write(`${pkg.version}\n`);
+  process.stdout.write(`impeccable ${pkg.version} (engine ${VERSION})\n`);
   process.exit(0);
 }
 
@@ -193,12 +194,12 @@ if (!bin) {
   );
   process.exit(127);
 }
-// How the binary spells itself in the commands it prints. A package published
-// to the beta dist-tag names its own version, because plain `npx impeccable`
-// runs the stable package, which may not have the verb at all. Not `@beta`:
-// promotion moves `latest` to this same tarball, publishConfig and all, and a
-// stable install must never send its commands to whatever beta ships next.
-const SELF = pkg.publishConfig?.tag === 'beta' ? `npx impeccable@${pkg.version}` : 'npx impeccable';
+// How the binary spells itself in the commands it prints: always
+// `npx impeccable@latest`, the engine's own fallback too. Never a version:
+// promotion moves `latest` to this same tarball, so a pinned version would
+// outlive its release. Plain `npx impeccable` can run an older copy that a
+// project installed or npx cached.
+const SELF = 'npx impeccable@latest';
 const childEnv = { IMPECCABLE_SELF: SELF, ...process.env, IMPECCABLE_CLI_VERSION: pkg.version };
 if (process.env.IMPECCABLE_BIN) {
   const depth = Number.parseInt(process.env.IMPECCABLE_SHIM_DEPTH || '0', 10);
