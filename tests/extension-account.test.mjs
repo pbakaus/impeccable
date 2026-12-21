@@ -1011,6 +1011,20 @@ describe('account worker', () => {
     }
   });
 
+  // Catches the side panel losing what a step that can't be undone does: it could then show only a mark.
+  it('keeps what a risky plan step does, and only a kind it knows', async () => {
+    await loaded;
+    const served = globalThis.fetch;
+    const steps = [{ text: 'Pay for it', risky: true, kind: 'pay' }, { text: 'Delete it', risky: true, kind: 'drop-tables' }, { text: 'Look', risky: false }];
+    globalThis.fetch = async (url, init = {}) => (String(url).startsWith(`${ISSUER}/extension/v1/walks/plan`) ? json(200, { plan: { id: 'plan_0123456789abcdef', risky: true, steps } }) : served(url, init));
+    try {
+      const planned = await ask({ account: 'plan', persona: { preset: 'ines' }, task: 'Buy the cheapest one.', tabId: 7 }, fromPanel);
+      assert.deepEqual(planned.plan.steps.map((s) => s.kind), ['pay', undefined, undefined], JSON.stringify(planned));
+    } finally {
+      globalThis.fetch = served;
+    }
+  });
+
   // Making a persona: each answer the server gives, as the popup (or the side panel's empty home) hears it.
   const PERSONA = { name: 'Rosa', role: 'A night-shift nurse', slug: 'rosa', mine: true };
   const create = (description, sender = fromPopup) => ask({ account: 'create', description }, sender);

@@ -18,6 +18,7 @@ use impeccable_common::Io;
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 mod approve;
@@ -39,7 +40,13 @@ const STATES: [&str; 6] = [
     "cancelled",
 ];
 const ENDED: [&str; 3] = ["done", "failed", "cancelled"];
-const DEVICES: [&str; 3] = ["desktop", "mobile", "tablet"];
+/// A persona's options (`devices`, `sees`, `disabilities`) as the service
+/// names them, and the everyday words taken for some (`phone` for `mobile`).
+/// The extension reads the same file, so every surface offers the same ones.
+static OPTIONS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../extension/walks/persona-options.json"))
+        .expect("persona-options.json is JSON")
+});
 /// In place of a persona's slug: the service picks one of the app's personas.
 const ANYONE: &str = "auto";
 
@@ -99,10 +106,12 @@ const OLD_EXTENSION: &str = concat!(
     store!(),
     " 2. Run this again."
 );
-/// Chrome was there once but isn't open now.
-const CHROME_CLOSED: &str = "Your Chrome wasn't open, so the journey didn't begin within five minutes and ended. Open Chrome, then run this again.";
+/// The extension checked in once but not since. The service can't tell
+/// Chrome closed from the extension turned off, removed, or signed in with
+/// another account, so the line names the fix for each.
+const EXTENSION_QUIET: &str = "Your Impeccable extension didn't check in from Chrome within five minutes, so the journey didn't begin and ended. Chrome may be closed, or the extension turned off, removed, or signed in with another account. 1. Open Chrome. 2. Check Impeccable is installed and on at chrome://extensions. 3. Check it's signed in with this same account. 4. Run this again.";
 /// This version of the command can't read the service: a newer one can.
-const OUTDATED: &str = "This version of Impeccable is out of date. Update it, or use `npx impeccable`, then run this again.";
+const OUTDATED: &str = "This version of Impeccable is out of date. Update it, or use `npx impeccable@latest`, then run this again.";
 /// Impeccable can't run journeys at all just now.
 const UNREADY: &str = "Impeccable can't run journeys right now. That's on Impeccable's side. Try again later.";
 
@@ -215,6 +224,15 @@ struct Ctx {
     detail: bool,
     /// Whether this journey is one of several devices run one after another.
     series: bool,
+    /// How this run spells itself in the commands its lines name.
+    cli: Option<String>,
+}
+
+impl Ctx {
+    /// `<self> <subcommand>`: [`crate::next_step::command`] for this run.
+    fn command(&self, subcommand: &str) -> String {
+        format!("{} {subcommand}", self.cli.as_deref().unwrap_or(crate::next_step::NPX))
+    }
 }
 
 /// Why the command stopped short.
@@ -272,11 +290,12 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "no-access" => format!("You can't start journeys in {repo}. Ask someone with access to add you."),
         // A sign-in with no GitHub workspace, or one whose access doesn't reach the repository.
         "no-github" => format!(
-            "This sign-in has no GitHub access to {}, so journeys can't reach it. 1. Run `npx impeccable login` and sign in with GitHub. 2. Run this again.",
-            if repo.is_empty() { "that repository" } else { repo }
+            "This sign-in has no GitHub access to {}, so journeys can't reach it. 1. Run `{}` and sign in with GitHub. 2. Run this again.",
+            if repo.is_empty() { "that repository" } else { repo },
+            c.command("login")
         ),
         "bad-request" => OUTDATED.into(),
-        "no-repo" => format!("{repo} isn't connected to Impeccable yet. Run `npx impeccable` to set it up, then run this again."),
+        "no-repo" => format!("{repo} isn't connected to Impeccable yet. Run `npx impeccable@latest` to set it up, then run this again."),
         // The refusal names no apps, so the line says where the key is: the end of the app's address in Impeccable.
         "no-app" => format!(
             "{repo} has no app called {app}. Add --app <key>, the end of the app's address in Impeccable (…/apps/{}/<key>).",
@@ -291,10 +310,13 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
             or(&c.persona)
         ),
         "no-persona" => format!(
-            "{app} has no persona called {}. See them with `npx impeccable journeys personas{}{}`, or leave out --as.",
+            "{app} has no persona called {}. See them with `{}`, or leave out --as.",
             or(&c.persona),
-            if repo.is_empty() { String::new() } else { format!(" --repo {repo}") },
-            if app == "main" { String::new() } else { format!(" --app {app}") }
+            c.command(&format!(
+                "journeys personas{}{}",
+                if repo.is_empty() { String::new() } else { format!(" --repo {repo}") },
+                if app == "main" { String::new() } else { format!(" --app {app}") }
+            ))
         ),
         "ambiguous-persona" => format!(
             "Two of your personas are called {}. Pick one by its short name with --as, or rename one in Impeccable.",
@@ -305,7 +327,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
             "Impeccable can't open the preview of pull request #{} for a journey. Give --url with an address to start on instead.",
             c.pr.unwrap_or(0)
         ),
-        "no-errand" => format!("{app} has no saved journey called {}. Run `npx impeccable journeys saved` to see them.", or(&c.workflow)),
+        "no-errand" => format!("{app} has no saved journey called {}. Run `{}` to see them.", or(&c.workflow), c.command("journeys saved")),
         "slug-taken" => format!("{app} already has a saved journey called {}. Save this one under another name.", or(&c.save)),
         // Refused at the start, it is the service that has no way to Chrome just now: never the person's extension.
         "no-browser" | "not-built" => UNREADY.into(),
@@ -378,7 +400,8 @@ fn failure_line(code: &str, c: &Ctx, who: Option<&str>) -> String {
             "{} didn't load, so the journey couldn't begin. Check the site is up, then run this again.",
             c.url.as_deref().unwrap_or("The start page")
         ),
-        "no-browser" | "browser-gone" | "hub-closed" => {
+        "no-browser" => "The journey didn't begin in your Chrome within five minutes, so it ended. Open Chrome, and check the Impeccable extension is on at chrome://extensions and signed in with this same account, then run this again.".into(),
+        "browser-gone" | "hub-closed" => {
             "Chrome was closed, or went offline, before the journey finished. Keep Chrome open, then run this again.".into()
         }
         "protocol" | "no-cover" | "screen-reader" => OLD_EXTENSION.into(),
@@ -443,7 +466,7 @@ impl Stop {
             Stop::Timeout => at(&format!("The journey is taking longer than {minutes} minutes, so this stopped watching. It may still be going")),
             // A service that says nothing of Chrome: the line is true whether Chrome is closed or never took it.
             Stop::NotStarted if c.cancelled => {
-                "The journey didn't begin in your Chrome within five minutes, so it ended. Check Chrome is open, then run this again.".into()
+                "The journey didn't begin in your Chrome within five minutes, so it ended. Check Chrome is open and the Impeccable extension is on and signed in, then run this again.".into()
             }
             Stop::NotStarted => at("The journey didn't begin in your Chrome within five minutes, so this stopped watching. It may still be waiting"),
             Stop::Stopped if c.id.is_none() => "Stopped before the next journey started.".into(),
@@ -667,10 +690,11 @@ fn time_shape(t: &str) -> bool {
     (1..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit() || b"-:.TZ".contains(&b))
 }
 
-/// The id of a run on a pull request (`i181003016-…`), as the check's
-/// links carry it, which reads the journey it walked under that journey's id.
+/// The id of a journey's run (`i181003016-…` in a workspace, `p42-…` in a
+/// person's own space), as the check's and the replay's links carry it,
+/// which reads the journey it walked under that journey's id.
 fn run_shape(v: &str) -> bool {
-    v.strip_prefix('i')
+    v.strip_prefix(['i', 'p'])
         .and_then(|rest| rest.split_once('-'))
         .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -688,16 +712,20 @@ fn id_in_link(link: &str) -> Option<String> {
         .filter(|id| id_shape(id))
 }
 
+/// The service's name for one of a persona's `options` (OPTIONS), given by
+/// that name or by its everyday word; `None` when it is none of them.
+fn option_named(options: &str, given: &str) -> Option<&'static str> {
+    let all: &'static Value = &OPTIONS;
+    let name = all["aliases"][given].as_str().unwrap_or(given);
+    all[options].as_array()?.iter().filter_map(Value::as_str).find(|o| *o == name)
+}
+
 /// The devices `--device` names, in the order given, each once; `None` when
 /// one is no device. `phone` is `mobile` by its everyday name.
 fn parse_devices(given: &[String]) -> Option<Vec<String>> {
     let mut devices: Vec<String> = Vec::new();
     for name in given.iter().flat_map(|g| g.split(',')) {
-        let name = name.trim().to_ascii_lowercase();
-        let device = if name == "phone" { "mobile" } else { &name };
-        if !DEVICES.contains(&device) {
-            return None;
-        }
+        let device = option_named("devices", &name.trim().to_ascii_lowercase())?;
         if !devices.iter().any(|d| d == device) {
             devices.push(device.to_string());
         }
@@ -707,7 +735,7 @@ fn parse_devices(given: &[String]) -> Option<Vec<String>> {
 
 fn device_of(v: &Value) -> Option<String> {
     v.as_str()
-        .filter(|d| DEVICES.contains(d))
+        .and_then(|d| option_named("devices", d))
         .map(str::to_string)
 }
 
@@ -1166,7 +1194,9 @@ fn journey(
                 (true, Some(d)) => format!("run it again for this device alone with --device {d} --plan {plan_id}"),
                 _ => format!("run the same command again with --plan {plan_id}"),
             };
-            say.info(io, &format!("Nothing started. To start it, {again} within 30 minutes."));
+            // Within the time its id still works, from the service's `plan.until`; 30 minutes from one that sends none.
+            let within = plan["until"].as_str().and_then(approve::left_until).unwrap_or_else(|| "30 minutes".into());
+            say.info(io, &format!("Nothing started. To start it, {again} within {within}."));
             let mut json = json!({ "state": "needs_confirm", "plan": plan });
             if let Some(device) = device {
                 json["device"] = device.into();
@@ -1497,6 +1527,8 @@ fn journeys(
                 "didn't get there".into()
             } else if r.json["state"] == "cancelled" {
                 "was cancelled".into()
+            } else if never_began(&r.json) {
+                "didn't start".into()
             } else {
                 "stopped partway".into()
             };
@@ -1596,7 +1628,8 @@ fn watch(
                 let after = limit.is_some() && last.is_none() && from == 0 && ENDED.contains(&status.state.as_str());
                 for step in status.steps.iter().filter(|s| s.n > from) {
                     if !say.json && (say.steps || !after) {
-                        report::step(say, io, step);
+                        let read = status.raw["steps"].as_array().and_then(|a| a.iter().find(|s| s["n"] == step.n));
+                        report::step_read(say, io, step, read.unwrap_or(&Value::Null));
                         printed = true;
                     }
                     shown = step.n;
@@ -1760,6 +1793,13 @@ fn result(status: &Status, ctx: &Ctx, printed: bool, say: &Say, io: &mut Io) -> 
         report::print(status, &outcome, end, ctx, say, io);
     }
     Done { code, json, device }
+}
+
+/// Whether a failed journey never began: Chrome never took it (the service
+/// sends `startedAt: null`), or its first page didn't load. Without
+/// `startedAt` (an older service) only the page that didn't load says so.
+fn never_began(v: &Value) -> bool {
+    v["state"] == "failed" && (v["error"] == "unreachable" || v.get("startedAt").is_some_and(Value::is_null))
 }
 
 /// "Mira's journey", or "The journey" when the service named no one.
@@ -1984,6 +2024,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         url: a.url.clone(),
         persona: a.persona.clone(),
         save: a.save.clone(),
+        cli: Some(crate::next_step::cli_prefix(&io.env)),
         ..Ctx::default()
     };
     match go(&a, sub, &mut ctx, &say, io) {
@@ -2073,7 +2114,7 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             let id = match (id, link) {
                 (Some(id), _) => id,
                 (None, link) => match find::lookup(&mut door, link.map_or("", String::as_str))? {
-                    find::Found::Shared(read) => return Ok(find::shared(&read, say, io)),
+                    find::Found::Shared(read) => return Ok(report::shared(&read, &door.account.issuer, say, io)),
                     find::Found::Id(id) => id,
                 },
             };
@@ -2265,6 +2306,11 @@ mod tests {
         );
         assert_eq!(given(&["watch"]), None);
         assert_eq!(given(&[]), Some(vec![]));
+        // Catches: the CLI and the extension offering different devices, or `phone` no longer taken once the list moved.
+        let shared: Vec<String> = OPTIONS["devices"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect();
+        assert_eq!(given(&["desktop,tablet,mobile"]), Some(shared));
+        assert_eq!(given(&["phone"]), Some(vec!["mobile".to_string()]));
+        assert_eq!(given(&["older"]), None, "an everyday word for a sight is no device");
     }
 
     #[test]
@@ -2299,9 +2345,37 @@ mod tests {
     }
 
     #[test]
+    fn chrome_that_never_took_a_journey_is_named_by_what_the_service_knows() {
+        // Catches: an extension gone quiet (Chrome closed, the extension off, or signed in with another account) told
+        // only that Chrome isn't open, and one signed out after it was seen read as Chrome closed, not the sign-in steps.
+        let seen = json!({ "connected": false, "seenAt": "2026-12-18T17:12:58.822Z", "grants": true });
+        let quiet = json!({ "chrome": seen });
+        let signed_out = json!({ "chrome": seen, "install": store!() });
+        for line in [approve::gave_up_line(&quiet), approve::why_line("extension-offline"), approve::chrome_line(&quiet)] {
+            let line = line.unwrap();
+            assert!(line.contains("chrome://extensions") && !line.contains(store!()), "{line}");
+        }
+        assert_eq!(approve::gave_up_line(&signed_out).as_deref(), Some(NO_EXTENSION));
+        assert_eq!(approve::chrome_line(&signed_out).as_deref(), Some(NO_EXTENSION));
+    }
+
+    #[test]
     fn the_services_words_lose_their_control_characters() {
         // Catches: an escape sequence in a step's text recolouring or clearing the person's terminal.
         assert_eq!(plain("Clicked \x1b[31mSave\x1b[0m\x07"), "Clicked [31mSave[0m");
+    }
+
+    #[test]
+    fn refusals_spell_their_commands_as_this_run_was_started() {
+        // Catches: a refusal naming plain `npx impeccable`, which can run an older
+        // copy than the one that printed it, or ignoring the launcher this run used.
+        let mut ctx = Ctx { repo: "acme/web".into(), app: "main".into(), workflow: Some("checkout".into()), ..Ctx::default() };
+        assert!(refusal_line("no-errand", &ctx).unwrap().contains("`npx impeccable@latest journeys saved`"));
+        ctx.cli = Some("/p/impeccable".into());
+        assert!(refusal_line("no-errand", &ctx).unwrap().contains("`/p/impeccable journeys saved`"));
+        assert!(refusal_line("no-persona", &ctx).unwrap().contains("`/p/impeccable journeys personas --repo acme/web`"));
+        assert!(refusal_line("no-github", &ctx).unwrap().contains("`/p/impeccable login`"));
+        assert!(OUTDATED.contains("`npx impeccable@latest`"));
     }
 
     #[test]
@@ -2359,11 +2433,33 @@ mod tests {
     }
 
     #[test]
+    fn a_journey_that_waited_on_the_person_says_its_whole_time() {
+        // Catches: "4 steps in 39s" for a journey that ran almost eleven minutes, the walk's own time leaving out the wait.
+        let at = |start: &str, end: &str| {
+            let mut v = json!({ "id": "j1", "state": "failed", "error": "held-too-long", "device": "desktop", "steps": [],
+                "outcome": { "finished": false, "steps": 4, "ms": 39374, "doneWhen": [], "issues": [], "replayUrl": null } });
+            if !start.is_empty() {
+                v["startedAt"] = json!(start);
+                v["finishedAt"] = json!(end);
+            }
+            let status = Status::read(&v, "j1", "https://api.impeccable.style").unwrap();
+            report::headline(&status, &status.outcome(), 1, None).0
+        };
+        let line = at("2026-12-14T10:00:10.023Z", "2026-12-14T10:10:57.022Z");
+        assert!(line.ends_with(": 4 steps in 10m 47s (39s of it walking)."), "{line}");
+        // No wait to speak of: the whole time alone. A service that sends no times: the walk's, as before.
+        let line = at("2026-12-14T10:00:00.000Z", "2026-12-14T10:00:52.000Z");
+        assert!(line.ends_with(": 4 steps in 52s."), "{line}");
+        let line = at("", "");
+        assert!(line.ends_with(": 4 steps in 39s."), "{line}");
+    }
+
+    #[test]
     fn no_repo_refusal_names_npx_impeccable() {
         let mut ctx = Ctx::default();
         ctx.repo = "acme/web".into();
         let line = refusal_line("no-repo", &ctx).expect("no-repo refusal line");
-        assert!(line.contains("`npx impeccable`"), "{line}");
+        assert!(line.contains("`npx impeccable@latest`"), "{line}");
         assert!(!line.contains("@impeccable/reviews"), "{line}");
     }
 }
