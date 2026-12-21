@@ -4309,7 +4309,7 @@ journey's page and follows it on, and its own wait for Chrome doesn't run
 meanwhile. When someone is at the terminal (stdin
 and stdout are terminals, not `CI`, not `--json`) the command asks right
 there, still following the journey while the question is open: "Mira wants
-to press “Pay” at step 4, which pays. Allow? [y/n]", the plan and "Start
+to: Pay (step 4). Can't be undone: it pays. Allow? [y/n]", the plan and "Start
 it? [y/n]", or, for a sign-in with `remote: true`, to sign in there and
 press Enter, which sends `continue` (what was typed is dropped). A sign-in
 still standing 10 seconds after is asked again. Answered elsewhere, or gone,
