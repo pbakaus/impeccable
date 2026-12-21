@@ -3,9 +3,9 @@
 // ended `no-browser` (the service's `why`), and `answer` an answer that couldn't be used. `cli` is the terminal,
 // `panel` the side panel, `mcp` the person's agent. A null line is a door that never meets the code. `facts` names the
 // shared facts every line of the row must state, as `{name}`. A `-no-page`, `-no-step`, `-no-status` or `-pr` key is
-// the same door's line for when that value is missing or the start was by pull request; `mcp-repo`, `mcp-owner` and
-// `mcp-apps` are the agent's line when it has that value to name. `{name|fallback}` falls back when the door has no
-// value for it.
+// the same door's line for when that value is missing or the start was by pull request, and `-held-too-long` for a
+// journey that ended that way; `mcp-repo`, `mcp-owner` and `mcp-apps` are the agent's line when it has that value to
+// name. `{name|fallback}` falls back when the door has no value for it.
 //
 // Read by the engine (crates/account/src/journeys/lines.rs), the extension (walks/panel/copy.js) and the service, which
 // keeps a copy. Everything after `export default` is plain JSON, so all three parse it the same way: keep it that way.
@@ -460,6 +460,7 @@ export default {
     "ended": {
       "cli": "Too late: the journey had already {how|ended}, so the answer wasn't used. See how it went with `{status}`.",
       "cli-no-status": "Too late: the journey had already {how|ended}, so the answer wasn't used.",
+      "cli-held-too-long": "Too late: the journey had already ended after waiting on you for over {held-wait} in all, so the answer wasn't used. See how it went with `{status}`.",
       "panel": null,
       "mcp": "That journey had already ended, so the answer wasn't used.",
       "note": "The service says `nothing-needed`; a door that reads the journey again and finds it over says this. The agent's line goes on with how it ended, as journey.status says it."

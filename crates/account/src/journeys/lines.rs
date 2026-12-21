@@ -111,6 +111,9 @@ mod tests {
             ("chrome", "not-picked-up"),
             ("ended", "protocol"),
             ("answer", "answer-in-chrome"),
+            ("answer", "nothing-needed"),
+            ("answer", "bad-request"),
+            ("answer", "question-changed"),
             ("answer", "not-started"),
             ("answer", "not-built"),
         ] {
