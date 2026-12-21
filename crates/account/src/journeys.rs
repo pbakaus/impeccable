@@ -100,9 +100,9 @@ const OLD_EXTENSION: &str = concat!(
     " 2. Run this again."
 );
 /// The extension checked in once but not since. The service can't tell
-/// Chrome closed from the extension turned off or signed in with another
-/// account, so the line names the fix for each.
-const EXTENSION_QUIET: &str = "Your Impeccable extension didn't check in from Chrome within five minutes, so the journey didn't begin and ended. Chrome may be closed, or the extension turned off or signed in with another account. 1. Open Chrome. 2. Check Impeccable is on at chrome://extensions. 3. Check it's signed in with this same account. 4. Run this again.";
+/// Chrome closed from the extension turned off, removed, or signed in with
+/// another account, so the line names the fix for each.
+const EXTENSION_QUIET: &str = "Your Impeccable extension didn't check in from Chrome within five minutes, so the journey didn't begin and ended. Chrome may be closed, or the extension turned off, removed, or signed in with another account. 1. Open Chrome. 2. Check Impeccable is installed and on at chrome://extensions. 3. Check it's signed in with this same account. 4. Run this again.";
 /// This version of the command can't read the service: a newer one can.
 const OUTDATED: &str = "This version of Impeccable is out of date. Update it, or use `npx impeccable`, then run this again.";
 /// Impeccable can't run journeys at all just now.

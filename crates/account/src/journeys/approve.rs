@@ -485,7 +485,8 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
 /// start answer's older `extension`); `None` when the service sent neither.
 /// Not connected with no extension signed in is no extension set up; signed
 /// in and seen before, the extension hasn't checked in lately, which may be
-/// Chrome closed, the extension off, or signed in with another account.
+/// Chrome closed, the extension off or removed, or signed in with another
+/// account.
 pub(super) fn chrome_line(v: &Value) -> Option<String> {
     let (connected, seen, grants) = match v.get("chrome").filter(|c| c.is_object()) {
         Some(c) => (c["connected"].as_bool()?, c["seenAt"].as_str(), c["grants"].as_bool()),
@@ -502,7 +503,7 @@ pub(super) fn chrome_line(v: &Value) -> Option<String> {
         (true, _) => format!("Chrome is connected, {seen}."),
         (false, _) if missing => super::NO_EXTENSION.into(),
         (false, _) => format!(
-            "Your Impeccable extension hasn't checked in from Chrome lately{}, so the journey can't begin yet. Open Chrome, and check Impeccable is on at chrome://extensions and signed in with this same account. Then it begins on its own. This waits five minutes.",
+            "Your Impeccable extension hasn't checked in from Chrome lately{}, so the journey can't begin yet. Open Chrome, and check Impeccable is installed and on at chrome://extensions and signed in with this same account. Then it begins on its own. This waits five minutes.",
             if seen.is_empty() { String::new() } else { format!(" ({seen})") }
         ),
     })

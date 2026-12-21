@@ -4335,19 +4335,20 @@ connected and either never seen or with `install` sent (no extension signed
 in: install it from the Chrome Web Store link, sign in to it with the same
 account, run the command again); not connected but seen before (the
 extension hasn't checked in lately, which the service can't tell apart from
-Chrome closed, the extension turned off or signed in with another account,
+Chrome closed, the extension turned off or removed, or signed in with
+another account,
 so the line names `chrome://extensions` and the same account: the journey
 begins once it checks in); or connected on an extension too old for the journey (`grants` false:
 the store link to update it). A start refused `no-browser` (or `not-built`)
 is Impeccable's side, never the person's extension. A Chrome start whose
-`chrome` says no extension has ever checked in for the account (not
-connected, no `seenAt`; from an older service, `extension.signedIn` not
-true) is called off at once with the install steps, `no-browser`, exit 2,
+`chrome` says no extension is signed in for the account (not connected,
+with no `seenAt` or with `install` sent; from an older service,
+`extension.signedIn` not true) is called off at once with the install steps, `no-browser`, exit 2,
 before anything opens. A journey that failed
 `no-browser` with `why` prints why Chrome never took it in place of the
 general line: `no-extension` the install steps with the link,
 `extension-offline` that the extension didn't check in, with the fix for
-Chrome closed, the extension off and another account, `site-not-allowed` the update
+Chrome closed, the extension off or removed, and another account, `site-not-allowed` the update
 link, `not-picked-up` that Chrome had it but didn't begin it. The service
 ends a journey a command started that Chrome hasn't taken within five
 minutes (`failed`, `no-browser`, with `why`, exit 1). The command's own
