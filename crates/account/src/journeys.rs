@@ -118,7 +118,8 @@ const USAGE: &str = "Usage:
   impeccable journeys saved [--repo <owner/name>] [--app <key>] [--json]
       list the app's saved journeys
   impeccable journeys personas [--repo <owner/name>] [--app <key>] [--json]
-      list the app's personas: who can take a journey, by name and role
+      list the app's personas: who can take a journey, by name and role;
+      outside a repository, your own
   impeccable journeys list [--repo <owner/name>] [--pr <n>] [--limit <n>] [--before <time>] [--json]
       your journeys, newest first, with the id to read each one by; with
       --pr, everyone's journeys Impeccable ran on that pull request
@@ -154,8 +155,10 @@ Options:
   --limit <n>          journeys list: how many (default 20, at most 50)
   --before <time>      journeys list: only ones asked for before this time,
                        such as the one it printed for older journeys
-  --repo <owner/name>  the repository (default: this checkout's origin)
-  --app <key>          the app (default main)
+  --repo <owner/name>  the repository (default: this checkout's origin).
+                       Outside a checkout, a journey with --url runs in your
+                       own space, with your own personas
+  --app <key>          the app (default main, or the repository's only app)
   --json               print only the result, as one JSON object with
                        everything Impeccable sent, every step included
   -h, --help           show this help
@@ -229,6 +232,8 @@ enum Stop {
     Outdated,
     Unknown,
     NoRepo,
+    /// `no-app`, with the app keys the service listed.
+    NoApp(Vec<String>),
     Usage(String),
     /// No sign-in this command can use, and the line that says what to do.
     SignIn(String),
@@ -279,7 +284,12 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         ),
         // The cast couldn't be read just now (503): never an empty list.
         "not-started" => format!("Impeccable is still reading {app}'s personas. Try again in a minute."),
+        "no-cast" if repo.is_empty() => "You have no personas yet, so there's no one to take the journey. Make one in Impeccable first.".into(),
         "no-cast" => format!("{app} has no personas yet, so there's no one to take the journey. Add personas to it in Impeccable first."),
+        "no-persona" if repo.is_empty() => format!(
+            "You have no persona called {}. See yours with `npx impeccable journeys personas`, or leave out --as.",
+            or(&c.persona)
+        ),
         "no-persona" => format!(
             "{app} has no persona called {}. See them with `npx impeccable journeys personas{}{}`, or leave out --as.",
             or(&c.persona),
@@ -379,9 +389,9 @@ fn failure_line(code: &str, c: &Ctx, who: Option<&str>) -> String {
         "paused" => UNREADY.into(),
         "person-gone" => "This journey ended because its account was turned off.".into(),
         "no-cast" | "no-persona" => format!(
-            "{} isn't one of {}'s personas any more, so nothing started. Pick another with --as, then run this again.",
+            "{} isn't one of {} personas any more, so nothing started. Pick another with --as, then run this again.",
             who.or(c.persona.as_deref()).unwrap_or("That persona"),
-            c.app
+            if c.repo.is_empty() { "your".into() } else { format!("{}'s", c.app) }
         ),
         "switched-off" => "Journeys were switched off for this workspace, so this one stopped. Nothing after that was run.".into(),
         "not-built" => "Impeccable can't finish this kind of journey yet. Try again after an update.".into(),
@@ -414,6 +424,7 @@ impl Stop {
             Stop::Outdated => "outdated",
             Stop::Unknown => "unknown",
             Stop::NoRepo | Stop::Usage(_) => "bad-usage",
+            Stop::NoApp(_) => "no-app",
             Stop::SignIn(_) => "not-signed-in",
             Stop::Said(code, _) => code,
             Stop::Because(code, _) => code,
@@ -441,6 +452,8 @@ impl Stop {
             Stop::Unreachable => "Impeccable didn't answer. Try again in a minute.".into(),
             Stop::Outdated | Stop::Unknown => OUTDATED.into(),
             Stop::NoRepo => "Run this in a checkout of your GitHub repository, or name it with --repo owner/name.".into(),
+            Stop::NoApp(keys) if keys.is_empty() => refusal_line("no-app", c).unwrap_or_default(),
+            Stop::NoApp(keys) => format!("{} has no app called {}. Its apps are {}: pick one with --app <key>.", c.repo, c.app, keys.join(", ")),
             Stop::Usage(line) | Stop::SignIn(line) | Stop::Said(_, line) => line.clone(),
             Stop::Because(code, why) => because_line(code, why).unwrap_or_else(|| Stop::Refusal(code.clone()).line(c)),
         }
@@ -471,8 +484,9 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {
             Stop::SignIn(expired(env))
         }
-        SessionError::Api(ApiError::Status { status, code, .. }) => match code.as_deref().filter(|c| !c.is_empty()) {
+        SessionError::Api(ApiError::Status { status, code, apps, .. }) => match code.as_deref().filter(|c| !c.is_empty()) {
             Some("not-signed-in") => Stop::SignIn(expired(env)),
+            Some("no-app") => Stop::NoApp(apps),
             // A sign-in from before journeys: the grant lacks their scope.
             Some("insufficient_scope") => Stop::SignIn(format!(
                 "Journeys need a fresh sign-in. {}",
@@ -1104,8 +1118,11 @@ fn journey(
     let persona = a.persona.as_deref().unwrap_or(ANYONE);
     let chrome = !a.cloud;
     let mut body = goal.clone();
-    body["repo"] = ctx.repo.clone().into();
-    body["app"] = ctx.app.clone().into();
+    // None for the person's own space: the service starts it there only when both are left out.
+    if !ctx.repo.is_empty() {
+        body["repo"] = ctx.repo.clone().into();
+        body["app"] = ctx.app.clone().into();
+    }
     match (&ctx.url, ctx.pr) {
         (Some(url), _) => body["url"] = url.clone().into(),
         (None, pr) => body["pr"] = pr.into(),
@@ -1438,6 +1455,8 @@ fn journeys(
                 ended = done.code == 3;
                 results.push(done);
             }
+            // Nothing ran yet: a refusal of the whole run is answered for the whole run.
+            Err(stop) if i == 0 && whole(&stop, ctx) => return Err(stop),
             Err(stop) => {
                 say.info(io, &stop.line(&each));
                 let at = each.device.clone().unwrap_or_else(|| device.clone());
@@ -1846,17 +1865,27 @@ fn stop(id: &str, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> 
 
 /// `journeys personas`: who can take a journey in the app, by name and role.
 fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
-    let query: String = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("repo", &ctx.repo)
-        .append_pair("app", &ctx.app)
-        .finish();
-    let answer = door.get(&format!("{PERSONAS}?{query}"))?;
+    // The person's own when there is no repository: asked with no query at all.
+    let path = if ctx.repo.is_empty() {
+        PERSONAS.to_string()
+    } else {
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("repo", &ctx.repo)
+            .append_pair("app", &ctx.app)
+            .finish();
+        format!("{PERSONAS}?{query}")
+    };
+    let answer = door.get(&path)?;
     let list = answer["personas"]
         .as_array()
         .filter(|list| list.iter().all(|p| p["slug"].is_string() && p["name"].is_string() && (p["role"].is_null() || p["role"].is_string())))
         .ok_or(Stop::Outdated)?;
     if say.json {
         say.out(io, &answer.to_string());
+        return Ok(0);
+    }
+    if list.is_empty() && ctx.repo.is_empty() {
+        say.out(io, "You have no personas yet. Make one in Impeccable first.");
         return Ok(0);
     }
     if list.is_empty() {
@@ -2154,18 +2183,48 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
     if a.app.as_deref().is_some_and(|k| !app_shape(k)) {
         return Err(Stop::Usage("--app needs an app's key, such as storefront.".into()));
     }
+    // Outside a checkout, with no --repo: the person's own space, as MCP has it. It holds personas and journeys on
+    // an address in Chrome, never an app's saved journeys or a pull request.
     ctx.repo = match &a.repo {
         Some(repo) => repo.clone(),
-        None => checkout_repo(io).ok_or(Stop::NoRepo)?,
+        None => checkout_repo(io).unwrap_or_default(),
     };
-    let mut door = Door::open(io)?;
-    match sub {
-        Some("personas") => return personas(&mut door, ctx, say, io),
-        Some(_) => return saved(&mut door, ctx, say, io),
-        None => {}
+    if ctx.repo.is_empty() && (a.app.is_some() || sub == Some("saved") || a.save.is_some() || ctx.workflow.is_some() || ctx.pr.is_some() || a.cloud) {
+        return Err(Stop::NoRepo);
     }
-    watch_ctrl_c();
-    journeys(&target, &devices, a, &mut door, ctx, say, io)
+    let mut door = Door::open(io)?;
+    let mut picked = false;
+    loop {
+        let done = match sub {
+            Some("personas") => personas(&mut door, ctx, say, io),
+            Some(_) => saved(&mut door, ctx, say, io),
+            None => {
+                watch_ctrl_c();
+                journeys(&target, &devices, a, &mut door, ctx, say, io)
+            }
+        };
+        match done {
+            // No --app, and the repository has one app: that one is meant, as MCP picks it.
+            Err(Stop::NoApp(keys)) if a.app.is_none() && !picked && keys.len() == 1 => {
+                ctx.app = keys[0].clone();
+                picked = true;
+            }
+            // A service that can't reach the person's own space reads a call without a repository as malformed.
+            Err(stop) if ctx.repo.is_empty() && stop.code() == "bad-request" => return Err(Stop::NoRepo),
+            // The own space is Pro's: a Team plan covers its repositories instead.
+            Err(stop) if ctx.repo.is_empty() && stop.code() == "not-pro" => return Err(Stop::Said("not-pro", OWN_SPACE_NOT_PRO.into())),
+            done => return done,
+        }
+    }
+}
+
+/// `not-pro` outside a repository: the person's own space comes with Pro, and a Team plan covers its repositories.
+const OWN_SPACE_NOT_PRO: &str = "Journeys outside a repository run in your own space, which comes with Impeccable Pro. If you have a Team plan, name one of its repositories with --repo owner/name.";
+
+/// A refusal `go` answers for the whole run rather than for one device:
+/// an app to pick or name, or an own space the service can't start in.
+fn whole(stop: &Stop, ctx: &Ctx) -> bool {
+    matches!(stop, Stop::NoApp(_)) || (ctx.repo.is_empty() && matches!(stop.code(), "bad-request" | "not-pro"))
 }
 
 #[cfg(test)]

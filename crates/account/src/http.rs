@@ -12,11 +12,14 @@ pub enum ApiError {
     /// The service answered with a status; `code` is its `error` field,
     /// `field` its optional `field` identifier and `why` its optional `why`
     /// (which of the code's cases it was), when each is a plain token.
+    /// `apps` is the app keys a journeys `no-app` refusal lists, each a
+    /// plain token; empty for every other answer.
     Status {
         status: u16,
         code: Option<String>,
         field: Option<String>,
         why: Option<String>,
+        apps: Vec<String>,
     },
     /// No answer (DNS, connect, TLS, timeout), or an answer we could not read.
     Network(String),
@@ -398,11 +401,25 @@ fn classify(e: ureq::Error) -> ApiError {
                             b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
                         })
                 });
+            let apps = parsed
+                .as_ref()
+                .and_then(|v| v.get("apps").and_then(|a| a.as_array()))
+                .into_iter()
+                .flatten()
+                .take(50)
+                .filter_map(|a| a.get("key").and_then(|k| k.as_str()))
+                .filter(|k| {
+                    (1..=80).contains(&k.len())
+                        && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                })
+                .map(str::to_string)
+                .collect();
             ApiError::Status {
                 status,
                 code,
                 field,
                 why,
+                apps,
             }
         }
         // Never the transport's own text: ureq quotes a rejected header

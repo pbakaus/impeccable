@@ -93,6 +93,7 @@ mod tests {
             code: Some("insufficient_scope".into()),
             field: None,
             why: None,
+            apps: vec![],
         });
         let lines = [
             ("login", crate::sign_in_failed(&env, "the sign-in was cancelled")),

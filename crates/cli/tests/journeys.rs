@@ -319,6 +319,79 @@ fn personas_and_saved_journeys_are_listed_in_journey_words() {
 }
 
 #[test]
+fn outside_a_repository_personas_and_journeys_are_the_persons_own() {
+    // Catches: a folder with no repository refused outright though the service runs it in the person's own space, a
+    // repository or app sent (empty or "main") where leaving both out is what picks that space, a start the own space
+    // can't take sent anyway, and a Team-only person told journeys are off with no word of --repo.
+    let (fake, env) = signed_in("journeys-own-space");
+    answer(&fake, "GET", "/cli/v1/personas", 200, json!({ "personas": [{ "slug": "ruth", "name": "Ruth", "role": "Night-shift nurse" }] }));
+    let out = impeccable(&env, &["journeys", "personas"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Ruth, Night-shift nurse"));
+    assert_eq!(fake.record.lock().unwrap().routed.last(), Some(&("/cli/v1/personas".to_string(), String::new())));
+
+    started(&fake);
+    answer(&fake, "GET", ONE, 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
+    let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173/todos", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let sent = fake.record.lock().unwrap().bodies.last().unwrap().1.clone();
+    assert_eq!((sent.get("repo"), sent.get("app"), &sent["url"]), (None, None, &json!("http://localhost:5173/todos")));
+
+    // What only a repository holds: refused here, nothing asked of the service.
+    let asked = fake.record.lock().unwrap().routed.len();
+    for args in [
+        &["journeys", "saved", "--json"][..],
+        &["journeys", "personas", "--app", "web", "--json"],
+        &["journeys", "add-a-todo", "--url", "http://localhost:5173", "--json"],
+        &["journeys", "add a todo", "--pr", "3", "--json"],
+        &["journeys", "add a todo", "--url", "http://localhost:5173", "--cloud", "--json"],
+        &["journeys", "add a todo", "--url", "http://localhost:5173", "--save", "todo", "--json"],
+    ] {
+        let out = impeccable(&env, args).output().unwrap();
+        assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--repo owner/name"), "{args:?}");
+    }
+    assert_eq!(fake.record.lock().unwrap().routed.len(), asked);
+
+    let run = || impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173"]).output().unwrap();
+    answer(&fake, "POST", START, 403, json!({ "error": "not-pro", "message": "Your Team plan covers acme." }));
+    let out = run();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("your own space") && said.contains("--repo owner/name"), "{said}");
+    // A service that can't reach the person's own space: say where journeys run, never that the CLI is out of date.
+    answer(&fake, "POST", START, 400, json!({ "error": "bad-request" }));
+    let out = run();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(said.contains("checkout of your GitHub repository") && !said.contains("out of date"), "{said}");
+}
+
+#[test]
+fn an_app_left_out_is_the_repositorys_only_one_and_several_are_named() {
+    // Catches: "has no app called main" for a repository whose one app has another key, and several apps refused
+    // with no way to learn their keys short of MCP.
+    let (fake, env) = signed_in("journeys-apps");
+    let no_app = |apps: Value| json!({ "error": "no-app", "apps": apps });
+    fake.route("GET", "/cli/v1/personas?repo=acme%2Fstorefront&app=main", 404, vec![], no_app(json!([{ "key": "web", "name": "Web" }])).to_string());
+    fake.route("GET", "/cli/v1/personas?repo=acme%2Fstorefront&app=web", 200, vec![], json!({ "personas": [{ "slug": "dana", "name": "Dana", "role": null }] }).to_string());
+    let out = impeccable(&env, &["journeys", "personas", "--repo", "acme/storefront"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Dana"));
+    // Named with --app, the key is the person's: never swapped for another.
+    let out = impeccable(&env, &["journeys", "personas", "--repo", "acme/storefront", "--app", "main", "--json"]).output().unwrap();
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("no-app")));
+
+    let apps = json!([{ "key": "web", "name": "Web" }, { "key": "docs", "name": "Docs" }]);
+    answer(&fake, "POST", START, 404, no_app(apps));
+    let starts = fake.hits(START);
+    let out = impeccable(&env, &["journeys", "add a todo", "--url", "http://localhost:5173", "--repo", "acme/storefront", "--device", "phone,tablet"]).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(said.contains("Its apps are web, docs") && said.contains("--app <key>"), "{said}");
+    assert_eq!(fake.hits(START), starts + 1);
+}
+
+#[test]
 fn a_cancelled_or_failed_journey_still_names_who_took_it() {
     // Catches (#1815 review): a failed or cancelled journey reporting "The journey" though the service named Mira, and a
     // cancelled one with no replay leaving no way to see how far it got.
