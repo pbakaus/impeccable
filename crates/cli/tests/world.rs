@@ -332,6 +332,7 @@ fn signed_out_and_bad_ids_never_reach_the_service() {
     let env = f.env("world-signed-out");
     let dir = project("signed-out");
     let out = run(&env, &dir, &["world", "kinpaku"]);
+    assert_eq!(out.status.code(), Some(4), "signed out exits 4, as journeys and whoami do");
     assert_eq!(
         text(&out.stderr),
         "Using a world needs your Impeccable account. Run `npx impeccable@latest login`.\n"

@@ -25,6 +25,7 @@ mod approve;
 mod find;
 mod lines;
 mod report;
+mod share;
 
 const JOURNEYS: &str = "/cli/v1/journeys";
 const WORKFLOWS: &str = "/cli/v1/workflows";
@@ -56,6 +57,8 @@ const MAX_GOAL: usize = 2000;
 const MAX_URL: usize = 2048;
 /// Characters of a persona's answer the result prints.
 const MAX_ANSWER: usize = 600;
+/// The largest still `journeys still` takes.
+const MAX_STILL: u64 = 5 * 1024 * 1024;
 
 const POLL: Duration = Duration::from_secs(1);
 /// How long a journey is watched before the command stops watching.
@@ -134,6 +137,18 @@ const USAGE: &str = "Usage:
   impeccable journeys answer <id> yes|no|continue [--json]
       answer what a journey is waiting on: its plan, a Yes or No, or
       continue once you have signed in yourself
+  impeccable journeys personas create \"who they are\" [--device <size>] [--disability <kind>] [--json]
+      make a persona of your own from a sentence or two: Impeccable writes
+      their card, and they take journeys on any site with --as <slug>
+  impeccable journeys personas remove <slug> [--json]
+      delete one of your own personas for good
+  impeccable journeys still <id> <step> [--json]
+      save a step's picture to a file and print where; its link on the
+      journey's page needs a web sign-in, this uses your login
+  impeccable journeys share <id> [--revoke] [--json]
+      make the link an ended journey's page makes with Share: anyone with
+      it can watch the journey without signing in, for 30 days, and a new
+      one turns the one before off; --revoke turns it off
 
 Options:
   --url <address>      where the journey starts, such as http://localhost:5173/todos
@@ -142,7 +157,9 @@ Options:
   --new                they arrive as someone new (default: someone who has been before)
   --device <size>      phone, tablet or desktop (default: the persona's own
                        device); several, such as phone,tablet, run one after
-                       another
+                       another. personas create takes one
+  --disability <kind>  personas create: low-vision, blind, colour-blind,
+                       motor, hearing, cognitive or dyslexia
   --plan <id>          start the plan an earlier run printed, steps that
                        can't be undone included (within 30 minutes)
   --no-wait-preview    with --pr, stop at once if the preview isn't ready
@@ -196,8 +213,14 @@ Exit codes:
   4  not signed in: run `impeccable login`, then try again
   With several devices: 2 if any couldn't start, else 1 if any didn't get
   there, else 0. --detach exits 0 once the journey has started, journeys
-  stop 0 once it is called off (or had already ended), and journeys answer
-  0 once the answer is taken.";
+  stop 0 once it is called off (or had already ended), journeys answer
+  0 once the answer is taken, and journeys share 0 once the link is made
+  or turned off.";
+
+/// The help, naming the sign-in command as this run's sign-in lines spell it.
+pub(crate) fn usage(env: &HashMap<String, String>) -> String {
+    USAGE.replace("`impeccable login`", &format!("`{}`", crate::next_step::login_command(env)))
+}
 
 /// What the command was run on, for the lines that name it.
 #[derive(Default, Clone)]
@@ -425,7 +448,7 @@ impl Stop {
 
     fn exit(&self) -> i32 {
         if matches!(self, Stop::SignIn(_)) {
-            4
+            crate::next_step::SIGNED_OUT
         } else {
             2
         }
@@ -968,6 +991,8 @@ struct Args {
     before: Option<String>,
     after: Option<String>,
     state: Option<String>,
+    /// `--disability`: how a persona `personas create` makes lives with one.
+    disability: Option<String>,
     new: bool,
     no_wait_preview: bool,
     /// `--cloud`, kept so scripts that pass it still run; not in --help.
@@ -975,6 +1000,8 @@ struct Args {
     detach: bool,
     json: bool,
     steps: bool,
+    /// `--revoke`: `journeys share` turns the link off.
+    revoke: bool,
     help: bool,
     words: Vec<String>,
 }
@@ -994,6 +1021,7 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--detach" => Some(&mut a.detach),
             "--json" => Some(&mut a.json),
             "--steps" => Some(&mut a.steps),
+            "--revoke" => Some(&mut a.revoke),
             "--no-wait-preview" => Some(&mut a.no_wait_preview),
             "--help" | "-h" => Some(&mut a.help),
             _ => None,
@@ -1024,6 +1052,7 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--after" => a.after = Some(value),
             "--state" => a.state = Some(value),
             "--plan" => a.plan = Some(value),
+            "--disability" => a.disability = Some(value),
             _ => return None,
         }
     }
@@ -1869,6 +1898,59 @@ fn stop(id: &str, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> 
     Ok(0)
 }
 
+/// `journeys still`: one step's picture, read with this login and saved where
+/// an agent can open it. A still's link on the journey's page needs a web
+/// sign-in, which an agent in a terminal does not have.
+fn still(id: &str, step: u32, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    let url = format!("{}{JOURNEYS}/{id}/stills/{step}", door.account.issuer);
+    let (bytes, kind) = door
+        .session
+        .call(|client, token| client.get_bytes(&url, token, Some("content-type"), MAX_STILL))
+        .map_err(|e| no_still(e, id, step, door))?;
+    let ext = match kind.as_deref().and_then(|t| t.split(';').next()).map(str::trim) {
+        Some("image/png") => "png",
+        Some("image/webp") => "webp",
+        Some("image/jpeg") => "jpg",
+        _ => return Err(Stop::Outdated),
+    };
+    let file = std::env::temp_dir().join(format!("impeccable-journey-{id}-step-{step}.{ext}"));
+    std::fs::write(&file, &bytes)
+        .map_err(|e| Stop::Said("not-saved", format!("Couldn't save the picture to {}: {e}.", file.display())))?;
+    let shown = file.display().to_string();
+    if say.json {
+        say.out(io, &json!({ "id": id, "step": step, "file": shown }).to_string());
+    }
+    say.info(io, &format!("Step {step}'s picture is saved to {shown}"));
+    Ok(0)
+}
+
+/// Why `journeys still` got no picture. A service from before stills reached
+/// the terminal has no route for them, a 404 with no code. One with the route
+/// answers `no-outing` both for a journey that isn't theirs and for a step with
+/// no picture; the journey's own status tells those apart.
+fn no_still(e: SessionError, id: &str, step: u32, door: &mut Door) -> Stop {
+    let no_route = matches!(e, SessionError::Api(ApiError::Status { status: 404, code: None, .. }));
+    let stop = stop_of(e, &door.env);
+    if !no_route && stop.code() != "no-outing" {
+        return stop;
+    }
+    let journey = match door.get(&format!("{JOURNEYS}/{id}")) {
+        Ok(journey) => journey,
+        Err(stop) => return stop,
+    };
+    if no_route {
+        return Stop::Said("not-built", "Impeccable doesn't send a journey's pictures to the terminal yet. See them on the journey's page.".into());
+    }
+    let steps = journey["steps"].as_array().map_or(0, Vec::len);
+    let line = format!("Impeccable has no picture for step {step} of that journey.");
+    Stop::Said("no-still", match steps {
+        0 => format!("{line} It has no steps yet."),
+        1 if step > 1 => format!("{line} Only step 1 has one."),
+        _ if step as usize > steps => format!("{line} Steps 1 to {steps} have one."),
+        _ => line,
+    })
+}
+
 /// `journeys personas`: who can take a journey in the app, by name and role.
 fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     // The person's own when there is no repository: asked with no query at all.
@@ -1908,6 +1990,114 @@ fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, S
     }
     say.out(io, &say.dim("Pick one with --as <slug>."));
     Ok(0)
+}
+
+/// The disabilities `personas create --disability` takes, as the service names them.
+const DISABILITIES: [&str; 7] = ["low-vision", "blind", "colour-blind", "motor", "hearing", "cognitive", "dyslexia"];
+
+/// `journeys personas create "<who they are>"` and `journeys personas remove
+/// <slug>`: one of the person's own personas, made or deleted. They are the
+/// person's, not an app's, so no repository is read.
+fn own_persona(a: &Args, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    let usage = |line: String| Stop::Usage(format!("{line}\n\n{USAGE}"));
+    let other = a.url.is_some() || a.pr.is_some() || a.persona.is_some() || a.save.is_some() || a.wait.is_some()
+        || a.repo.is_some() || a.app.is_some() || a.plan.is_some() || a.limit.is_some() || a.before.is_some()
+        || a.new || a.no_wait_preview || a.cloud || a.detach || a.steps;
+    let cmd = |sub: &str| crate::next_step::command(&io.env, sub);
+    match (a.words[1].as_str(), &a.words[2..]) {
+        ("create", words) if !words.is_empty() && !other => {
+            let description = words.join(" ").trim().to_string();
+            if !(8..=1500).contains(&description.chars().count()) || description.chars().any(char::is_control) {
+                return Err(usage("Describe them in 8 to 1500 characters of plain text, such as \"Gloria, a retired teacher who shops on a tablet\".".into()));
+            }
+            let device = match parse_devices(&a.devices) {
+                Some(d) if d.len() <= 1 => d.into_iter().next(),
+                _ => return Err(usage("--device takes one of phone, tablet or desktop.".into())),
+            };
+            if a.disability.as_deref().is_some_and(|d| !DISABILITIES.contains(&d)) {
+                return Err(usage(format!("--disability takes one of {}.", DISABILITIES.join(", "))));
+            }
+            let mut body = json!({ "description": description, "requestId": crate::oauth::random_b64(16) });
+            if let Some(device) = device {
+                body["device"] = device.into();
+            }
+            if let Some(disability) = &a.disability {
+                body["disability"] = disability.clone().into();
+            }
+            let mut door = Door::open(io)?;
+            // Impeccable writes the card with a model, which can take most of half a minute.
+            door.within(Duration::from_secs(60));
+            let answer = own_write(&mut door, PERSONAS, body, true)?;
+            let (Some(slug), Some(name)) = (answer["slug"].as_str(), answer["persona"]["name"].as_str()) else {
+                return Err(Stop::Outdated);
+            };
+            if say.json {
+                say.out(io, &answer.to_string());
+                return Ok(0);
+            }
+            if let Some(taken) = answer["taken"].as_str() {
+                let (taken, name) = (plain(taken), plain(name));
+                let remove = cmd("journeys personas remove <slug>");
+                say.out(io, &format!("You already have a persona called {taken}, so this one is called {name}. To use the name {taken}, remove the other one with `{remove}` first."));
+            }
+            let role = answer["persona"]["role"].as_str().filter(|r| !r.is_empty()).map_or(String::new(), |r| format!(", {}", plain(r)));
+            say.out(io, &format!("Made {}{role}.", plain(name)));
+            say.out(io, &say.dim(&format!("Send them on a journey with --as {}.", plain(slug))));
+            Ok(0)
+        }
+        ("remove", [slug]) if !other && a.devices.is_empty() && a.disability.is_none() => {
+            if !is_slug(slug) {
+                return Err(usage(format!("Name the persona by its slug, as `{}` lists it.", cmd("journeys personas"))));
+            }
+            let mut door = Door::open(io)?;
+            let answer = own_write(&mut door, &format!("{PERSONAS}/{slug}/remove"), json!({}), false)?;
+            if say.json {
+                say.out(io, &answer.to_string());
+            } else {
+                say.out(io, &format!("Removed {slug}."));
+            }
+            Ok(0)
+        }
+        ("create", _) => Err(usage(format!("Say who they are in quotes, such as `{}`. It takes only --device, --disability and --json.", cmd("journeys personas create \"Gloria, a retired teacher who shops on a tablet\"")))),
+        ("remove", _) => Err(usage(format!("Name one persona of your own by its slug, such as `{}`. It takes only --json.", cmd("journeys personas remove gloria")))),
+        _ => Err(Stop::Usage(USAGE.into())),
+    }
+}
+
+/// A `personas create` or `remove` sent to the service. One from before these
+/// doors has no route for them, which is not journeys being off.
+fn own_write(door: &mut Door, path: &str, body: Value, create: bool) -> Result<Value, Stop> {
+    let url = format!("{}{path}", door.account.issuer);
+    match door.session.call(|client, token| client.post_json(&url, token, body.clone())) {
+        Ok(answer) => Ok(answer),
+        Err(SessionError::Api(ApiError::Status { status: 404, code: None, .. })) => {
+            let what = if create { "make" } else { "remove" };
+            Err(Stop::Said("not-built", format!("Impeccable can't {what} personas from the terminal yet. Your agent can, with Impeccable's MCP.")))
+        }
+        Err(e) => Err(own_refused(stop_of(e, &door.env), create, &door.env)),
+    }
+}
+
+/// A refusal of `personas create` or `remove`, in its own words: the service's
+/// code for the persona, never a journey's line for it.
+fn own_refused(stop: Stop, create: bool, env: &HashMap<String, String>) -> Stop {
+    let (Stop::Refusal(_) | Stop::Said("not-pro", _)) = &stop else { return stop };
+    let cmd = |sub: &str| crate::next_step::command(env, sub);
+    let (code, line): (&'static str, String) = match stop.code() {
+        "invalid" if create => ("invalid", "Describe them in 8 to 1500 characters of plain text.".into()),
+        "invalid" => ("invalid", "Only your own personas can be removed, not Impeccable's.".into()),
+        "not-found" => ("not-found", format!("None of your own personas has that slug. See them with `{}`.", cmd("journeys personas"))),
+        "limit" => ("limit", format!("You have as many personas of your own as there can be. Remove one with `{}` first.", cmd("journeys personas remove <slug>"))),
+        "quota" => ("quota", "That's a lot of personas for now. Try again later.".into()),
+        "not-pro" => {
+            let home = Account::from_env(env).ok().and_then(|a| a.home_url()).unwrap_or("https://app.impeccable.style/app");
+            ("not-pro", format!("Personas of your own come with Impeccable Pro. Start your 14-day trial at {home}/-/account?tab=plan"))
+        }
+        "no-access" => ("no-access", "Personas of your own aren't on for this account.".into()),
+        "not-enabled" => ("not-enabled", "Impeccable isn't making personas of your own yet.".into()),
+        _ => return stop,
+    };
+    Stop::Said(code, line)
 }
 
 /// `journeys saved`: the app's saved journeys.
@@ -1967,20 +2157,20 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     let Some(a) = parse_args(args) else {
         if args.iter().any(|x| x == "--json") {
             io.out("{\"error\":\"bad-usage\"}\n");
-            io.err(&format!("{USAGE}\n"));
+            io.err(&format!("{}\n", usage(&io.env)));
         } else {
-            io.out(&format!("{USAGE}\n"));
+            io.out(&format!("{}\n", usage(&io.env)));
         }
         return 2;
     };
     if a.help {
-        io.out(&format!("{USAGE}\n"));
+        io.out(&format!("{}\n", usage(&io.env)));
         return 0;
     }
     // A workflow may be called `status` too: with somewhere to start, it is
     // that workflow.
     let sub = match a.words.first().map(String::as_str) {
-        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "answer"))
+        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "answer" | "still" | "share"))
             if a.url.is_none() && (a.pr.is_none() || s == "list") =>
         {
             Some(s)
@@ -2025,7 +2215,8 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 }
 
 fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
-    let usage = |line: String| Stop::Usage(format!("{line}\n\n{USAGE}"));
+    let help = usage(&io.env);
+    let usage = |line: String| Stop::Usage(format!("{line}\n\n{help}"));
     let target = a.words.join(" ").trim().to_string();
     let starts = a.detach
         || a.save.is_some()
@@ -2034,12 +2225,29 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         || a.new
         || a.plan.is_some()
         || a.no_wait_preview
-        || a.cloud;
+        || a.cloud
+        || a.disability.is_some();
     if (a.limit.is_some() || a.before.is_some() || a.after.is_some() || a.state.is_some()) && sub != Some("list") {
         return Err(usage("--limit, --before, --after and --state go with `journeys list`.".into()));
     }
+    if a.revoke && sub != Some("share") {
+        return Err(usage("--revoke goes with `journeys share <id>`.".into()));
+    }
     let mut devices = Vec::new();
     match sub {
+        Some("share") => {
+            let id = a.words.get(1).filter(|_| a.words.len() == 2).and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
+            let Some(id) = id else {
+                let example_cmd = crate::next_step::command(&io.env, "journeys share <id>");
+                return Err(usage(format!("Name the journey by the id it printed, such as `{example_cmd}`.")));
+            };
+            if starts || a.wait.is_some() {
+                return Err(usage("journeys share takes only the journey's id, --revoke and --json.".into()));
+            }
+            let mut door = Door::open(io)?;
+            ctx.id = Some(id.clone());
+            return share::command(&id, a.revoke, &mut door, say, io);
+        }
         Some("answer") => {
             let word = a.words.get(1);
             let id = word.and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
@@ -2057,6 +2265,20 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             let mut door = Door::open(io)?;
             ctx.id = Some(id.clone());
             return approve::command(&id, body, &mut door, say, io);
+        }
+        Some("still") => {
+            let id = a.words.get(1).and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
+            let step = a.words.get(2).filter(|n| n.len() <= 5).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n >= 1);
+            let (Some(id), Some(step), 3) = (id, step, a.words.len()) else {
+                let example_cmd = crate::next_step::command(&io.env, "journeys still <id> 2");
+                return Err(usage(format!("Name the journey by the id it printed, and the step by its number, such as `{example_cmd}`.")));
+            };
+            if starts || a.wait.is_some() {
+                return Err(usage("journeys still takes only the journey's id, the step's number and --json.".into()));
+            }
+            let mut door = Door::open(io)?;
+            ctx.id = Some(id.clone());
+            return still(&id, step, &mut door, say, io);
         }
         Some(sub @ ("status" | "stop")) => {
             let word = a.words.get(1).filter(|_| a.words.len() == 2);
@@ -2155,9 +2377,10 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             };
             return find::list(&mut door, page, say, io);
         }
+        Some("personas") if a.words.len() > 1 => return own_persona(a, say, io),
         Some(_) => {
             if a.words.len() != 1 || starts || a.wait.is_some() {
-                return Err(Stop::Usage(USAGE.into()));
+                return Err(Stop::Usage(help.clone()));
             }
         }
         None => {
@@ -2168,6 +2391,12 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             };
             let line = if target.is_empty() {
                 Some("Name a saved journey, or say what to try in quotes.".to_string())
+            } else if matches!(target.as_str(), "create" | "remove") {
+                // Never a journey called "create": the person meant a persona.
+                let cmd = crate::next_step::command(&io.env, &format!("journeys personas {target}"));
+                Some(format!("To {target} a persona, run `{cmd}`."))
+            } else if a.disability.is_some() {
+                Some("--disability goes with `journeys personas create`.".into())
             } else if a.url.is_some() == a.pr.is_some() {
                 Some("Give exactly one of --url <address> or --pr <number>.".into())
             } else if pr == Some(None) {
@@ -2423,6 +2652,40 @@ mod tests {
             let mut v = ok.clone();
             v[key] = bad;
             assert!(read(&v).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn how_a_journey_ended_is_the_services_ending_when_it_sends_one() {
+        // Catches: the terminal working out on its own how a journey ended when the service says it, so a No, minutes
+        // that ran out, a journey that never began or one the person stopped read as partway or "stopped partway".
+        let headline = |state: &str, ending: Option<&str>| {
+            let mut v = json!({ "id": "j1", "state": state, "error": null, "persona": { "name": "Mira" },
+                "steps": [{ "n": 2, "did": "click: Buy", "said": "", "refused": "no" }],
+                "outcome": { "finished": false, "steps": 2, "ms": 2000, "doneWhen": [], "issues": [], "replayUrl": null },
+                "verdict": { "outcome": "partway", "words": "Got partway" } });
+            if let Some(how) = ending {
+                v["ending"] = json!({ "outcome": how, "words": "" });
+            }
+            let status = Status::read(&v, "j1", "https://api.impeccable.style").unwrap();
+            report::headline(&status, status.outcome.as_ref().unwrap(), 1, None).0
+        };
+        for (how, says) in [
+            ("through", "Mira got through"),
+            ("friction", "Mira got through with friction"),
+            ("partway", "Mira got partway"),
+            ("said-no", "you said No at step 2"),
+            ("out-of-time", "Mira ran out of time"),
+            ("stopped", "Mira's journey stopped after 2 steps"),
+            ("not-started", "Mira's journey didn't start"),
+            ("failed", "Mira's journey stopped early"),
+        ] {
+            let line = headline("failed", Some(how));
+            assert!(line.contains(says), "{how}: {line}");
+        }
+        // An older service, or a value this CLI doesn't know: read from the state, as before.
+        for ending in [None, Some("stuck")] {
+            assert_eq!(headline("cancelled", ending), "Mira's journey was cancelled after 2 steps.");
         }
     }
 

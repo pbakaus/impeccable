@@ -88,6 +88,8 @@ export const STUBS = {
   'agent-asking-more': run(agentWalking, [{ type: 'ask', ask: { kind: 'site', what: 'github.com' } }]),
   done: run(walking, [finish([])]),
   'done-issues': run(walking, [finish(ISSUES)]),
+  // The walk's two issues, then its review settled on one (panel.js `settleEnd`, PRE below).
+  'done-settled': run(walking, [finish(ISSUES)]),
   stopped: run(walking, [{ type: 'stop' }]),
   'stopped-left': run(walking, [{ type: 'left', fields: ['Email', 'Message'] }, { type: 'stop' }]),
   'failed-tab-closed': run(walking, [{ type: 'fail', reason: 'tab-closed' }]),
@@ -130,7 +132,7 @@ const TASK = HANDOFF.errand.goal;
 const HOUR = 3_600_000;
 const JOURNEYS = [
   ['Maya', 'Sign up with a new email and confirm it from the inbox.', 'https://shop.example', 0.2, 'issues', 3],
-  ['Robert', 'Add a to-do, rename it, then delete it.', 'https://tidy.example', 2, 'issues', 2],
+  ['Robert', 'Add a to-do, rename it, then delete it.', 'https://tidy.example', 2, 'issues', 2, true],
   ['Daniel', 'Find the pricing page and start a free trial on the yearly plan.', 'https://ledgerly.example', 5, 'done'],
   ['Sam', 'Check out with two items in the basket and a discount code. Make sure the total changes when the code goes in, and that the red sale prices still read clearly.', 'https://shop.example', 26, 'issues', 1],
   ['Priya', 'Send an invoice to a new client and mark it paid.', 'https://ledgerly.example', 31, 'stopped'],
@@ -138,8 +140,12 @@ const JOURNEYS = [
   ['Maya', 'Change the password from Settings.', 'https://tidy.example', 98, 'done'],
   ['Robert', 'Read the latest post and leave a comment under it.', 'https://blog.example', 220, 'issues', 4],
 ];
-const journey = ([who, task, site, hours, outcome, issues = 0], i) => ({
-  persona: PERSONAS.find((person) => person.name === who), task, site, at: Date.now() - hours * HOUR, outcome, issues,
+/** The repository a journey on an app ran on; one on the person's own site has none. */
+const REPOS = { tidy: 'acme/tidy', ledgerly: 'acme/ledgerly' };
+/** `incomplete`: its review didn't finish, so its count is the walk's own. */
+const journey = ([who, task, site, hours, outcome, issues = 0, incomplete = false], i) => ({
+  persona: PERSONAS.find((person) => person.name === who), task, site, at: Date.now() - hours * HOUR, outcome, issues, repo: REPOS[new URL(site).host.split('.')[0]] ?? null,
+  ...(incomplete ? { reviewIncomplete: true } : {}),
   url: `https://impeccable.reviews/app/${new URL(site).host.split('.')[0]}/outings/o-${(0x7f3a + i * 97).toString(16)}`,
 });
 export const HISTORY = JOURNEYS.map(journey);
@@ -200,6 +206,7 @@ export const PRE = {
   personas: { personas: FULL, yours: FULL, screen: 'personas', here: 'https://shop.example/' },
   'personas-sure': { personas: FULL, yours: FULL, screen: 'personas', sure: 'theo', here: 'https://shop.example/' },
 };
+PRE['done-settled'] = { ...PRE.home, settled: { issues: 1, ending: 'friction' } };
 STUBS.before = STUBS.idle;
 STUBS['tab-group'] = STUBS.idle;
 STUBS.home = STUBS.idle;
