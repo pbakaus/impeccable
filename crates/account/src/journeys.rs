@@ -2432,7 +2432,7 @@ mod tests {
     #[test]
     fn an_account_without_pro_hears_where_to_start_the_trial() {
         // Catches: a free account told only that journeys aren't on, with no word of Pro or its trial, and a staging sign-in sent to production's Plan page.
-        let refused = || SessionError::Api(ApiError::Status { status: 403, code: Some("not-pro".into()), field: None, apps: vec![] });
+        let refused = || SessionError::Api(ApiError::Status { status: 403, code: Some("not-pro".into()), field: None, why: None, apps: vec![] });
         for (service, plan) in [
             (None, "https://app.impeccable.style/app/-/account?tab=plan"),
             (Some("https://api.impeccable-staging.style"), "https://app.impeccable-staging.style/app/-/account?tab=plan"),
