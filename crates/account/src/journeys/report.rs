@@ -304,7 +304,9 @@ pub(super) fn print(
         say.out(io, &line);
     }
     match (outcome.get("replayUrl").and_then(Value::as_str), &ctx.page) {
-        (Some(replay), _) => say.out(io, &format!("Watch it again: {}", plain(replay))),
+        // The journey's own page, the link it gave at the start, opens its replay.
+        (Some(_), Some(page)) => say.out(io, &format!("Watch it again: {page}")),
+        (Some(replay), None) => say.out(io, &format!("Watch it again: {}", plain(replay))),
         // Called off, with no replay to watch: where to see how far it got.
         (None, Some(page)) if status.state == "cancelled" => say.out(io, &format!("See how far it got: {page}")),
         _ => {}

@@ -628,10 +628,11 @@ fn time_shape(t: &str) -> bool {
     (1..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit() || b"-:.TZ".contains(&b))
 }
 
-/// The id of a run on a pull request (`i181003016-…`), as the check's
-/// links carry it, which reads the journey it walked under that journey's id.
+/// The id of a journey's run (`i181003016-…` in a workspace, `p7-…` in a
+/// person's own space), as the check's and the replay's links carry it,
+/// which reads the journey it walked under that journey's id.
 fn run_shape(v: &str) -> bool {
-    v.strip_prefix('i')
+    v.strip_prefix(['i', 'p'])
         .and_then(|rest| rest.split_once('-'))
         .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
