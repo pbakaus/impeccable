@@ -155,7 +155,7 @@ fn inherited_repository_product_refuses_workspace_seed() {
     assert!(message.contains("../.."), "{message}");
     assert!(message.contains("hide that PRODUCT.md"), "{message}");
     assert!(message.contains("every workspace"), "{message}");
-    assert!(message.contains("impeccable world kinpaku --print"), "{message}");
+    assert!(message.contains("impeccable@latest world kinpaku --print"), "{message}");
     assert_eq!(f.hits(SEED), 0);
     for folder in [&dir, &cwd] {
         assert!(!folder.join("DESIGN.md").exists());
@@ -266,7 +266,7 @@ fn an_existing_design_system_is_never_touched_and_print_hands_over_the_seed() {
         assert!(out.status.success());
         assert_eq!(
             text(&out.stdout),
-            format!("{existing} already exists, so nothing was written. To merge this world into it, run npx impeccable world kinpaku --print and fold its DESIGN.md into yours. If running unattended with no question tool to confirm replacing {existing}, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.\n")
+            format!("{existing} already exists, so nothing was written. To merge this world into it, run npx impeccable@latest world kinpaku --print and fold its DESIGN.md into yours. If running unattended with no question tool to confirm replacing {existing}, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.\n")
         );
         assert_eq!(
             std::fs::read_to_string(dir.join(existing)).unwrap(),
@@ -309,8 +309,8 @@ fn service_answers_map_to_one_actionable_line_each() {
     let (f, env) = signed_in("world-errors");
     let dir = project("errors");
     let cases = [
-        (403, r#"{"error":"insufficient_scope"}"#, "Using a world needs a fresh sign-in. Run `npx impeccable login`.\n"),
-        (403, r#"{"error":"forbidden","reason":"pro_required"}"#, "The world kinpaku comes with Impeccable Pro and Team: `npx impeccable pro` says what they add.\n"),
+        (403, r#"{"error":"insufficient_scope"}"#, "Using a world needs a fresh sign-in. Run `npx impeccable@latest login`.\n"),
+        (403, r#"{"error":"forbidden","reason":"pro_required"}"#, "The world kinpaku comes with Impeccable Pro and Team: `npx impeccable@latest pro` says what they add.\n"),
         (404, r#"{"error":"not_found"}"#, "No world has the id kinpaku. Copy the id from the world in the Impeccable worlds catalog.\n"),
         (200, "<html>maintenance</html>", "Your Impeccable account sent a world this CLI can't read. Update the Impeccable CLI and try again.\n"),
         (200, r##"{"id":"other","name":"X","design_md":"# X","sidecar":{}}"##, "Your Impeccable account sent a world this CLI can't read. Update the Impeccable CLI and try again.\n"),
@@ -334,7 +334,7 @@ fn signed_out_and_bad_ids_never_reach_the_service() {
     let out = run(&env, &dir, &["world", "kinpaku"]);
     assert_eq!(
         text(&out.stderr),
-        "Using a world needs your Impeccable account. Run `npx impeccable login`.\n"
+        "Using a world needs your Impeccable account. Run `npx impeccable@latest login`.\n"
     );
     let out = run(&env, &dir, &["world", "../etc"]);
     assert_eq!(

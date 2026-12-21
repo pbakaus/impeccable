@@ -39,15 +39,16 @@ export const ANSWER_EVERY_MS = 2000;
  * question standing on it in Chrome: asked of the server every `ANSWER_EVERY_MS` while `open()`, and only an answer
  * given to that question, by its `q`. An answer to another question, however alike its words, is passed over. A
  * question with no `q` is answered only in Chrome. `yes` or `no`; null once the question closed (a press in Chrome
- * came first) or the server has no such journey.
+ * came first) or the server has no such journey. Each time the server says how long is left, `heard(ms)`.
  */
-async function answerElsewhere({ session, id, ask, open, wait }) {
+async function answerElsewhere({ session, id, ask, open, wait, heard }) {
   if (!ask?.q) return null;
   while (open()) {
     await wait(ANSWER_EVERY_MS);
     if (!open()) return null;
-    const { ok, gone, answer } = await session.answer(id).catch(() => ({ ok: false }));
+    const { ok, gone, answer, left } = await session.answer(id).catch(() => ({ ok: false }));
     if (gone) return null;
+    if (left && open()) heard?.(left);
     if (ok && answer?.q === ask.q && open()) return answer.value;
   }
   return null;
@@ -59,20 +60,21 @@ async function answerElsewhere({ session, id, ask, open, wait }) {
  * which the terminal opens), asked of the server in use while the question stands and that server stays in use. A walk
  * that is no journey of this person's is answered 404, and asked no more.
  */
-export const answersFor = ({ session, chrome, issuer, wait = (ms) => new Promise((done) => { setTimeout(done, ms); }) }) => async (ask, open) => {
+export const answersFor = ({ session, chrome, issuer, wait = (ms) => new Promise((done) => { setTimeout(done, ms); }) }) => async (ask, open, heard) => {
   const at = issuer();
   const { handoff } = await chrome.storage.session.get('handoff').catch(() => ({}));
   if (typeof handoff?.outing !== 'string') return null;
-  return answerElsewhere({ session, id: handoff.outing, ask, open: () => open() && issuer() === at, wait });
+  return answerElsewhere({ session, id: handoff.outing, ask, open: () => open() && issuer() === at, wait, heard });
 };
 
 /**
  * The person's word, given where the walk's journey was started (chat or the terminal), that they signed in at the
  * sign-in the walk is paused at (walks/control.js `continuesFrom`): asked every `ANSWER_EVERY_MS` while `open()` and
  * the server in use stays in use, the `at` of the first one that is not `seen`. Null once closed or the journey is gone.
- * It only asks the walk to go on, as Continue in the side panel does: it types nothing and allows no site.
+ * It only asks the walk to go on, as Continue in the side panel does: it types nothing and allows no site. Each time the
+ * server says how long is left to sign in, `heard(ms)`.
  */
-export const continuesFor = ({ session, chrome, issuer, wait = (ms) => new Promise((done) => { setTimeout(done, ms); }) }) => async (open, seen = null) => {
+export const continuesFor = ({ session, chrome, issuer, wait = (ms) => new Promise((done) => { setTimeout(done, ms); }) }) => async (open, seen = null, heard = null) => {
   const at = issuer();
   const { handoff } = await chrome.storage.session.get('handoff').catch(() => ({}));
   if (typeof handoff?.outing !== 'string') return null;
@@ -80,8 +82,9 @@ export const continuesFor = ({ session, chrome, issuer, wait = (ms) => new Promi
   while (still()) {
     await wait(ANSWER_EVERY_MS);
     if (!still()) return null;
-    const { ok, gone, carryOn } = await session.answer(handoff.outing).catch(() => ({ ok: false }));
+    const { ok, gone, carryOn, left } = await session.answer(handoff.outing).catch(() => ({ ok: false }));
     if (gone) return null;
+    if (left && still()) heard?.(left);
     if (ok && carryOn && carryOn.at !== seen && still()) return carryOn.at;
   }
   return null;
@@ -198,7 +201,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
   const offer = (journey, still) => {
     const { id } = journey;
     asking = id;
-    void auto.ask(originOf(journey.url)).then(async (said) => {
+    void auto.ask(originOf(journey.url), journey.left).then(async (said) => {
       if (asking === id) asking = null;
       if (!still() || !['once', 'always', 'no'].includes(said)) return;
       // Answered: never asked again. Only the first answer starts it.
