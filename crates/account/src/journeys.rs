@@ -376,7 +376,7 @@ impl Stop {
             Stop::Timeout => at(&format!("The journey is taking longer than {minutes} minutes, so this stopped watching. It may still be going")),
             // A service that says nothing of Chrome: the line is true whether Chrome is closed or never took it.
             Stop::NotStarted if c.cancelled => {
-                "The journey didn't begin in your Chrome within five minutes, so it ended. Check Chrome is open, then run this again.".into()
+                "The journey didn't begin in your Chrome within five minutes, so it ended. Check Chrome is open and the Impeccable extension is on and signed in, then run this again.".into()
             }
             Stop::NotStarted => at("The journey didn't begin in your Chrome within five minutes, so this stopped watching. It may still be waiting"),
             Stop::Stopped if c.id.is_none() => "Stopped before the next journey started.".into(),
@@ -1433,6 +1433,8 @@ fn journeys(
                 "didn't get there".into()
             } else if r.json["state"] == "cancelled" {
                 "was cancelled".into()
+            } else if never_began(&r.json) {
+                "didn't start".into()
             } else {
                 "stopped partway".into()
             };
@@ -1696,6 +1698,13 @@ fn result(status: &Status, ctx: &Ctx, printed: bool, say: &Say, io: &mut Io) -> 
         report::print(status, &outcome, end, ctx, say, io);
     }
     Done { code, json, device }
+}
+
+/// Whether a failed journey never began: Chrome never took it (the service
+/// sends `startedAt: null`), or its first page didn't load. Without
+/// `startedAt` (an older service) only the page that didn't load says so.
+fn never_began(v: &Value) -> bool {
+    v["state"] == "failed" && (v["error"] == "unreachable" || v.get("startedAt").is_some_and(Value::is_null))
 }
 
 /// "Mira's journey", or "The journey" when the service named no one.
@@ -2242,6 +2251,21 @@ mod tests {
             assert_eq!(line.contains(page), !cancelled, "{line}");
         }
         assert_eq!((Stop::NotStarted.code(), Stop::NotStarted.exit()), ("no-browser", 2));
+    }
+
+    #[test]
+    fn chrome_that_never_took_a_journey_is_named_by_what_the_service_knows() {
+        // Catches: an extension gone quiet (Chrome closed, the extension off, or signed in with another account) told
+        // only that Chrome isn't open, and one signed out after it was seen read as Chrome closed, not the sign-in steps.
+        let seen = json!({ "connected": false, "seenAt": "2026-12-18T17:12:58.822Z", "grants": true });
+        let quiet = json!({ "chrome": seen });
+        let signed_out = json!({ "chrome": seen, "install": store!() });
+        for line in [approve::gave_up_line(&quiet), approve::why_line("extension-offline"), approve::chrome_line(&quiet)] {
+            let line = line.unwrap();
+            assert!(line.contains("chrome://extensions") && !line.contains(store!()), "{line}");
+        }
+        assert_eq!(approve::gave_up_line(&signed_out).as_deref(), Some(no_extension().as_str()));
+        assert_eq!(approve::chrome_line(&signed_out).as_deref(), Some(no_extension().as_str()));
     }
 
     #[test]
