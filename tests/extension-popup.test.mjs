@@ -688,6 +688,9 @@ for (const [label, create] of [['made', { ok: true, persona: { name: 'Rosa', rol
     const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Maya', role: '', slug: 'default:maya', default: true }], create });
     await h.press('make-persona');
     assert.deepEqual([h.body.dataset.screen, Boolean(h.app.querySelector('.intro'))], ['make', true]);
+    // Every disability the server takes, from the list the CLI reads too, and None.
+    const { default: options } = await import('../extension/walks/persona-options.json', { with: { type: 'json' } });
+    assert.deepEqual(h.acts().filter((act) => act.startsWith('need-')), ['none', ...options.disabilities].map((key) => `need-${key}`));
     // A phone, and one disability, each pressed straight away: the one chosen, picked again, goes back to none.
     await h.press('device-phone');
     for (const key of ['low-vision', 'low-vision', 'blind', 'low-vision']) await h.press(`need-${key}`);

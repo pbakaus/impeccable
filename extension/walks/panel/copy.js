@@ -251,7 +251,7 @@ export const COPY = {
   make: {
     describe: 'Who are you, and what do you love or hate in apps?',
     action: 'Create',
-    /** The persona's own device (`home.widths` names each), and one disability: each choice and its line. */
+    /** The persona's own device (`home.widths` names each), and one disability: each choice and its line, one for each in ../persona-options.json. */
     device: 'Preferred device',
     disability: 'Disability',
     disabilities: {
@@ -259,6 +259,10 @@ export const COPY = {
       'low-vision': ['Low vision', 'blurry, low contrast'],
       blind: ['Blind', 'uses a screen reader'],
       'colour-blind': ['Colour-blind', 'red and green look alike'],
+      motor: ['Unsteady hands', 'slow and imprecise with a mouse or touch'],
+      hearing: ['Hard of hearing', 'needs captions'],
+      cognitive: ['Focus and memory', 'needs one step at a time'],
+      dyslexia: ['Dyslexia', 'skims, reads slowly'],
     },
     /** On the + once the person has as many of their own as the server allows. */
     full: (max) => `You can make up to ${max || 3} personas for now`,
