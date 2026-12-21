@@ -2705,8 +2705,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   judge entries against production. The account is pinned in every entry, production included.
   `<IMPECCABLE_HOME>/bin/mcp` (macOS and Linux) is a launcher connect writes: the newest verified
   engine in the version cache, unless the engine that ran connect is at least as new and still
-  there, so it never runs an engine older than the one that connected. On Windows the entry
-  names the engine itself, from the version cache when it's there. An existing `impeccable`
+  there, so it never runs an engine older than the one that connected. It runs that engine with
+  `IMPECCABLE_HOME` set to the home written into it, unless the caller already set a non-empty
+  `IMPECCABLE_HOME`, which is kept so an isolated home stays isolated (its own sign-in, and the
+  browser relay socket under that home, not the one Chrome's host opens). The engine still comes
+  from the launcher's home. Launchers written before this pinned the home over the caller's; the
+  next `loop connect` rewrites them. On Windows the entry names the engine itself, from the
+  version cache when it's there, with `IMPECCABLE_HOME` pinned in the entry's `env`. An existing `impeccable`
   entry of connect's own (one of the web servers `https://api.impeccable.style/mcp` or
   `https://api.impeccable-staging.style/mcp`, or a command whose last argument is `mcp` run
   through the launcher, an `impeccable` binary or `impeccable` in its arguments) is replaced; a
