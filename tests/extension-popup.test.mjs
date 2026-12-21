@@ -1238,11 +1238,13 @@ test('the side panel’s History opens from the top row, a row opens its journey
 // Catches History working out how a journey ended on its own when the server says it: a No read as its issues.
 test('History says how a journey ended by the server’s ending when it sends one', async () => {
   const { HISTORY } = await import('../extension/walks/panel/stub.js');
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], journeys: { ok: true, journeys: [{ ...HISTORY[0], outcome: 'issues', issues: 1, ending: 'said-no' }, { ...HISTORY[0], outcome: 'issues', issues: 1, ending: null }] } });
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], journeys: { ok: true, journeys: [{ ...HISTORY[0], outcome: 'issues', issues: 1, ending: 'said-no', repo: 'acme/web' }, { ...HISTORY[0], outcome: 'issues', issues: 1, ending: null, repo: null }] } });
   await h.press('history');
   for (let n = 0; n < 3; n += 1) await tick();
   const said = h.app.querySelectorAll('span.hist-end').map((row) => row.textContent);
   assert.ok(said[0].startsWith('You said No') && said[1].includes('found 1 issue'), said.join(' | '));
+  // Which repository each ran on, as the terminal's list names it; one on the person's own site names none.
+  assert.deepEqual(h.app.querySelectorAll('.hist-row').map((row) => row.querySelectorAll('span.hist-repo').map((r) => r.textContent)), [['acme/web'], []]);
 });
 
 // Catches the plan outliving the account: it came back to the next sign-in, with no persona to draw it (Greptile, #1970).

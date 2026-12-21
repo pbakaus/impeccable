@@ -1889,6 +1889,7 @@ function history() {
       el('span', { class: 'hist-task', text: one.task }),
       el('span', { class: 'hist-foot' },
         el('span', { class: 'hist-end', text: (one.ending ? COPY.history.ending[one.ending] : COPY.history.ended[one.outcome])(one.persona.name, one.issues) }),
+        one.repo ? el('span', { class: 'hist-repo', text: one.repo }) : null,
         el('span', { class: 'hist-when', text: COPY.history.when(one.at) }))),
     noApp ? null : icon('out')));
   const rows = items.map(row);

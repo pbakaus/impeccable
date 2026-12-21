@@ -138,8 +138,10 @@ const JOURNEYS = [
   ['Maya', 'Change the password from Settings.', 'https://tidy.example', 98, 'done'],
   ['Robert', 'Read the latest post and leave a comment under it.', 'https://blog.example', 220, 'issues', 4],
 ];
+/** The repository a journey on an app ran on; one on the person's own site has none. */
+const REPOS = { tidy: 'acme/tidy', ledgerly: 'acme/ledgerly' };
 const journey = ([who, task, site, hours, outcome, issues = 0], i) => ({
-  persona: PERSONAS.find((person) => person.name === who), task, site, at: Date.now() - hours * HOUR, outcome, issues,
+  persona: PERSONAS.find((person) => person.name === who), task, site, at: Date.now() - hours * HOUR, outcome, issues, repo: REPOS[new URL(site).host.split('.')[0]] ?? null,
   url: `https://impeccable.reviews/app/${new URL(site).host.split('.')[0]}/outings/o-${(0x7f3a + i * 97).toString(16)}`,
 });
 export const HISTORY = JOURNEYS.map(journey);
