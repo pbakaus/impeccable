@@ -516,20 +516,28 @@ pub(crate) fn send(
     Err(Stop::Slow)
 }
 
-/// The line a consenting, signed-in person hears the first time a report stays on this computer
-/// because the service keeps none. Says nothing under `--quiet`/`--json`/`--github`, without
-/// consent, or unless the service answered an explicit `false`; never asks or sends anything.
+/// Signed in to a service that said, in so many words, it keeps no critiques. One metadata read
+/// (cached five minutes); offline or unclear answers are `false`.
+fn service_keeps_none(io: &Io) -> bool {
+    crate::uploads::signed_in(io)
+        && Account::from_env(&io.env).is_ok_and(|a| !uploads_offered_for(&a) && uploads_confirmed_off(&a))
+}
+
+/// The line a signed-in person hears the first time a report stays on this computer because the
+/// service keeps none. Says nothing under `--quiet`/`--json`/`--github`, when they declined critique
+/// uploads, or unless the service answered an explicit `false`; never asks or sends anything.
 fn kept_local_once(
-    io: &Io,
     account: &Account,
     login: u64,
-    root: Option<&std::path::Path>,
     report: Report,
     quiet: bool,
 ) -> Option<String> {
+    // Nothing is uploaded, so no upload consent is needed: only a person who turned critique
+    // uploads off (or declined them) hears nothing. Sync off, CI and telemetry opt-outs never
+    // reach here.
     if quiet
         || !uploads_confirmed_off(account)
-        || !crate::uploads::allowed(io, crate::uploads::Kind::Critiques, root)
+        || crate::uploads::is_declined(account, crate::uploads::Kind::Critiques)
     {
         return None;
     }
@@ -585,10 +593,10 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
     };
     // Server-controlled kill switch: when `impeccable_critique_uploads` is off, missing, or
     // unreachable, keep the critique local with zero upload/sync requests and no prompts. Only an
-    // explicit `false` earns one line, once per sign-in, for a person who said yes to uploads:
-    // otherwise their agent saves report after report and the web app stays empty.
+    // explicit `false` earns one line, once per sign-in: otherwise an agent saves report after
+    // report and the person's web app stays empty with no word why.
     if !uploads_offered_for(&signed_in.0) {
-        return kept_local_once(io, &signed_in.0, signed_in.1.login, root, report, quiet);
+        return kept_local_once(&signed_in.0, signed_in.1.login, report, quiet);
     }
     // Sync Settings non-interactively; never prompt on stdin (coding agents run in a PTY
     // where reading stdin hangs indefinitely). When uploads are off, keep the local report
@@ -711,6 +719,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         io.out(if enabled(io) {
             if !crate::uploads::signed_in(io) {
                 "Critique sync: on; nothing is sent while you're signed out.\n"
+            } else if service_keeps_none(io) {
+                // No Settings switch can help until the service keeps critiques.
+                io.out("Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer.\n");
+                return 0;
             } else if crate::stale_grant::status(io, crate::oauth::CRITIQUES_SCOPE) {
                 &stale
             } else {
@@ -761,11 +773,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         if choice == "on" {
             let off_cmd = crate::next_step::command(&io.env, "critiques off");
             // Signed in to a service that says it keeps no critiques: don't promise an upload.
-            let kept_local = crate::uploads::signed_in(io)
-                && Account::from_env(&io.env).is_ok_and(|a| {
-                    !uploads_offered_for(&a) && uploads_confirmed_off(&a)
-                });
-            io.out(&if kept_local {
+            io.out(&if service_keeps_none(io) {
                 format!(
                     "Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer until it does. To stop: {off_cmd}\n"
                 )

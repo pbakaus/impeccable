@@ -3636,6 +3636,7 @@ Exact output strings:
 - `Critique sync: on.`
 - `Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: impeccable critiques off`
 - `Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer until it does. To stop: impeccable critiques off` (signed in, and the service answers `impeccable_critique_uploads: false`)
+- `Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer.` (`status`, signed in, and the service answers `impeccable_critique_uploads: false`; in place of the Settings pointer)
 - `Not saved to Impeccable: Impeccable doesn't keep critiques in your account yet; this one is saved on this computer.` (an audit report: `... keep audits ...`)
 - `Critique sync: off.`
 - `Critique sync: couldn't save the setting.`
@@ -3698,7 +3699,8 @@ Uploads also wait for the service: the issuer's
 `impeccable_critique_uploads: true` (cached five minutes, one minute after a
 failed read). Anything else keeps the report local with no upload, Settings
 sync or prompt. Only an explicit `false` from the account's own issuer, to a
-signed-in person whose upload consent is on, prints the `doesn't keep critiques`
+signed-in person with critique sync on who hasn't declined critique uploads (no
+upload consent is needed, since nothing is sent), prints the `doesn't keep critiques`
 line, once per sign-in (a `critique-kept-local-<login>` marker in the account
 store); `--quiet`, `--json` and `--github` print nothing and leave it owed. A
 missing field, another issuer, or an unreadable or offline answer says nothing.

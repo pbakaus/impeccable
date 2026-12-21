@@ -1359,7 +1359,7 @@ fn critique_uploads_flag_gates_writes_and_frames_silently_while_forget_still_wor
 }
 
 #[test]
-fn kept_local_line_needs_consent_and_an_explicit_false() {
+fn kept_local_line_needs_an_explicit_false() {
     let fake = Fake::start();
     {
         let mut k = fake.knobs.lock().unwrap();
@@ -1408,7 +1408,7 @@ fn kept_local_line_needs_consent_and_an_explicit_false() {
 }
 
 #[test]
-fn kept_local_line_is_silent_without_upload_consent() {
+fn kept_local_line_needs_no_upload_consent_but_respects_a_decline() {
     let fake = Fake::start();
     {
         let mut k = fake.knobs.lock().unwrap();
@@ -1419,10 +1419,53 @@ fn kept_local_line_is_silent_without_upload_consent() {
     login(&env);
     let root = Path::new(&env["IMPECCABLE_HOME"]);
     std::fs::write(root.join("report.md"), "Report").unwrap();
-    // Signed in, the service says it keeps no critiques, but this person never said yes to uploads.
     let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let kept = "Not saved to Impeccable: Impeccable doesn't keep critiques in your account yet; this one is saved on this computer.";
+
+    // Signed in, never asked about uploads (as after a fresh sign-in): nothing is uploaded, so the
+    // person still hears where the report went.
     std::fs::remove_file(account.dir().join("uploads.json")).unwrap();
     assert!(impeccable_account::uploads::on(&account).is_empty());
+    let status = impeccable(&env, root, &["critiques", "status"]).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&status.stdout),
+        "Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer.\n"
+    );
+    assert_eq!(said(&write(&env, root)), kept);
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+
+    // A new sign-in hears it again, unless that person declined critique uploads.
+    login_with(&env, &["--force"]);
+    impeccable_account::uploads::set_choice(&account, impeccable_account::uploads::Kind::Critiques, false).unwrap();
+    assert!(impeccable_account::uploads::is_declined(&account, impeccable_account::uploads::Kind::Critiques));
+    assert_eq!(said(&write(&env, root)), "");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+}
+
+#[test]
+fn a_saved_audit_says_audits_stay_on_this_computer() {
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.critiques = true;
+        k.critique_uploads_off = true;
+    }
+    let env = fake.env("audit-kept-local");
+    login(&env);
+    let root = Path::new(&env["IMPECCABLE_HOME"]);
+    std::fs::write(root.join("report.md"), "Report").unwrap();
+    let audit = || {
+        impeccable(&env, root, &["audit-storage", "write", ".", "report.md"])
+            .env("IMPECCABLE_REPORT_META", r#"{"target":".","total_score":14,"max_score":20,"p0_count":0,"p1_count":2,"p2_count":3,"p3_count":1}"#)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(
+        said(&audit()),
+        "Not saved to Impeccable: Impeccable doesn't keep audits in your account yet; this one is saved on this computer."
+    );
+    // Once per sign-in, whichever kind of report spent it.
+    assert_eq!(said(&audit()), "");
     assert_eq!(said(&write(&env, root)), "");
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
 }
