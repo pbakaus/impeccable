@@ -3772,6 +3772,14 @@ describe('walk worker', () => {
       // A press inside a shadow root is the press of the control around it, crossing to the host (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 10, y: 1 })).asked, ['send', true], 'an icon in a component, in a "Pay now"');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1 })).asked, ['send', true], 'the text of a "Delete"');
+      // The item the server says the persona clicked for follows the label, in the panel and in what the server is told;
+      // one that says no more than the label, or none, leaves today's question; a long one stays on one line, cut.
+      for (const [item, question] of [['Delete next to\nCalathea', 'Submit "delete" (Delete next to Calathea)'], ['DELETE', 'Submit "delete"'], [undefined, 'Submit "delete"']]) {
+        assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1, ...(item ? { item } : {}) })).told, [['send', true, true]], question);
+        assert.equal(shown, question);
+      }
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1, item: `Delete\u2028${'the fern '.repeat(40)}` })).asked, ['send', true], 'a long item');
+      assert.ok(shown.startsWith('Submit "delete" (Delete the fern') && shown.endsWith('…)') && shown.length <= 200 && !/[\u0000-\u001f\u2028\u2029]/.test(shown), shown);
       assert.deepEqual((await tried('mouse', { action: 'click', x: 12, y: 1 })).asked, ['send', true], 'a submit in a component, in a form that posts');
       // A plain button inside a component that is a switch presses the switch (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 13, y: 1 })).asked?.[0], 'send', 'a button inside a switch component');
