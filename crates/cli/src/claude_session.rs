@@ -109,8 +109,11 @@ pub(crate) fn set(root: &Path, command: Option<&str>) -> Result<bool, String> {
     }
     let is_symlink = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
     if command.is_none() && !is_symlink && v.as_object().is_some_and(|m| m.is_empty()) {
-        let _ = std::fs::remove_file(&path);
-        return Ok(true);
+        // A hook left in a file we couldn't delete is still installed, so the caller must hear it.
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(true),
+        };
     }
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_string_pretty(&v).unwrap() + "\n";
