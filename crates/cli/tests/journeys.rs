@@ -133,7 +133,7 @@ fn an_agent_starts_one_detached_reads_where_it_stands_and_calls_it_off() {
 
 #[test]
 fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
-    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro told about Pro or its pricing before Pro is on sale, a page on another site being accepted, Impeccable's own missing piece blamed on the person's extension, a password in the address printed back, and a refusal losing the persona, address or command it names.
+    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro not told that journeys come with Pro and where its trial starts, another refusal naming Pro or pricing, a page on another site being accepted, Impeccable's own missing piece blamed on the person's extension, a password in the address printed back, and a refusal losing the persona, address or command it names.
     let (fake, env) = signed_in("journeys-refused");
     let run = || {
         impeccable(&env, &["journeys", "add a todo", "--url", "http://ana:hunter2@localhost:5173", "--repo", "acme/storefront", "--as", "mira", "--json"])
@@ -146,7 +146,7 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         (404, Value::Null, "not-enabled", 2, ""),
         (409, json!({ "error": "no-cast" }), "no-cast", 2, ""),
         (409, json!({ "error": "no-browser" }), "no-browser", 2, ""),
-        (403, json!({ "error": "not-pro" }), "not-pro", 2, ""),
+        (403, json!({ "error": "not-pro" }), "not-pro", 2, "/app/-/account?tab=plan"),
         (403, json!({ "error": "insufficient_scope" }), "not-signed-in", 4, "login"),
         (500, json!({}), "unreachable", 2, ""),
         (418, json!({}), "unknown", 2, ""),
@@ -173,8 +173,9 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
             assert_ne!(line, unknown, "{error}: read as a code this version doesn't know");
         }
         assert!(line.contains(carries), "{error}: {line}");
-        // Pro isn't on sale yet: no refusal names Pro or its pricing.
-        assert!(!line.contains("Pro") && !line.contains("pricing"), "{status}: {line}");
+        // Only an account without Pro hears of Pro: the line names it with its trial.
+        assert_eq!(line.contains("Pro") && line.contains("trial"), error == "not-pro", "{status}: {line}");
+        assert!(!line.contains("pricing"), "{status}: {line}");
         // A refused start is never the person's extension: that is checked once the journey waits for Chrome.
         assert!(!line.contains("chromewebstore.google.com"), "{status}: {line}");
         assert!(!line.contains("--cloud") && !line.contains("hunter2"), "{status}: {line}");
@@ -187,6 +188,29 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
     assert_eq!(stdout_json(&out)["error"], "private-url");
     assert!(!String::from_utf8_lossy(&out.stderr).contains("hunter2"));
     assert_eq!(fake.hits(ONE), 0);
+}
+
+#[test]
+fn a_refused_list_says_what_cant_be_seen_and_a_refused_start_what_cant_start() {
+    // Catches: `journeys personas` or `saved` refused `no-access` telling the person they can't start journeys, when
+    // nothing was being started (and the repository may only have moved), and the read line leaking into a start.
+    let (fake, env) = signed_in("journeys-read-refused");
+    let refused = json!({ "error": "no-access" });
+    answer(&fake, "GET", "/cli/v1/personas", 403, refused.clone());
+    answer(&fake, "GET", "/cli/v1/workflows", 403, refused.clone());
+    fake.route("POST", START, 403, vec![], refused.to_string());
+    for (args, says) in [
+        (&["journeys", "personas"][..], "You can't see acme/storefront's personas with this sign-in."),
+        (&["journeys", "saved"][..], "You can't see acme/storefront's saved journeys with this sign-in."),
+        (&["journeys", "add a todo", "--url", "https://shop.example"][..], "You can't start journeys in acme/storefront."),
+    ] {
+        let out = impeccable(&env, &[args, &["--repo", "acme/storefront", "--json"]].concat()).output().unwrap();
+        let line = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(stdout_json(&out)["error"], "no-access", "{args:?}");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(line.contains(says), "{args:?}: {line}");
+        assert_eq!(line.contains("--repo owner/name"), args[1] != "add a todo", "{args:?}: {line}");
+    }
 }
 
 #[test]
@@ -223,6 +247,30 @@ fn a_refused_pull_request_start_names_the_pull_request_and_each_code_has_its_own
         assert_eq!(line.contains("#12732"), names_pr, "{code}: {line}");
         assert!(!line.contains("Pro") && !line.contains("pricing"), "{code}: {line}");
     }
+}
+
+#[test]
+fn a_refused_plan_says_which_case_it_was() {
+    // Catches: a refused --plan listing every reason it might have been when the service said which one, and a service
+    // from before `why` (or a `why` this version doesn't know) losing the code's own line.
+    let (fake, env) = signed_in("journeys-why");
+    let refused = |body: Value| {
+        answer(&fake, "POST", START, 409, body);
+        let args = ["journeys", "buy the grey jacket", "--url", "https://shop.example/", "--repo", "acme/storefront", "--json", "--plan", "plan-1"];
+        let out = impeccable(&env, &args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        (stdout_json(&out), String::from_utf8_lossy(&out.stderr).trim().to_string())
+    };
+    let (json, plain) = refused(json!({ "error": "bad-plan" }));
+    assert_eq!(json, json!({ "error": "bad-plan" }));
+    assert!(plain.contains("without --plan"), "{plain}");
+    for (why, says) in [("expired", "more than 30 minutes old"), ("other-journey", "made for another goal"), ("used", "started a journey already")] {
+        let (json, line) = refused(json!({ "error": "bad-plan", "why": why }));
+        assert_eq!(json, json!({ "error": "bad-plan", "why": why }));
+        assert!(line.contains(says) && line.contains("without --plan"), "{why}: {line}");
+        assert_ne!(line, plain, "{why}");
+    }
+    assert_eq!(refused(json!({ "error": "bad-plan", "why": "a-new-why" })), (json!({ "error": "bad-plan" }), plain));
 }
 
 #[test]
@@ -1131,8 +1179,11 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
     };
     let lost = failed(None);
     const STORE: &str = "chromewebstore.google.com/detail/impeccable/";
-    // A missing or too-old extension gives the store link; Chrome closed or busy doesn't.
-    let whys = [("no-extension", true), ("extension-offline", false), ("site-not-allowed", true), ("not-picked-up", false)].map(|(w, store)| (failed(Some(w)), store));
+    // A missing or too-old extension gives the store link; Chrome closed or busy, or a site question nobody answered, doesn't.
+    let whys = [("no-extension", true), ("extension-offline", false), ("extension-outdated", true), ("site-unanswered", false), ("not-picked-up", false)]
+        .map(|(w, store)| (failed(Some(w)), store));
+    // An older service's one code for both reads as the terminal always read it: the extension is too old.
+    assert_eq!(failed(Some("site-not-allowed")), whys[2].0);
     for (i, (said, store)) in whys.iter().enumerate() {
         assert_ne!(said, &lost, "{i}");
         assert!(whys.iter().filter(|(w, _)| w == said).count() == 1, "{i}");
