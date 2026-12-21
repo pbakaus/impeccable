@@ -822,11 +822,17 @@ fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
         assert!(!String::from_utf8_lossy(&out.stderr).contains("Update"), "{args:?}");
     }
     let listed = json!({ "journeys": [{ "id": "j1", "persona": "Mira", "task": "Buy the blue mug", "state": "done",
-        "verdict": { "outcome": "friction", "words": "With friction" }, "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
+        "verdict": { "outcome": "partway", "words": "Got partway" }, "ending": { "outcome": "said-no", "words": "You said No" },
+        "issueCount": 3, "reviewIncomplete": true, "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
     answer(&fake, "GET", START, 200, listed.clone());
     let out = run(&["journeys", "list"]);
     let said = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(said.contains("j1") && said.contains("Buy the blue mug") && said.contains("Mira"), "{said}");
+    // How it ended is the service's `ending` when it sends one, over its verdict.
+    assert!(said.contains("You said No") && !said.contains("Got partway"), "{said}");
+    // Its issues by the service's one count, the same the status and the extension's History say, and that its review
+    // didn't finish where the service says so.
+    assert!(said.contains("3 issues · review didn't finish"), "{said}");
     assert_eq!(stdout_json(&run(&["journeys", "list", "--json"])), listed);
     // With the list there, the same answer is a journey that isn't the person's.
     let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);
@@ -1337,4 +1343,65 @@ fn a_steps_picture_is_saved_with_the_login_and_a_missing_one_is_named() {
     let out = impeccable(&env, &["journeys", "still", "j1"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(fake.hits("/cli/v1/journeys/j1/stills/9"), 1);
+}
+
+#[test]
+fn personas_of_your_own_are_made_and_removed_outside_any_repository() {
+    // Catches: no way to make or remove a persona from the terminal, a create that sends anything but the person's
+    // words and choices, a name already taken changed with no word, and `journeys create` read as a goal called create.
+    let (fake, env) = signed_in("journeys-own-personas");
+    answer(&fake, "POST", "/cli/v1/personas", 200, json!({ "slug": "ruth", "persona": { "name": "Ruth", "role": "Retired teacher" }, "taken": "Gloria" }));
+    let out = impeccable(&env, &["journeys", "personas", "create", "Gloria again, a retired teacher", "--device", "phone", "--disability", "low-vision"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("already have a persona called Gloria, so this one is called Ruth") && said.contains("--as ruth"), "{said}");
+    let (path, sent) = fake.record.lock().unwrap().bodies.last().cloned().unwrap();
+    assert_eq!(path, "/cli/v1/personas");
+    assert_eq!([&sent["description"], &sent["device"], &sent["disability"]], [&json!("Gloria again, a retired teacher"), &json!("mobile"), &json!("low-vision")]);
+    assert!(sent["requestId"].as_str().is_some_and(|id| id.len() >= 8), "{sent}");
+
+    answer(&fake, "POST", "/cli/v1/personas/gloria/remove", 200, json!({ "removed": "gloria" }));
+    let out = impeccable(&env, &["journeys", "personas", "remove", "gloria", "--json"]).output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string()), (Some(0), json!({ "removed": "gloria" }).to_string()));
+    answer(&fake, "POST", "/cli/v1/personas/maya/remove", 404, json!({ "error": "not-found", "yours": ["ruth"] }));
+    let out = impeccable(&env, &["journeys", "personas", "remove", "maya"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.code() == Some(2) && said.contains("None of your own personas") && !said.contains("Update"), "{said}");
+
+    // A service without the door answers a bare 404, which is not journeys being off; an account without Pro hears of Pro and its trial.
+    fake.route("POST", "/cli/v1/personas", 404, vec![("content-type", "text/plain".into())], "404 Not Found");
+    answer(&fake, "POST", "/cli/v1/personas/gloria/remove", 403, json!({ "error": "not-pro", "message": "Personas of your own come with Impeccable Pro." }));
+    for (args, code, line) in [
+        (&["journeys", "personas", "create", "Gloria, a retired teacher", "--json"][..], "not-built", "can't make personas from the terminal yet"),
+        (&["journeys", "personas", "remove", "gloria", "--json"], "not-pro", "come with Impeccable Pro. Start your 14-day trial at https://app.impeccable.style/app/-/account?tab=plan"),
+    ] {
+        let out = impeccable(&env, args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!((out.status.code(), stdout_json(&out)["error"].clone()), (Some(2), json!(code)), "{said}");
+        assert!(said.contains(line) && !said.contains("aren't on"), "{said}");
+    }
+
+    // Usage refusals send nothing: too short, two devices, an unknown disability, and `journeys create`.
+    let before = fake.hits("/cli/v1/personas");
+    for args in [&["journeys", "personas", "create", "Gloria"][..], &["journeys", "personas", "create", "Gloria, a teacher", "--device", "phone,tablet"], &["journeys", "personas", "create", "Gloria, a teacher", "--disability", "tired"], &["journeys", "create", "--url", "http://localhost:5173/"]] {
+        let out = impeccable(&env, args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    let out = impeccable(&env, &["journeys", "create", "--url", "http://localhost:5173/"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("journeys personas create"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!((fake.hits("/cli/v1/personas"), fake.hits(START)), (before, 0));
+}
+
+#[test]
+fn a_status_counts_issues_by_the_services_one_count() {
+    // Catches: the terminal counting the findings it was sent (cut at 20, and without issues no finding says) where the
+    // service sends the one count every door shows, so the status and the extension's History disagreed.
+    let (fake, env) = signed_in("journeys-one-count");
+    let mut read = reviewed(&fake);
+    read["issueCount"] = json!(3);
+    read["reviewIncomplete"] = json!(true);
+    answer(&fake, "GET", ONE, 200, read);
+    let said = String::from_utf8_lossy(&impeccable(&env, &["journeys", "status", "j1"]).output().unwrap().stdout).to_string();
+    // A review that didn't finish: the walk's own count, said so as every door says it.
+    assert!(said.contains("3 issues") && !said.contains("2 issues") && said.contains("review didn't finish"), "{said}");
 }

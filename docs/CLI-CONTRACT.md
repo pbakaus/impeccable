@@ -2615,11 +2615,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   the service marks `current`, then `Impeccable lines in your agents' rule files:`
   followed by `impeccable switches`'s lines (read on this machine, REN-2056), then
   the setup lines below, so `Next:` stays last. `--json` prints
-  the service's answer as it came. Exit 1, with one line on stderr, when not
-  signed in, when the service has no such read (404: `this account service
+  the service's answer as it came. Exit 1, with one line on stderr, when the
+  service has no such read (404: `this account service
   doesn't offer it yet`), or when the answer isn't `version: 1` with a
   `places` list. Signed out, the one stderr line is `Not signed in. Detection and
-  the skill work without an account.`, with no sign-in or Pro line (REN-3177).
+  the skill work without an account.`, with no sign-in or Pro line (REN-3177),
+  and the exit is 0, since being signed out is an answer here; with `--json`
+  it is 4, as below.
 - The setup lines are at most four: `Connected: ...` (places `on`, and
   `quiet` marked so), `Not connected yet: ...` (`off`; a `needs-pro` place
   is left out while Pro isn't on sale), the agent place's `fix.line` when the service sets one
@@ -3532,6 +3534,15 @@ in your terminal:` and the command; `whoami` prints ``Not signed in. Run
 `<self> login`.`` or ``Your sign-in expired. Run `<self> login`.``. World,
 taste and journeys sign-in lines end the same way.
 
+Every hint that says to sign in names that one command, through the same
+helper: upload and keychain lines, `loop listen`, and the sign-in lines of
+`journeys --help` too. A command that stops because it needs a sign-in exits
+4, the code the journeys help lists: `whoami` signed out, expired or refused
+the keychain move, in text and `--json`; `world` when signed out, expired or
+missing the scope; `status --json` signed out; `taste` and `taste note` when
+they print the sign-in line; `loop listen` when signed out, expired or refused
+(401); and journeys. Plain `status` signed out still exits 0.
+
 ## DESIGN.md sync
 
 There is no `impeccable health` verb and no `impeccable uploads` verb any more:
@@ -4229,13 +4240,23 @@ shows as `?`), the scores the replay has (`scores.success.value`,
 `scores.delight.value`; one left out or null is not printed, never as 0), then the issues: the review's `findings` when the
 service sends them, worst first (P0 before P1 before P2), each with its
 severity, step, title and its `fix` on the line under it; else the outcome's
-`issues`. Why the journey stopped is a line of its own and never counted:
+`issues`. Their count is the service's `issueCount` when it sends one, the
+same number its list and the extension's History say, else how many are
+listed. Why the journey stopped is a line of its own and never counted:
 `outcome.stop` when the service sends it, else a first issue of a journey that
 didn't get there saying the persona left or ran out of time. `reviewing:
-true` adds a line that the review is still running. Then the replay link and
+true` adds a line that the review is still running; `reviewIncomplete: true`
+one that it didn't finish, so the count is the walk's own. Then the replay link and
 the journey's id, with the `journeys status <id> --steps` command. The first
 line is "Got through" or "With friction" by the service's `verdict` when it
-sends one, else by whether the outcome has issues. Steps
+sends one, else by whether the outcome has issues. A service that sends
+`ending.outcome` (one of `through`, `friction`, `partway`, `out-of-time`,
+`said-no`, `stopped`, `not-started`, `failed`: the one list it sends on every
+door) decides the first line instead: got through, with friction, got
+partway, got partway with the step the person said No at, ran out of time,
+"Mira's journey stopped after 3 steps" (whoever stopped it), "didn't
+start" or "stopped early". A value this
+version doesn't know reads as no `ending`. Steps
 print as they land only while a journey is followed: `status` on a journey
 that has already ended prints none. `--steps` prints every step with what the
 persona said (`said`) and its pictures (`still`, `afterStill`), each issue's
@@ -4268,13 +4289,27 @@ outcome with `stoppedEarly` adds a line that the persona stopped before
 trying the page. A cancelled journey with no replay names its page.
 
 - `journeys personas` lists the app's personas by slug, name and role.
+- `journeys personas create "<who they are>" [--device <size>]
+  [--disability <kind>]` makes one of the person's own personas from their
+  words, and `journeys personas remove <slug>` deletes one. Neither reads a
+  repository. When the name the words give is already one of theirs, the
+  service names the persona by another, and the command says which name was
+  taken. A one-word goal of `create` or `remove` is refused with the persona
+  command, never started as a journey. `not-pro` names Impeccable Pro and
+  links its trial on the Plan page. A service without these doors answers
+  a 404 with no code, which reads as `not-built` (the terminal can't do
+  this yet), never as journeys being off.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
   lists the person's own journeys, newest first: id, when it started, who
-  took it, how it ended and the task. A failed journey reads "Site didn't
-  load" when its first page didn't load (`unreachable`), "Didn't start" when
-  it never began (`startedAt` null), else "Stopped partway"; the result of
-  `journeys status` for either opens "didn't start". `--limit` is 1 to 50. A page shorter
+  took it, how it ended and the task. How it ended is `ending.words` when
+  `ending.outcome` is one this version knows, else `verdict.words`, else
+  the state: a failed journey reads "Site didn't load" when its first page
+  didn't load (`unreachable`), "Didn't start" when it never began
+  (`startedAt` null), else "Stopped partway"; the result of `journeys
+  status` for either opens "didn't start". The row then says how many
+  issues when `issueCount` is above 0, and that its review didn't finish
+  when `reviewIncomplete` is true. `--limit` is 1 to 50. A page shorter
   than asked that carries `older` is read on from `older` (at most five
   reads); when `older` is left, the last line names `journeys list --before
   <older>`. With `--pr <n>` (the repository from `--repo`, else the
@@ -4519,6 +4554,13 @@ Requests, all on the account service with the CLI grant:
 - `GET /cli/v1/personas?repo=<owner/name>&app=<key>` answers `{personas:
   [{slug, name, role, device?}]}`; `app` is required, and the refusals are
   those of `/cli/v1/workflows`.
+- `POST /cli/v1/personas` with `{description, requestId, device?,
+  disability?}` (scope `personas:write`) makes one of the person's own
+  personas and answers `{slug, persona: {name, role, situation?},
+  taken?}`; `taken` is the name of theirs the words gave, when the new one
+  goes by another. `POST /cli/v1/personas/<slug>/remove` answers
+  `{removed}`. Their refusals are `invalid`, `not-found`, `limit`, `quota`,
+  `not-pro`, `no-own-terms` and `not-enabled`; a failed draft is a 502.
 - `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
   device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
   `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.
@@ -4529,7 +4571,8 @@ Requests, all on the account service with the CLI grant:
   plan, question?, q?, step?, ask?, origin?, remote?, plan?, since, until?}`
   (`q`: the service's name for the Yes or No a journey stands on, sent back
   with its answer),
-  `chrome: {connected, seenAt, grants}`, `chromeUntil`, `allowed`, `why`, `verdict`,
+  `chrome: {connected, seenAt, grants}`, `chromeUntil`, `allowed`, `why`,
+  `verdict`, `ending: {outcome, words}`,
   `scores`, `satisfaction`, `wouldReturn`, `moments`; with `?detail=1`, each
   step's `still`, `afterStill` and the replay's other step fields, `map`,
   `viewport`, `notes` and `more`. The start answer may carry `needs`,

@@ -416,6 +416,7 @@ button.hist-row:focus-visible { outline-offset: -2px; }
 [data-outcome="issues"] .hist-end::before { background: var(--gold-deep); }
 [data-outcome="failed"] .hist-end { color: var(--vermilion); }
 [data-outcome="failed"] .hist-end::before { background: var(--vermilion); }
+.hist-repo, .hist-note { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .hist-when { flex: none; margin-left: auto; font-size: 12px; line-height: 1.4; color: var(--muted); white-space: nowrap; }
 .hist-row > .ic { margin-top: 2px; color: var(--mute-deep); }
 .hist-row:hover > .ic { color: var(--ink); }

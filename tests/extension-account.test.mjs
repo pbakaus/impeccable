@@ -823,17 +823,23 @@ describe('account worker', () => {
     const warned = [];
     const { warn } = console;
     console.warn = (...args) => warned.push(args);
-    const row = (id, url) => ({ id, task: 'Buy a mug.', persona: { name: 'Dana' }, at: 1, outcome: 'issues', issues: 2, url });
+    const row = (id, url, ending, repo) => ({ id, task: 'Buy a mug.', persona: { name: 'Dana' }, at: 1, outcome: 'issues', issues: 2, url, ending, repo });
     globalThis.fetch = async (url) => {
       if (url === `${ISSUER}/.well-known/oauth-authorization-server`) return json(200, META);
       if (url === META.token_endpoint) return json(200, { token_type: 'Bearer', access_token: 'access-history', refresh_token: 'refresh-walk', expires_in: 900 });
-      if (url === `${ISSUER}/extension/v1/journeys`) return json(200, { ok: true, journeys: [row('o7', 'https://app.impeccable.style/app/acme/outings/o7'), row('o8', 'https://evil.example.com/app/acme/outings/o8')] });
+      if (url === `${ISSUER}/extension/v1/journeys`) return json(200, { ok: true, journeys: [row('o7', 'https://app.impeccable.style/app/acme/outings/o7', { outcome: 'said-no', words: 'You said No' }, 'acme/web'), row('o8', 'https://evil.example.com/app/acme/outings/o8'), row('o9', 'https://app.impeccable.style/app/acme/outings/o9', { outcome: 'stuck' }, 'acme/web\u202e')] });
+      // The end screen's re-read: its one journey, by id; one whose review didn't finish says so.
+      if (url === `${ISSUER}/extension/v1/journeys?id=o7`) return json(200, { ok: true, journeys: [{ ...row('o7', 'https://app.impeccable.style/app/acme/outings/o7'), reviewIncomplete: true }] });
       return json(404, {});
     };
     const answer = await ask({ account: 'journeys' }, fromPanel);
     await ask({ account: 'journeys' }, fromPanel);
+    const one = await ask({ account: 'journeys', id: 'o7' }, fromPanel);
     console.warn = warn;
-    assert.deepEqual([answer.ok, answer.journeys.map((j) => [j.id, j.outcome, j.issues, j.url])], [true, [['o7', 'issues', 2, 'https://app.impeccable.style/app/acme/outings/o7']]]);
+    assert.deepEqual(one.journeys.map((j) => [j.id, j.reviewIncomplete]), [['o7', true]]);
+    // How each ended, from the server's one list when it sends a value from it; an older server's, or one it doesn't know, is none.
+    // Its repository as the terminal's list names it; one that isn't an owner/name is none.
+    assert.deepEqual([answer.ok, answer.journeys.map((j) => [j.id, j.outcome, j.ending, j.issues, j.repo, j.url])], [true, [['o7', 'issues', 'said-no', 2, 'acme/web', 'https://app.impeccable.style/app/acme/outings/o7'], ['o9', 'issues', null, 2, null, 'https://app.impeccable.style/app/acme/outings/o9']]]);
     // Said once however often asked: the list and the count, never the row's id or link.
     assert.deepEqual([warned.length, warned[0]?.slice(1), /o8|evil/.test(JSON.stringify(warned))], [1, ['journeys', 1], false]);
   });

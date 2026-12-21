@@ -30,7 +30,7 @@ pub mod setup_status;
 mod sign_in_offer;
 pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, sign_in_offered_cached, NEVER_OFFER_SIGN_IN};
 mod next_step;
-pub use next_step::{cli_prefix, command as cli_command, login_command};
+pub use next_step::{cli_prefix, command as cli_command, login_command, login_command_here, SIGNED_OUT};
 mod stale_grant;
 pub mod store;
 pub mod switches;
@@ -737,7 +737,7 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
                     ),
                 });
                 io.out(&format!("{v}\n"));
-                return 1;
+                return next_step::SIGNED_OUT;
             }
             Err(e) => Err(e),
         }
@@ -797,7 +797,13 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
             }
         }
         io.out(&format!("{v}\n"));
-        return if matches!(result, Ok(_)) { 0 } else { 1 };
+        return match &result {
+            Ok(_) => 0,
+            Err(SessionError::NotSignedIn | SessionError::Expired | SessionError::KeychainMigrationRefused(_)) => {
+                next_step::SIGNED_OUT
+            }
+            Err(_) => 1,
+        };
     }
     match result {
         Ok(e) => {
@@ -815,19 +821,19 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
         }
         Err(SessionError::NotSignedIn) if Store::new(&account).keychain_unread() => {
             io.err(&format!("Not signed in. {}\n", store::KEYCHAIN_UNREAD));
-            1
+            next_step::SIGNED_OUT
         }
         Err(SessionError::NotSignedIn) => {
             io.err(&format!("Not signed in. {}\n", next_step::run_login(&io.env)));
-            1
+            next_step::SIGNED_OUT
         }
         Err(SessionError::Expired) => {
             io.err(&format!("Your sign-in expired. {}\n", next_step::run_login(&io.env)));
-            1
+            next_step::SIGNED_OUT
         }
         Err(SessionError::KeychainMigrationRefused(msg)) => {
             io.err(&format!("{msg}\n"));
-            1
+            next_step::SIGNED_OUT
         }
         Err(e) => {
             io.err(&format!(
