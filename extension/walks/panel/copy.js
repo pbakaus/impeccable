@@ -315,11 +315,11 @@ export const COPY = {
     'not-pro': told('refused', 'not-pro'),
     plan: told('refused', 'bad-plan'),
     'too-many': told('refused', 'too-many'),
-    'no-plan': 'Couldn’t make a plan. Try again.',
+    'no-plan': told('refused', 'no-plan'),
     'not-team': told('refused', 'not-team'),
     'not-enabled': told('refused', 'not-enabled'),
     'no-persona': told('refused', 'no-persona'),
-    busy: 'A journey is already running. Wait for it to finish.',
+    busy: told('refused', 'busy'),
     'not-started': told('refused', 'not-started'),
     'bad-url': told('refused', 'bad-url'),
     'no-repo': told('refused', 'no-repo'),
@@ -454,6 +454,8 @@ export const COPY = {
     'left-site': (site) => told('ended', 'left-site', { host: hostOf(site) }),
     unguarded: 'Chrome wouldn’t let the journey guard this page, so it stopped. Try again.',
     unanswered: (site, name) => told('ended', 'unanswered', { persona: name }),
+    /** Worded, but not heard yet: the service doesn't tell the panel this code, and its walk ends as `connection`. */
+    'held-too-long': told('ended', 'held-too-long'),
   },
 
   badge: {

@@ -20,10 +20,13 @@ const PANEL = {
   'refused.not-started': () => COPY.why['not-started'],
   'refused.bad-url': () => COPY.why['bad-url'],
   'refused.no-repo': () => COPY.why['no-repo'],
+  'refused.busy': () => COPY.why.busy,
+  'refused.no-plan': () => COPY.why['no-plan'],
   'ended.tab-closed': () => COPY.failed['tab-closed'],
   'ended.switched-off': () => COPY.failed['switched-off'],
   'ended.left-site': ({ host }) => COPY.failed['left-site'](host ? `https://${host}/` : ''),
   'ended.unanswered': ({ persona }) => COPY.failed.unanswered('', persona),
+  'ended.held-too-long': () => COPY.failed['held-too-long'],
 };
 
 // Catches: a table the engine or the service would read differently from the extension (a comment or a trailing comma
@@ -35,7 +38,7 @@ test('the table after export default is the JSON the engine and the service pars
 
 // Catches: a row with a panel line the panel never says, or a panel line that no longer reads its row.
 test('the side panel says every panel line of the table, and the shared examples', () => {
-  const rows = Object.entries({ refused: LINES.refused, ended: LINES.ended })
+  const rows = Object.entries(LINES).filter(([section]) => section !== 'facts')
     .flatMap(([section, codes]) => Object.entries(codes).filter(([, row]) => typeof row.panel === 'string').map(([code]) => `${section}.${code}`));
   assert.deepEqual(rows.sort(), Object.keys(PANEL).sort());
   for (const row of rows) assert.ok(!/[{}]/.test(PANEL[row]({})), `${row}: ${PANEL[row]({})}`);

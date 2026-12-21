@@ -27,6 +27,12 @@ pub(super) fn line(section: &str, code: &str, key: &str, vars: &[(&str, &str)]) 
     Some(fill(template, vars))
 }
 
+/// `code`'s `cli` line in `section`, for a line with no values to fill. The
+/// table's test checks every row the engine says this way has one.
+pub(super) fn said(section: &str, code: &str) -> String {
+    line(section, code, "cli", &[]).unwrap_or_default()
+}
+
 /// Fills `{name}` and `{name|fallback}` from `vars`, then the table's facts.
 /// One pass: a filled value is never read again. A name with no value and no
 /// fallback is left out.
@@ -54,8 +60,11 @@ mod tests {
     /// The names a line may ask for: the table's facts, and what the doors fill in.
     const NAMES: &[&str] = &[
         "repo", "repo-name", "owner", "app", "persona", "url", "pr", "page", "step", "workflow", "save", "host", "login",
-        "personas", "saved", "setup", "plan-page",
+        "personas", "saved", "setup", "plan-page", "status", "how", "apps",
     ];
+
+    /// Every section of the table.
+    const SECTIONS: [&str; 4] = ["refused", "ended", "chrome", "answer"];
 
     fn names(template: &str) -> Vec<&str> {
         template.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(inner, _)| inner.split('|').next().unwrap()).collect()
@@ -67,7 +76,7 @@ mod tests {
     #[test]
     fn every_line_names_known_values_and_states_its_rows_facts() {
         let facts = table()["facts"].as_object().unwrap();
-        for section in ["refused", "ended"] {
+        for section in SECTIONS {
             for (code, row) in table()[section].as_object().unwrap() {
                 let shared: Vec<&str> = row.get("facts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
                 for (key, line) in row.as_object().unwrap() {
@@ -87,6 +96,25 @@ mod tests {
                     assert!(row.get(door).is_some(), "{section}.{code} has no {door} line or null");
                 }
             }
+        }
+    }
+
+    // Catches: a row the engine says with no values (`said`) missing from the
+    // table or left without a terminal line, which would print nothing.
+    #[test]
+    fn every_row_the_engine_says_plainly_has_a_terminal_line() {
+        assert_eq!(table().as_object().unwrap().keys().filter(|k| *k != "facts").count(), SECTIONS.len());
+        for (section, code) in [
+            ("chrome", "no-extension"),
+            ("chrome", "extension-offline"),
+            ("chrome", "site-not-allowed"),
+            ("chrome", "not-picked-up"),
+            ("ended", "protocol"),
+            ("answer", "answer-in-chrome"),
+            ("answer", "not-started"),
+            ("answer", "not-built"),
+        ] {
+            assert!(!said(section, code).is_empty(), "{section}.{code}");
         }
     }
 

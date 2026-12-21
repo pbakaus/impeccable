@@ -4346,8 +4346,9 @@ true) is called off at once with the install steps, `no-browser`, exit 2,
 before anything opens. A journey that failed
 `no-browser` with `why` prints why Chrome never took it in place of the
 general line: `no-extension` the install steps with the link,
-`extension-offline` that Chrome wasn't open, `site-not-allowed` the update
-link, `not-picked-up` that Chrome had it but didn't begin it. The service
+`extension-offline` that the extension didn't check in, with the fix for
+Chrome closed, the extension off or removed, and another account,
+`site-not-allowed` the update link, `not-picked-up` that Chrome had it but didn't begin it. The service
 ends a journey a command started that Chrome hasn't taken within five
 minutes (`failed`, `no-browser`, with `why`, exit 1). The command's own
 wait is five and a half minutes, so that ending comes first; when its own

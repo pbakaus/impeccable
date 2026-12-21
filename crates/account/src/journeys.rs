@@ -82,26 +82,22 @@ const MISSES: u32 = 5;
 /// How long `--pr` waits for a preview that isn't there yet.
 const PREVIEW_WAIT: Duration = Duration::from_secs(3 * 60);
 
-/// Where the Impeccable extension is installed and updated.
+/// Where the Impeccable extension is installed and updated: the tests' own
+/// copy, as the lines say it from the table's `store`.
+#[cfg(test)]
 macro_rules! store {
     () => {
         "https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf"
     };
 }
 /// No Impeccable extension set up in the person's Chrome: what to do, in order.
-const NO_EXTENSION: &str = concat!(
-    "Your Chrome doesn't have the Impeccable extension set up yet. Journeys need it. 1. Install it: ",
-    store!(),
-    " 2. Sign in to it with this same account. 3. Run this again."
-);
+fn no_extension() -> String {
+    lines::said("chrome", "no-extension")
+}
 /// An extension too old for the journey: what to do, in order.
-const OLD_EXTENSION: &str = concat!(
-    "Your Impeccable extension is too old for this journey. 1. Update it: ",
-    store!(),
-    " 2. Run this again."
-);
-/// Chrome was there once but isn't open now.
-const CHROME_CLOSED: &str = "Your Chrome wasn't open, so the journey didn't begin within five minutes and ended. Open Chrome, then run this again.";
+fn old_extension() -> String {
+    lines::said("ended", "protocol")
+}
 
 /// How long a sign-in answered from here may stand before it is asked again:
 /// the person may have pressed Enter before they had finished.
@@ -1130,7 +1126,7 @@ fn journey(
     if chrome && approve::no_extension(&started) {
         door.within(Duration::from_secs(3));
         ctx.cancelled = door.post(&format!("{JOURNEYS}/{id}/cancel"), json!({})).is_ok();
-        return Err(Stop::Said("no-browser", NO_EXTENSION.into()));
+        return Err(Stop::Said("no-browser", no_extension()));
     }
     // The persona the service named, the one it picked included; else the slug asked for.
     let picked = persona_of(&started).map(|(name, role)| named(&name, role.as_deref()));

@@ -1,8 +1,11 @@
 // What every door says when a journey is refused or ends early, keyed by the service's code: one row per code, one line
-// per door. `cli` is the terminal, `panel` the side panel, `mcp` the person's agent. A null line is a door that never
-// meets the code. `facts` names the shared facts every line of the row must state, as `{name}`. A `-no-page`,
-// `-no-step` or `-pr` key is the same door's line for when that value is missing or the start was by pull request.
-// `{name|fallback}` falls back when the door has no value for it.
+// per door. `refused` is a start refused, `ended` a journey that ended early, `chrome` why Chrome never took one that
+// ended `no-browser` (the service's `why`), and `answer` an answer that couldn't be used. `cli` is the terminal,
+// `panel` the side panel, `mcp` the person's agent. A null line is a door that never meets the code. `facts` names the
+// shared facts every line of the row must state, as `{name}`. A `-no-page`, `-no-step`, `-no-status` or `-pr` key is
+// the same door's line for when that value is missing or the start was by pull request; `mcp-repo`, `mcp-owner` and
+// `mcp-apps` are the agent's line when it has that value to name. `{name|fallback}` falls back when the door has no
+// value for it.
 //
 // Read by the engine (crates/account/src/journeys/lines.rs), the extension (walks/panel/copy.js) and the service, which
 // keeps a copy. Everything after `export default` is plain JSON, so all three parse it the same way: keep it that way.
@@ -32,7 +35,9 @@ export default {
     "no-access": {
       "cli": "You can't start journeys in {repo}. Ask someone with access to add you.",
       "panel": null,
-      "mcp": "The person can't start journeys there. Ask them to get someone with access to add them, or start it in their own space (leave out workspace and repo)."
+      "mcp": "The person can't start journeys there. Ask them to get someone with access to add them, or start it in their own space (leave out workspace and repo).",
+      "mcp-repo": "The person can't start journeys in {repo}. Ask them to get someone with access to add them, or start it in their own space (leave out workspace and repo).",
+      "note": "`mcp-repo` when the agent named the repository."
     },
     "no-github": {
       "cli": "This sign-in has no GitHub access to {repo|that repository}, so journeys can't reach it. 1. Run `{login}` and sign in with GitHub. 2. Run this again.",
@@ -48,12 +53,14 @@ export default {
     "no-repo": {
       "cli": "{repo} isn't connected to Impeccable yet. Run `{setup}` to set it up, then run this again.",
       "panel": "This persona’s repository isn’t connected any more. Pick another.",
-      "mcp": "That repository isn't connected to Impeccable. Ask the person to set it up with `npx impeccable`, or start it in their own space (leave out workspace and repo)."
+      "mcp": "{repo|That repository} isn't connected to Impeccable. Ask the person to set it up with `npx impeccable`, or start it in their own space (leave out workspace and repo)."
     },
     "no-app": {
       "cli": "{repo} has no app called {app}. Add --app <key>, the end of the app's address in Impeccable (…/apps/{repo-name}/<key>).",
       "panel": null,
-      "mcp": "That repository has no app by that name. Ask the person which one to use; apps lists them."
+      "mcp": "That repository has no app by that name. Ask the person which one to use; apps lists them.",
+      "mcp-apps": "{repo|That repository} has no app called {app}. Its apps are {apps}. Ask the person which one to use.",
+      "note": "`mcp-apps` when the service sent the repository's apps."
     },
     "no-cast": {
       "cli": "{app} has no personas yet, so there's no one to take the journey. Add personas to it in Impeccable first.",
@@ -133,7 +140,7 @@ export default {
       "cli": "That site is one of Impeccable's own, so a journey can't open it in your Chrome. Start the journey at another address of your app.",
       "panel": null,
       "mcp": null,
-      "note": "The agent's door refuses an answer for it, in journey.answer's own words."
+      "note": "The agent's door refuses an answer for it instead (`answer`)."
     },
     "no-terms": {
       "cli": "This workspace hasn't accepted Impeccable's terms yet. Ask an owner to accept them in Impeccable, then run this again.",
@@ -160,7 +167,9 @@ export default {
     "not-team": {
       "cli": "{owner}'s workspace doesn't include journeys. Ask an owner to add Team on its Plan page in Impeccable.",
       "panel": "Journeys in this workspace need Impeccable Team.",
-      "mcp": "This workspace's plan doesn't include journeys. An owner can add Team on its Plan page, or start it in their own space (leave out workspace and repo)."
+      "mcp": "This workspace's plan doesn't include journeys. An owner can add Team on its Plan page, or start it in their own space (leave out workspace and repo).",
+      "mcp-owner": "{owner}'s workspace plan doesn't include journeys. An owner can add Team on its Plan page, or start it in their own space (leave out workspace and repo).",
+      "note": "`mcp-owner` when the agent's door knows whose workspace it is."
     },
     "not-pro": {
       "facts": ["trial"],
@@ -183,6 +192,18 @@ export default {
       "panel": "Couldn’t start it on our side. Try again in a minute.",
       "mcp": "Impeccable couldn't start the journey just now. Try again in a minute.",
       "note": "The terminal meets it when the cast can't be read just now, so it says so."
+    },
+    "busy": {
+      "cli": null,
+      "panel": "A journey is already running. Wait for it to finish.",
+      "mcp": null,
+      "note": "Sent only to the side panel's own start."
+    },
+    "no-plan": {
+      "cli": null,
+      "panel": "Couldn’t make a plan. Try again.",
+      "mcp": null,
+      "note": "The side panel's own, when Impeccable couldn't write the plan it asked for (a 502)."
     },
     "no-credits": {
       "cli": "This month's journey credits are used up. Buy more on the Plan page in Impeccable, then run this again.",
@@ -341,9 +362,9 @@ export default {
     "held-too-long": {
       "facts": ["held-wait", "no-credit"],
       "cli": "The journey waited on you for over {held-wait} in all, so it ended. {no-credit} Run this again when you're ready.",
-      "panel": null,
+      "panel": "The journey waited on you for over {held-wait} in all, so it ended. {no-credit}",
       "mcp": "The journey waited on the person for over {held-wait} in all, so it ended. {no-credit} Start it again when they're ready.",
-      "note": "The panel never hears this code yet: its walk ends as a dropped connection."
+      "note": "The panel has its line, but never hears this code yet: its walk ends as a dropped connection."
     },
     "unanswered": {
       "facts": ["no-credit"],
@@ -401,6 +422,78 @@ export default {
       "panel": null,
       "mcp": null,
       "note": "Sent by older services only."
+    }
+  },
+  "chrome": {
+    "no-extension": {
+      "facts": ["store"],
+      "cli": "Your Chrome doesn't have the Impeccable extension set up yet. Journeys need it. 1. Install it: {store} 2. Sign in to it with this same account. 3. Run this again.",
+      "panel": null,
+      "mcp": "The person's Chrome doesn't have the Impeccable extension set up. Ask the person to: 1. Install it: {store} 2. Sign in to it with this same account. 3. Ask you again."
+    },
+    "extension-offline": {
+      "facts": ["chrome-wait"],
+      "cli": "Your Impeccable extension didn't check in from Chrome within {chrome-wait}, so the journey didn't begin and ended. Chrome may be closed, or the extension turned off, removed, or signed in with another account. 1. Open Chrome. 2. Check Impeccable is installed and on at chrome://extensions. 3. Check it's signed in with this same account. 4. Run this again.",
+      "panel": null,
+      "mcp": "The journey didn't begin in the person's Chrome within {chrome-wait}, so it ended. Ask the person to open Chrome, and check Impeccable is installed and on at chrome://extensions and signed in with this same account, then start it again.",
+      "note": "The service can't tell Chrome closed from the extension turned off, removed, or signed in with another account, so the line names the fix for each."
+    },
+    "site-not-allowed": {
+      "cli": "Your Impeccable extension is too old for this journey. 1. Update it: {store} 2. Run this again.",
+      "panel": null,
+      "mcp": "Their extension asked them about the site in Chrome and nobody answered. Start it again with journey.start.",
+      "note": "The doors read it differently: to the terminal it is an extension too old for a journey asked for from there, to the agent's door a question about the site that nobody answered in Chrome."
+    },
+    "not-picked-up": {
+      "facts": ["chrome-wait"],
+      "cli": "Your Chrome had the journey but didn't begin it within {chrome-wait}, so it ended. Check it isn't busy with another journey, then run this again.",
+      "panel": null,
+      "mcp": "The person's Chrome had the journey but didn't begin it within {chrome-wait}, so it ended. Ask the person to check Chrome isn't busy with another journey, then start it again."
+    }
+  },
+  "answer": {
+    "nothing-needed": {
+      "cli": "That journey isn't waiting on you: it has started, ended, or was answered already. See where it stands with `{status}`.",
+      "panel": null,
+      "mcp": "That journey isn't waiting for that now. Call journey.status to see what it needs, if anything."
+    },
+    "ended": {
+      "cli": "Too late: the journey had already {how|ended}, so the answer wasn't used. See how it went with `{status}`.",
+      "cli-no-status": "Too late: the journey had already {how|ended}, so the answer wasn't used.",
+      "panel": null,
+      "mcp": "That journey had already ended, so the answer wasn't used.",
+      "note": "The service says `nothing-needed`; a door that reads the journey again and finds it over says this. The agent's line goes on with how it ended, as journey.status says it."
+    },
+    "bad-request": {
+      "cli": "Impeccable couldn't take that answer. Check the command and try again.",
+      "panel": null,
+      "mcp": "Give id and answer: yes, no or continue, with q (needs.q) for a question asked mid-walk."
+    },
+    "question-changed": {
+      "cli": "The journey moved on to another question, so that answer wasn't used.",
+      "panel": null,
+      "mcp": "That question isn't the one waiting now, so nothing was kept. needs says what waits now, if anything: ask the person about that one."
+    },
+    "answer-in-chrome": {
+      "cli": "This question can't be answered from here. Answer it in the Impeccable side panel in Chrome.",
+      "panel": null,
+      "mcp": "Nothing was kept. This Yes/No can only be answered in Chrome's side panel with their version of the extension. Ask the person to answer it there (or update the Impeccable extension), then call journey.status again."
+    },
+    "own-site": {
+      "cli": null,
+      "panel": null,
+      "mcp": "That page is one of Impeccable's own, which Chrome never starts by itself, so it can't be allowed."
+    },
+    "not-started": {
+      "cli": "That didn't go through. Try again in a minute.",
+      "panel": null,
+      "mcp": "That didn't go through just now. Try again in a minute."
+    },
+    "not-built": {
+      "cli": "Impeccable can't take answers from the terminal yet. Answer in Chrome, on the journey's page.",
+      "panel": null,
+      "mcp": null,
+      "note": "The terminal's own, when the service has no answer route."
     }
   }
 };
