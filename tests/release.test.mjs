@@ -810,6 +810,25 @@ describe('loop-fallback-matrix helpers', async () => {
     });
     assert.equal(macMissing.ok, false);
   });
+
+  it('seeds matching OAuth subject on both state.json and uploads.json', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-matrix-seed-'));
+    try {
+      const issuer = 'http://127.0.0.1:49999';
+      matrix.seedSignedInHome(home, issuer, { critiquesUploadOn: true, withTasteScope: true });
+      const accountRoot = path.join(home, 'account');
+      const [digestDir] = fs.readdirSync(accountRoot);
+      assert.ok(digestDir, 'expected seeded account directory');
+      const state = JSON.parse(fs.readFileSync(path.join(accountRoot, digestDir, 'state.json'), 'utf8'));
+      const uploads = JSON.parse(fs.readFileSync(path.join(accountRoot, digestDir, 'uploads.json'), 'utf8'));
+      assert.equal(typeof state.subject, 'string');
+      assert.ok(state.subject.length > 0 && !/\s/.test(state.subject));
+      assert.equal(uploads.subject, state.subject);
+      assert.deepEqual(uploads.on, ['setup', 'critiques']);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('release.mjs engine source paths', () => {
