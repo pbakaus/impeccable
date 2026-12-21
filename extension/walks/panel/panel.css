@@ -254,10 +254,14 @@ b { font-weight: 500; }
 .walk-head .hd { font-size: 42px; }
 .ask, .held { flex: none; display: flex; flex-direction: column; gap: 16px; margin-top: 20px; padding: 18px; border-radius: 16px; background: var(--paper-raised); box-shadow: var(--edge); text-align: center; text-wrap: balance; }
 .ask-what { font-size: 17px; font-weight: 600; line-height: 24px; color: var(--ink); overflow-wrap: anywhere; }
+/* What a step that can't be undone does: under the step on the plan, under the question when asked. */
+.undone { display: block; font-size: 13px; font-weight: 400; line-height: 18px; color: var(--muted); }
+.ask .undone { margin-top: -10px; }
 .status { font-size: 14px; line-height: 1.45; color: var(--ink); }
 .held .status:first-child { font-size: 15px; font-weight: 500; line-height: 22px; }
 .held .btn { height: 44px; border-radius: 12px; font-size: 15px; }
 .ask .btn-ghost { margin: -6px 0 -8px; }
+.ask-left { margin-top: -6px; font-size: 13px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sofar { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; margin-top: 24px; }
 /* A walk fills the panel exactly: the header and Stop stay put, and only the steps scroll. */
 #app.screen-walking { height: 100%; min-height: 0; }

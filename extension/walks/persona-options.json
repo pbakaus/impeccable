@@ -1,0 +1,6 @@
+{
+  "devices": ["desktop", "tablet", "mobile"],
+  "sees": ["normal", "older-eyes", "colour-blind"],
+  "disabilities": ["low-vision", "blind", "colour-blind", "motor", "hearing", "cognitive", "dyslexia"],
+  "aliases": { "phone": "mobile", "older": "older-eyes" }
+}

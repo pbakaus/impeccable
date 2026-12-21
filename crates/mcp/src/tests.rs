@@ -21,6 +21,10 @@ impl Upstream for Script {
         *self.signed.lock().unwrap() += 1;
         self.sign_in.clone()
     }
+    // A sign-in the machine had, which the service refuses: the one a held call renews.
+    fn signed_in_as(&self) -> Option<u64> {
+        Some(1)
+    }
 }
 
 impl Script {
@@ -123,6 +127,44 @@ fn signs_in_from_its_tool_and_says_the_tools_changed() {
     assert_eq!(frames[1]["method"], "notifications/tools/list_changed");
     assert_eq!(frames[2]["id"], 3);
     assert_eq!(frames[2]["result"]["isError"], Value::Null);
+}
+
+/// A machine that never signed in: the service refuses every call, and a sign-in started for a call is the failure.
+/// The field says whether a browser can open here.
+struct NeverSignedIn(bool);
+impl Upstream for NeverSignedIn {
+    fn call(&self, _: &Value) -> Result<Value, Failure> {
+        Err(Failure::Auth)
+    }
+    fn sign_in(&self) -> Result<(), String> {
+        panic!("a call opened the browser on a machine that is not signed in");
+    }
+    fn browser(&self) -> bool {
+        self.0
+    }
+}
+
+// Catches a call on a machine that is not signed in, a tool the signed-out list hides included, opening the browser
+// and holding the agent on "Waiting for you to approve": it answers at once and names the sign-in tool, or where no
+// browser can open (SSH), the login command, since the sign-in tool can't open one either. A sign-in the machine had
+// still renews (`signs_in_once_and_retries_a_call_the_sign_in_blocked`).
+#[test]
+fn a_signed_out_call_answers_at_once_and_opens_nothing() {
+    assert!(NOT_SIGNED_IN.contains(SIGN_IN_TOOL));
+    for (browser, line) in [(true, NOT_SIGNED_IN), (false, NO_BROWSER)] {
+        for tool in ["setup.status", "journey.start"] {
+            let ask = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": tool, "arguments": {}, "_meta": { "progressToken": "p1" } } });
+            // A sign-in started anyway panics its thread: the call then runs out its second and says so.
+            let limits = Limits { call: Duration::from_secs(1), hold: Duration::from_secs(1), ..Limits::default() };
+            let started = Instant::now();
+            let (frames, err) = talk_with(&[ask], Arc::new(NeverSignedIn(browser)), limits);
+            assert!(started.elapsed() < Duration::from_millis(900), "{tool}: {:?}", started.elapsed());
+            assert_eq!(frames.len(), 1, "{tool}: {frames:?}");
+            assert_eq!((frames[0]["id"].as_u64(), frames[0]["result"]["isError"].as_bool()), (Some(7), Some(true)), "{tool}");
+            assert_eq!(frames[0]["result"]["content"][0]["text"], line, "{tool}");
+            assert!(!err.contains(WAITING), "{tool}: {err}");
+        }
+    }
 }
 
 // Catches a failure that is not about the sign-in opening the browser.
@@ -323,6 +365,9 @@ impl Upstream for HeldUpload {
     fn upload(&self, _: &str, _: &str, _: &[u8]) -> Result<(), String> {
         std::thread::sleep(self.upload);
         Ok(())
+    }
+    fn signed_in_as(&self) -> Option<u64> {
+        Some(1)
     }
 }
 

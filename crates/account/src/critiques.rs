@@ -603,7 +603,7 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         Err(ApiError::Status { status: 413, .. }) => {
             not_saved("the report is too large for Impeccable to accept; it is saved locally.")
         }
-        Err(ApiError::Status { status: 400, code, field }) => {
+        Err(ApiError::Status { status: 400, code, field, .. }) => {
             let detail = match (code.as_deref(), field.as_deref()) {
                 (Some(c), Some(f)) => format!("{c}: {f}"),
                 (None, Some(f)) => format!("field: {f}"),
