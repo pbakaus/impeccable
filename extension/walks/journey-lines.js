@@ -47,7 +47,7 @@ export default {
     },
     "no-repo": {
       "cli": "{repo} isn't connected to Impeccable yet. Run `{setup}` to set it up, then run this again.",
-      "panel": "This persona’s repository isn’t connected to Impeccable any more. Pick another.",
+      "panel": "This persona’s repository isn’t connected any more. Pick another.",
       "mcp": "That repository isn't connected to Impeccable. Ask the person to set it up with `npx impeccable`, or start it in their own space (leave out workspace and repo)."
     },
     "no-app": {
@@ -159,7 +159,7 @@ export default {
     },
     "not-team": {
       "cli": "{owner}'s workspace doesn't include journeys. Ask an owner to add Team on its Plan page in Impeccable.",
-      "panel": "This workspace’s plan doesn’t include journeys. Ask an owner to add Team on its Plan page in Impeccable.",
+      "panel": "Journeys in this workspace need Impeccable Team.",
       "mcp": "This workspace's plan doesn't include journeys. An owner can add Team on its Plan page, or start it in their own space (leave out workspace and repo)."
     },
     "not-pro": {
@@ -180,7 +180,7 @@ export default {
     },
     "not-started": {
       "cli": "Impeccable is still reading {app}'s personas. Try again in a minute.",
-      "panel": "Impeccable couldn’t start the journey just now. Try again in a minute.",
+      "panel": "Couldn’t start it on our side. Try again in a minute.",
       "mcp": "Impeccable couldn't start the journey just now. Try again in a minute.",
       "note": "The terminal meets it when the cast can't be read just now, so it says so."
     },
@@ -192,7 +192,7 @@ export default {
     "wallet-frozen": {
       "cli": "Journeys are paused because of a payment hold on this account. Email support@impeccable.style to sort it out.",
       "panel": null,
-      "mcp": "Journeys are paused because of a payment hold on this account. Ask the person to email support@impeccable.style to sort it out."
+      "mcp": "Journeys are paused because of a payment hold on this account. Email support@impeccable.style to resolve it."
     },
     "seat-held": {
       "cli": "You're waiting for a Team seat, so nothing started. Ask an owner to sort it out on the Plan page in Impeccable.",
@@ -299,7 +299,7 @@ export default {
     },
     "tab-closed": {
       "cli": "The journey's tab was closed, so it stopped. Leave the tab open, then run this again.",
-      "panel": "The journey’s tab was closed, so it stopped.",
+      "panel": "The tab was closed.",
       "mcp": "The journey's tab was closed, so it stopped. Ask the person to leave the tab open, then start it again."
     },
     "debugger-busy": {
@@ -335,7 +335,7 @@ export default {
     "left-site": {
       "cli": "Partway through, your page sent the journey to another website, so it stopped there. See where: {page}",
       "cli-no-page": "Partway through, your page sent the journey to another website, so it stopped there.",
-      "panel": "Partway through, your page sent the journey away from {host|the allowed address}, so it stopped there.",
+      "panel": "The page left {host|the allowed address}.",
       "mcp": "Partway through, the page sent the journey to another website, so it stopped there. Its steps are at {page}"
     },
     "held-too-long": {
@@ -388,8 +388,8 @@ export default {
     },
     "switched-off": {
       "cli": "Journeys were switched off for this workspace, so this one stopped. Nothing after that was run.",
-      "panel": "Journeys were switched off for this workspace, so this one stopped.",
-      "mcp": "Journeys were switched off for this workspace, so this one stopped. Nothing after that was run."
+      "panel": "Journeys were switched off, so this one stopped.",
+      "mcp": "Journeys were switched off under it, so it stopped."
     },
     "busy": {
       "cli": "Impeccable was too busy to start the journey. Run it again in a few minutes.",
