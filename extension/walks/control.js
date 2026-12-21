@@ -221,13 +221,20 @@ export function withdrawJourney() {
 /**
  * The question for a submit the server did not mark, cut once, so the panel shows just what the server is told (it keeps
  * a question of one line and at most 300 characters as it is, and words a longer one its own way, which no answer
- * matches): one line, the page's label shortened to what the panel shows.
+ * matches): one line, the page's label shortened to what the panel shows. The `item` the server says the persona
+ * clicked for ("Delete next to Calathea") follows the label, as the server words its own question, when it says more
+ * than the label does; it gives way first when the line runs long.
  */
-function submitAsk(label) {
-  const line = String(label).replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+function submitAsk(label, item) {
+  const oneLine = (s) => String(s).replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  const cut = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+  const line = oneLine(label);
   const what = `Submit "${line}"`;
+  const aim = typeof item === 'string' ? oneLine(item) : '';
+  const room = ASK_SHOWN - what.length - 3;
+  if (aim && aim.toLowerCase() !== line.toLowerCase() && room > 1) return `${what} (${aim.length <= room ? aim : `${cut(aim, room - 1)}…`})`;
   if (what.length <= ASK_SHOWN) return what;
-  return `Submit "${line.slice(0, ASK_SHOWN - 11).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…"`;
+  return `Submit "${cut(line, ASK_SHOWN - 11)}…"`;
 }
 
 /** A click or key the server marked (`ask`: delete, pay or send, and its `q`) is done only once the person says yes to it. */
@@ -278,7 +285,7 @@ for (const [name, run] of Object.entries(ops)) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control), q: askId() }, false];
+          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control, req?.item), q: askId() }, false];
           continue;
         }
         if (!agreed) {
