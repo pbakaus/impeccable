@@ -54,6 +54,20 @@ export const MOODS = ['neutral', 'curious', 'confident', 'confused', 'frustrated
 const atSignIn = (view) => view.state === 'paused' && view.held === 'sign-in';
 
 /**
+ * A finished walk's issues, and apart from them why it ended partway (`stop`): the server's `outcome.stop`, or one it marks
+ * `stop`, or else a first issue of an unfinished walk saying the persona left or ran out of time. The reason is never
+ * counted, so the panel counts the list the terminal counts.
+ */
+function issuesApart(outcome) {
+  const issue = (one) => ({ step: Number(one.step) || 0, page: text(one.page, 200), what: text(one.what, 400), said: text(one.said, 400) });
+  const all = (Array.isArray(outcome.issues) ? outcome.issues : []).slice(0, 50);
+  if (outcome.stop && typeof outcome.stop === 'object') return { issues: all.map(issue), stop: issue(outcome.stop) };
+  const first = all[0];
+  const why = first && (first.stop === true || (outcome.finished !== true && /^(Left: |Ran out of time)/.test(String(first.what ?? ''))));
+  return { issues: (why ? all.slice(1) : all).map(issue), stop: why ? issue(first) : null };
+}
+
+/**
  * A question stands only while the walk is walking: a pause, a take-over or an end takes it away unanswered. A write
  * held at a sign-in pause (`withheld`), or its page pictured (`pictured`), is told only while that pause lasts.
  */
@@ -116,7 +130,7 @@ function step(view, action) {
     // The walk asks the person before it goes on: one question at a time.
     case 'ask':
       if (!(view.state === 'walking' || (view.state === 'waiting' && action.ask?.kind === 'site')) || view.ask || !ASKS.includes(action.ask?.kind)) return view;
-      return { ...view, ask: { kind: action.ask.kind, what: text(action.ask.what, ASK_SHOWN) } };
+      return { ...view, ask: { kind: action.ask.kind, what: text(action.ask.what, ASK_SHOWN), ...(Number.isFinite(action.ask.until) ? { until: action.ask.until } : {}) } };
     case 'answer': return view.ask ? { ...view, ask: null } : view;
     // Nobody answered a deed's question in time: the server ends the walk ('fail').
     case 'unanswered': return ON_TAB.includes(view.state) ? { ...view, unanswered: true } : view;
@@ -144,7 +158,7 @@ function step(view, action) {
         outcome: {
           finished: outcome.finished === true,
           steps: typeof outcome.steps === 'number' ? outcome.steps : view.steps.length,
-          issues: (Array.isArray(outcome.issues) ? outcome.issues : []).slice(0, 50).map((issue) => ({ step: Number(issue.step) || 0, page: text(issue.page, 200), what: text(issue.what, 400), said: text(issue.said, 400) })),
+          ...issuesApart(outcome),
           replayUrl: typeof action.replayUrl === 'string' ? action.replayUrl : null,
           // The journey's time limit ended it before it got there.
           ...(outcome.outOfTime === true && outcome.finished !== true ? { outOfTime: true } : {}),

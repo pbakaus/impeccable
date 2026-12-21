@@ -36,7 +36,7 @@ fn platform_refuses_non_macos() {
     let closed = run_inner(&["install".into()], &io, "", "linux").unwrap_err();
     assert_eq!(
         closed,
-        "Impeccable Loop is only available on macOS.\nYour agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`."
+        "Impeccable Loop is only available on macOS.\nYour agents can still use Impeccable's tools here: `npx impeccable@latest loop connect --mcp-only`."
     );
     for word in ["Loop page", "sign", "account", "app.impeccable"] {
         assert!(!closed.to_lowercase().contains(&word.to_lowercase()), "{word}: {closed}");
@@ -64,7 +64,7 @@ fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
     // Production's account: the Loop page's address comes from its app.
     assert_eq!(
         run_inner(&["install".into()], &io, "", "windows").unwrap_err(),
-        "Impeccable Loop is only available on macOS.\nYour agents can still ask you questions here, and you answer them on your Loop page (https://app.impeccable.style/app/-/loop): `npx impeccable loop connect --mcp-only`."
+        "Impeccable Loop is only available on macOS.\nYour agents can still ask you questions here, and you answer them on your Loop page (https://app.impeccable.style/app/-/loop): `npx impeccable@latest loop connect --mcp-only`."
     );
     // Catches (REN-2886, #1832 review) `loop connect` and `loop status` off macOS stopping at "only available on
     // macOS" with no way on, through the same entry point people run (`run` handles connect before `run_inner`).
@@ -114,7 +114,7 @@ fn off_macos_points_at_the_mcp_server_only_while_sign_in_is_offered() {
     let (closed, closed_home) = offer_io("closed-json", false);
     assert_eq!(
         json_error(&closed, &closed_home, &["connect", "--json"]),
-        "Impeccable Loop is only available on macOS.\nYour agents can still use Impeccable's tools here: `npx impeccable loop connect --mcp-only`."
+        "Impeccable Loop is only available on macOS.\nYour agents can still use Impeccable's tools here: `npx impeccable@latest loop connect --mcp-only`."
     );
     let _ = fs::remove_dir_all(&closed_home);
 }
@@ -1208,7 +1208,7 @@ mod mac {
         io.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), sys_apps.to_string_lossy().into_owned());
         let err = run_inner(&args("install"), &io, &unmatched_pin("1.0.0"), "macos").unwrap_err();
         fs::set_permissions(&sys_apps, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(err.contains("permission denied") && err.contains("Delete") && err.contains("Finder") && err.contains("npx impeccable loop install"), "{err}");
+        assert!(err.contains("permission denied") && err.contains("Delete") && err.contains("Finder") && err.contains("npx impeccable@latest loop install"), "{err}");
         assert!(!err.contains("download failed") && !err.to_lowercase().contains("sudo"), "{err}");
         assert_eq!(snapshot(&sys_apps), before);
         assert!(crate::loop_connect::blocked(&hook(&app)));
@@ -1258,7 +1258,7 @@ mod mac {
         process.wait().unwrap();
         let err = result.unwrap_err();
         assert!(still_running, "the Loop that didn't quit is left running");
-        assert_eq!(err, "Impeccable Loop didn't quit. Quit it yourself, then run npx impeccable loop install again.");
+        assert_eq!(err, "Impeccable Loop didn't quit. Quit it yourself, then run npx impeccable@latest loop install again.");
         assert_eq!(snapshot(&apps), before);
         assert!(crate::loop_connect::blocked(&hook(&apps.join(APP))));
     }
@@ -1293,7 +1293,7 @@ mod mac {
         let mut update_io = io(&home, NO_SERVER);
         update_io.env.insert("IMPECCABLE_TEST_SYSTEM_APPS".into(), sys_apps.to_string_lossy().into_owned());
         let err = run_inner(&args("update"), &update_io, &unmatched_pin("1.0.0"), "macos").unwrap_err();
-        assert!(err.contains("two copies") && err.contains("npx impeccable loop update") && !err.contains("blocking"), "{err}");
+        assert!(err.contains("two copies") && err.contains("npx impeccable@latest loop update") && !err.contains("blocking"), "{err}");
         assert!(err.contains(&user_app.display().to_string()) && err.contains(&sys_app.display().to_string()), "{err}");
         // A healthy copy in /Applications: install says it is installed and never puts a second one in ~/Applications.
         let _ = fs::remove_dir_all(&home);
@@ -1323,13 +1323,13 @@ fn after_install_never_connects_unasked_when_no_person_is_there() {
     assert_eq!(after_install(&mut io, false, crate::loop_connect::Taste::Ask), 0);
     assert_eq!(
         String::from_utf8_lossy(&cap.stdout.borrow()),
-        "Next: npx impeccable loop connect, so your agents bring their questions to Loop.\n"
+        "Next: npx impeccable@latest loop connect, so your agents bring their questions to Loop.\n"
     );
     assert!(!home.join(".claude").exists() && !home.join(".codex").exists());
     // --connect tries at once, and a failure names how to finish (no Loop app in this home).
     assert_eq!(after_install(&mut io, true, crate::loop_connect::Taste::Ask), 1);
     let err = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
-    assert!(err.ends_with("Loop is installed. Run npx impeccable loop connect again once that is sorted.\n"), "{err}");
+    assert!(err.ends_with("Loop is installed. Run npx impeccable@latest loop connect again once that is sorted.\n"), "{err}");
 }
 
 #[cfg(target_os = "macos")]
