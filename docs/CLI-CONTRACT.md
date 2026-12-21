@@ -4430,6 +4430,13 @@ mode prints once that Chrome is still busy and the journey starts when it is
 free (nothing with `--json`). Without `allowed` the command's own wait runs
 as above, whatever `chrome` says.
 
+While a journey waits for Chrome to begin it, the service may send
+`chromeUntil`, when it ends if Chrome hasn't (an ISO time). The start's
+lines and `journeys status` then say the time left from it ("About 4
+minutes left for Chrome to begin it."; "Less than a minute" under one), and
+`--json` (with `--detach`, or from `status`) carries `chromeUntil` as sent.
+None is said once it is past, or from a service that sends none.
+
 `--pr`: a start refused `no-preview` is asked again (after 2 s, then
 doubling to every 15 s) for up to 3 minutes, with progress on stderr; a
 retry starts only with at least 5 seconds left and never runs past the 3
@@ -4466,7 +4473,7 @@ sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
 refused?, ...}]`); then every other field of the status answer under its own
 name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer
 service adds reaches a script without a new CLI); `{id, state, device, page}`
-for `--detach` (with `needs` and `chrome` when sent); `{id, state, steps,
+for `--detach` (with `needs`, `chrome` and `chromeUntil` when sent); `{id, state, steps,
 issues, transcript, device, page, needs?, chrome?}` for a journey still
 going or waiting on the person; `{state: "needs_confirm", plan}` for a plan
 that waits for a yes; the service's answer as sent for `journeys answer`; `{journeys: [...]}` for several devices; the service's
@@ -4513,7 +4520,7 @@ Requests, all on the account service with the CLI grant:
   plan, question?, q?, step?, ask?, origin?, remote?, plan?, since, until?}`
   (`q`: the service's name for the Yes or No a journey stands on, sent back
   with its answer),
-  `chrome: {connected, seenAt, grants}`, `allowed`, `why`, `verdict`,
+  `chrome: {connected, seenAt, grants}`, `chromeUntil`, `allowed`, `why`, `verdict`,
   `scores`, `satisfaction`, `wouldReturn`, `moments`; with `?detail=1`, each
   step's `still`, `afterStill` and the replay's other step fields, `map`,
   `viewport`, `notes` and `more`. The start answer may carry `needs`,

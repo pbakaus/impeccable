@@ -935,6 +935,28 @@ fn a_journey_waiting_on_the_person_says_the_time_left_from_the_service() {
     }
 }
 
+#[test]
+fn a_journey_waiting_for_chrome_says_how_long_chrome_has_left_to_begin_it() {
+    // Catches: no time left while the journey waits for Chrome, a deadline dropped from --json, and a line made up when
+    // the service sends none (an older one).
+    let (fake, env) = signed_in("journeys-chrome-left");
+    let in_four_minutes = impeccable_context::util::iso_from_ms(impeccable_context::util::now_ms() + 240_000.0);
+    for until in [Some(in_four_minutes), None] {
+        let mut status = json!({ "id": "j1", "state": "waiting_for_browser", "device": "desktop", "error": null, "outcome": null, "steps": [],
+            "chrome": { "connected": true, "seenAt": "2026-12-14T11:31:32.000Z", "grants": true } });
+        if let Some(until) = &until {
+            status["chromeUntil"] = json!(until);
+        }
+        answer(&fake, "GET", ONE, 200, status);
+        let out = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert_eq!(out.status.code(), Some(3), "{said}");
+        assert_eq!(said.contains("About 4 minutes left for Chrome to begin it."), until.is_some(), "{said}");
+        let json = stdout_json(&impeccable(&env, &["journeys", "status", "j1", "--json"]).output().unwrap());
+        assert_eq!(json["chromeUntil"].as_str(), until.as_deref());
+    }
+}
+
 /// A journey in Chrome that hasn't started, waiting on the person for `needs`, with Chrome's state.
 fn waiting(needs: Value) -> Value {
     json!({

@@ -1679,19 +1679,21 @@ function question() {
     return el('div', { class: 'ask', role: 'alertdialog', 'aria-label': COPY.ask.site(name(), view.ask.what), 'data-kind': 'site' },
       el('p', { class: 'ask-what', text: COPY.ask.site(name(), view.ask.what) }),
       el('div', { class: 'pair' }, button('once', COPY.ask.once), button('always', COPY.ask.always, 'gold')),
-      button('no', COPY.ask.notNow, 'ghost'));
+      button('no', COPY.ask.notNow, 'ghost'), timeLeft(view.ask.until));
   }
   const line = view.ask.kind === 'go' ? COPY.ask.go(name(), view.ask.what) : view.ask.what;
   return el('div', { class: 'ask', role: 'alertdialog', 'aria-label': COPY.ask.title, 'data-kind': view.ask.kind },
     el('p', { class: 'ask-what', text: line }),
     view.ask.kind === 'go' ? null : el('p', { class: 'undone', text: COPY.plan.undone(view.ask.kind) }),
     el('div', { class: 'pair' }, button('no', COPY.ask.no), button('yes', COPY.ask.yes, 'gold')),
-    Number.isFinite(view.ask.until) ? el('p', { class: 'ask-left', 'data-act': 'ask-left', text: COPY.ask.left(view.ask.until - Date.now()) }) : null,
+    timeLeft(view.ask.until),
   );
 }
-/** While a question with a deadline stands, the panel draws again every so often so its time left counts down. */
+/** The time left until `until`, from the deadline the server or the walk set; nothing without one, or once it's past. */
+const timeLeft = (until) => (Number.isFinite(until) && until > Date.now() ? el('p', { class: 'ask-left', 'data-act': 'ask-left', text: COPY.ask.left(until - Date.now()) }) : null);
+/** While a question or a sign-in with a deadline stands, the panel draws again every so often so its time left counts down. */
 let askTick = null;
-const tickAsk = () => { if (askTick === null && Number.isFinite(view.ask?.until)) askTick = setTimeout(() => { askTick = null; render(); }, 15_000); };
+const tickAsk = () => { if (askTick === null && (Number.isFinite(view.ask?.until) || Number.isFinite(view.heldUntil))) askTick = setTimeout(() => { askTick = null; render(); }, 15_000); };
 
 /** A walk that paused itself (a sign-in) or was held goes on only by the person's word. */
 function held() {
@@ -1701,7 +1703,7 @@ function held() {
     const go = view.held === 'sign-in' ? COPY.controls.signedIn : COPY.controls.resume;
     return el('div', { class: 'held' }, el('p', { class: 'status', role: 'status', text: view.held === 'sign-in' ? (view.pictured ? COPY.signInPictured : COPY.signIn) : COPY.paused.line(name()) }),
       view.withheld ? el('p', { class: 'status', role: 'status', 'data-hint': 'stop-and-restart', text: COPY.signInHeld }) : null,
-      why(go), button('resume', go, 'gold'));
+      why(go), button('resume', go, 'gold'), view.held === 'sign-in' ? timeLeft(view.heldUntil) : null);
   }
   if (view.state === 'takeover') return el('div', { class: 'held' }, el('p', { class: 'status', role: 'status', text: COPY.takeover.line(name()) }), why(COPY.controls.handback), button('handback', COPY.controls.handback, 'gold'));
   return null;
