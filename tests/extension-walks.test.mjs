@@ -3863,16 +3863,20 @@ describe('walk worker', () => {
       const hitAs = (from, to) => () => { answers['DOM.getNodeForLocation'] = (p) => (p.x === from ? { backendNodeId: to, frameId: 'main' } : hits(p)); return () => { answers['DOM.getNodeForLocation'] = hits; }; };
       assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, hitAs(17, 18)), HELD, 'the other like button in a box');
       assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, () => undefined), DONE, 'the same button in a box');
-      // A row whose times and counts move by themselves is the same row on the same node; another node whose row differs
-      // only there is another item.
-      const fern = (when) => node('li', `Fern\nwatered ${when}\n5 likes (2)\nEdit Delete`, {}, null, false);
+      // A row whose relative times and counts move by themselves is the same row on the same node; another node whose row
+      // differs only there is another item, and so is the same node whose clock time, duration or bare number changed.
+      const fern = (when) => node('li', `Fern\nwatered ${when}\n5 likes\nEdit Delete`, {}, null, false);
       const fernRow = fern('3 min ago');
       at[19] = node('button', 'Delete', { type: 'button' }, node('div', 'Edit Delete', {}, fernRow, false));
-      at[20] = node('button', 'Delete', { type: 'button' }, node('div', 'Edit Delete', {}, fern('12:04 PM'), false));
-      const tick = () => { Object.assign(fernRow, { innerText: 'Fern\nwatered 4 min ago\n6 likes (3)\nEdit Delete', textContent: 'Fern watered 4 min ago 6 likes (3) Edit Delete' }); };
+      at[20] = node('button', 'Delete', { type: 'button' }, node('div', 'Edit Delete', {}, fern('9 min ago'), false));
+      const says = (text) => () => { Object.assign(fernRow, { innerText: text, textContent: text }); };
+      const tick = says('Fern\nwatered 4 min ago\n6 likes\nEdit Delete');
       assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1, item: 'Delete next to Fern' }, tick), DONE, 'a time and a count ticked');
       assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1, item: 'Delete next to Fern' }, hitAs(19, 20)), HELD, 'another Fern, its time apart');
-      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1 }, () => { Object.assign(fernRow, { innerText: 'Fern\nwatered 4 min ago\nsold out\nEdit Delete', textContent: '' }); }), HELD, 'words changed, not a time');
+      for (const [from, to] of [['watered 4 min ago', 'sold out'], ['10:30', '11:00'], ['3 days', '7 days'], ['report (1).pdf', 'report (2).pdf'], ['today', 'yesterday']]) {
+        says(`Fern\n${from}\nEdit Delete`)();
+        assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1 }, says(`Fern\n${to}\nEdit Delete`)), HELD, `${from} to ${to}`);
+      }
       assert.deepEqual((await tried('mouse', { action: 'click', x: 12, y: 1 })).asked, ['send', true], 'a submit in a component, in a form that posts');
       // A plain button inside a component that is a switch presses the switch (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 13, y: 1 })).asked?.[0], 'send', 'a button inside a switch component');

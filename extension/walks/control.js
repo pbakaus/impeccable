@@ -258,8 +258,11 @@ function itemIn(item, said, row) {
   return found === 0 && RISKY.test(said) ? false : undefined;
 }
 
-/** What a row says by itself as time goes by: a time ("3 min ago", "12:04", "yesterday") or a count ("5 likes", "(3)"). */
-const TICKS = /\b(?:a few|an?|\d+)\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|mo|mos|months?|y|yrs?|years?)\b(?:\s+ago)?|\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\b\.?)?|\b(?:just now|moments ago|now|today|yesterday)\b|\b\d[\d,.]*\s*[km]?\s*(?:likes?|views?|comments?|repl(?:y|ies)|reactions?|shares?|reposts?|votes?|points?|unread|new|notifications?|messages?|followers?|stars?|downloads?|online)\b|\(\d+\+?\)/gi;
+/**
+ * What a row says by itself as time goes by: a relative time ("3 min ago", "just now") or a count with its noun
+ * ("5 likes"). Never a clock time, a date, a bare duration or a bare number, which name an item as often as they tick.
+ */
+const TICKS = /\b(?:a few|an?|\d+)\s+(?:secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|wks?|weeks?|mos?|months?|yrs?|years?|[smhdwy])\s+ago\b|\b\d+(?:mo|[smhdwy])\s+ago\b|\b(?:just now|moments? ago)\b|\b\d[\d,.]*\s*[km]?\s+(?:likes?|views?|comments?|repl(?:y|ies)|reactions?|shares?|reposts?|votes?|points?|unread|new|notifications?|messages?|followers?|stars?|downloads?|online)\b/gi;
 const steady = (row) => String(row ?? '').replace(TICKS, ' ').replace(/\s+/g, ' ').trim();
 /**
  * Whether a press read right before a Yes presses it (`pressedNow`) is the one asked about: the same control in the same
