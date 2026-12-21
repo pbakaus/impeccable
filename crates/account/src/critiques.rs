@@ -265,17 +265,72 @@ const UPLOADS_OFFERED_TTL: u64 = 300;
 const UPLOADS_OFFERED_FAILED_TTL: u64 = 60;
 const UPLOADS_OFFERED_DEADLINE: Duration = Duration::from_secs(2);
 
+/// What the issuer's metadata said about critique uploads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UploadsFlag {
+    /// `impeccable_critique_uploads: true` from the account's own issuer.
+    On,
+    /// An explicit `false` from the account's own issuer: the one answer that lets the CLI say
+    /// critiques stay on this computer.
+    Off,
+    /// Read, but the field was missing or not a boolean, or another issuer answered.
+    Unset,
+    /// No answer: offline, timed out, unreadable.
+    Failed,
+}
+
+impl UploadsFlag {
+    pub(crate) fn from_doc(doc: &Value, issuer: &str) -> Self {
+        if doc.get("issuer").and_then(Value::as_str) != Some(issuer) {
+            return Self::Unset;
+        }
+        match doc.get(CRITIQUE_UPLOADS_FIELD) {
+            Some(Value::Bool(true)) => Self::On,
+            Some(Value::Bool(false)) => Self::Off,
+            _ => Self::Unset,
+        }
+    }
+}
+
 pub(crate) fn keep_uploads_offered(account: &Account, offered: bool, ok: bool) {
+    keep_uploads_flag(
+        account,
+        match (offered, ok) {
+            (true, _) => UploadsFlag::On,
+            (false, true) => UploadsFlag::Unset,
+            (false, false) => UploadsFlag::Failed,
+        },
+    );
+}
+
+pub(crate) fn keep_uploads_flag(account: &Account, flag: UploadsFlag) {
     let dir = account.dir();
     if crate::store::private_dir(&dir).is_ok() {
-        let ttl = if ok { UPLOADS_OFFERED_TTL } else { UPLOADS_OFFERED_FAILED_TTL };
+        let ttl = if flag == UploadsFlag::Failed { UPLOADS_OFFERED_FAILED_TTL } else { UPLOADS_OFFERED_TTL };
         let until = crate::session::now().saturating_add(ttl);
-        let line = format!("{} {until}\n", u8::from(offered));
+        // `f` is an explicit false; `0` is every other way of not being offered.
+        let mark = match flag {
+            UploadsFlag::On => "1",
+            UploadsFlag::Off => "f",
+            UploadsFlag::Unset | UploadsFlag::Failed => "0",
+        };
+        let line = format!("{mark} {until}\n");
         let _ = crate::store::write_private(&dir.join(UPLOADS_OFFERED_FILE), line.as_bytes());
     }
 }
 
 fn cached_uploads_offered(account: &Account) -> Option<bool> {
+    cached_uploads_mark(account).map(|mark| mark == "1")
+}
+
+/// Whether the service has just said, in so many words, that it keeps no critiques
+/// (`impeccable_critique_uploads: false` from this account's issuer). Offline, missing or
+/// unreadable answers are not a confirmation.
+pub(crate) fn uploads_confirmed_off(account: &Account) -> bool {
+    cached_uploads_mark(account).as_deref() == Some("f")
+}
+
+fn cached_uploads_mark(account: &Account) -> Option<String> {
     let bytes = crate::store::read_private(&account.dir().join(UPLOADS_OFFERED_FILE)).ok()??;
     let s = std::str::from_utf8(&bytes).ok()?;
     let (flag, until) = s.trim().split_once(' ')?;
@@ -285,11 +340,7 @@ fn cached_uploads_offered(account: &Account) -> Option<bool> {
     if now >= until || until.saturating_sub(now) > UPLOADS_OFFERED_TTL.saturating_add(60) {
         return None;
     }
-    match flag {
-        "1" => Some(true),
-        "0" => Some(false),
-        _ => None,
-    }
+    matches!(flag, "1" | "0" | "f").then(|| flag.to_string())
 }
 
 /// Whether the account service currently enables CLI critique (and critique-frame) uploads via
@@ -307,16 +358,9 @@ pub fn uploads_offered_for(account: &Account) -> bool {
             .ok()
     })
     .flatten();
-    let (offered, ok) = match fetched {
-        Some(doc) => {
-            let valid = doc.get("issuer").and_then(Value::as_str) == Some(account.issuer.as_str())
-                && doc.get(CRITIQUE_UPLOADS_FIELD) == Some(&Value::Bool(true));
-            (valid, true)
-        }
-        None => (false, false),
-    };
-    keep_uploads_offered(account, offered, ok);
-    offered
+    let flag = fetched.map_or(UploadsFlag::Failed, |doc| UploadsFlag::from_doc(&doc, &account.issuer));
+    keep_uploads_flag(account, flag);
+    flag == UploadsFlag::On
 }
 
 /// Total time budget for uploading one saved critique report (including up to one retry on a
@@ -472,6 +516,37 @@ pub(crate) fn send(
     Err(Stop::Slow)
 }
 
+/// The line a consenting, signed-in person hears the first time a report stays on this computer
+/// because the service keeps none. Says nothing under `--quiet`/`--json`/`--github`, without
+/// consent, or unless the service answered an explicit `false`; never asks or sends anything.
+fn kept_local_once(
+    io: &Io,
+    account: &Account,
+    login: u64,
+    root: Option<&std::path::Path>,
+    report: Report,
+    quiet: bool,
+) -> Option<String> {
+    if quiet
+        || !uploads_confirmed_off(account)
+        || !crate::uploads::allowed(io, crate::uploads::Kind::Critiques, root)
+    {
+        return None;
+    }
+    let _ = crate::store::private_dir(&account.dir());
+    // Creating the marker is the claim, so parallel saves print the line once; a marker that
+    // can't be written stays silent rather than repeat on every save.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(account.dir().join(format!("critique-kept-local-{login}")))
+        .ok()?;
+    let kind = if report == Report::Audit { "audits" } else { "critiques" };
+    not_saved(format!(
+        "Impeccable doesn't keep {kind} in your account yet; this one is saved on this computer."
+    ))
+}
+
 fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> Option<String> {
     let root = project_root(snapshot);
     const SLOW: &str = "Impeccable took too long to answer; the report is saved locally. Run it again to save it.";
@@ -509,9 +584,11 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         Err(stop) => return stopped(stop),
     };
     // Server-controlled kill switch: when `impeccable_critique_uploads` is off, missing, or
-    // unreachable, keep the critique local silently with zero upload/sync requests and no prompts.
+    // unreachable, keep the critique local with zero upload/sync requests and no prompts. Only an
+    // explicit `false` earns one line, once per sign-in, for a person who said yes to uploads:
+    // otherwise their agent saves report after report and the web app stays empty.
     if !uploads_offered_for(&signed_in.0) {
-        return None;
+        return kept_local_once(io, &signed_in.0, signed_in.1.login, root, report, quiet);
     }
     // Sync Settings non-interactively; never prompt on stdin (coding agents run in a PTY
     // where reading stdin hangs indefinitely). When uploads are off, keep the local report
@@ -683,9 +760,20 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     if choice != "forget" {
         if choice == "on" {
             let off_cmd = crate::next_step::command(&io.env, "critiques off");
-            io.out(&format!(
-                "Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: {off_cmd}\n"
-            ));
+            // Signed in to a service that says it keeps no critiques: don't promise an upload.
+            let kept_local = crate::uploads::signed_in(io)
+                && Account::from_env(&io.env).is_ok_and(|a| {
+                    !uploads_offered_for(&a) && uploads_confirmed_off(&a)
+                });
+            io.out(&if kept_local {
+                format!(
+                    "Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer until it does. To stop: {off_cmd}\n"
+                )
+            } else {
+                format!(
+                    "Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: {off_cmd}\n"
+                )
+            });
         } else {
             io.out("Critique sync: off.\n");
         }
@@ -788,6 +876,17 @@ mod preference_tests {
         assert_eq!(cached_uploads_offered(&account), Some(true));
         keep_uploads_offered(&account, false, true);
         assert_eq!(cached_uploads_offered(&account), Some(false));
+        assert!(!uploads_confirmed_off(&account), "a missing field is no confirmation");
+        keep_uploads_flag(&account, UploadsFlag::Off);
+        assert_eq!(cached_uploads_offered(&account), Some(false));
+        assert!(uploads_confirmed_off(&account));
+        keep_uploads_flag(&account, UploadsFlag::Failed);
+        assert!(!uploads_confirmed_off(&account), "a failed read is no confirmation");
+        let issuer = "https://api.example";
+        assert_eq!(UploadsFlag::from_doc(&json!({"issuer": issuer, "impeccable_critique_uploads": false}), issuer), UploadsFlag::Off);
+        assert_eq!(UploadsFlag::from_doc(&json!({"issuer": "https://other.example", "impeccable_critique_uploads": false}), issuer), UploadsFlag::Unset);
+        assert_eq!(UploadsFlag::from_doc(&json!({"issuer": issuer}), issuer), UploadsFlag::Unset);
+        assert_eq!(UploadsFlag::from_doc(&json!({"issuer": issuer, "impeccable_critique_uploads": "false"}), issuer), UploadsFlag::Unset);
         // Expired timestamp reads as cache miss.
         crate::store::write_private(
             &account.dir().join(UPLOADS_OFFERED_FILE),

@@ -3635,6 +3635,8 @@ Exact output strings:
 - `Usage: impeccable critiques status|on|off|forget`
 - `Critique sync: on.`
 - `Critique sync: on. Each critique report you save uploads to your Impeccable account. To stop: impeccable critiques off`
+- `Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer until it does. To stop: impeccable critiques off` (signed in, and the service answers `impeccable_critique_uploads: false`)
+- `Not saved to Impeccable: Impeccable doesn't keep critiques in your account yet; this one is saved on this computer.` (an audit report: `... keep audits ...`)
 - `Critique sync: off.`
 - `Critique sync: couldn't save the setting.`
 - `Critique history deleted; sync is off.`
@@ -3690,6 +3692,16 @@ inputs must be regular files, never final symlinks or reparse points, with a
 64 KB size check on the opened handle before reading and a bounded read to
 catch growth. Absolute temporary files outside the project remain valid.
 Encoded upload requests over 80 KB print `Not saved to Impeccable: the report is over 80 KB; save a shorter report`.
+
+Uploads also wait for the service: the issuer's
+`/.well-known/oauth-authorization-server` must answer
+`impeccable_critique_uploads: true` (cached five minutes, one minute after a
+failed read). Anything else keeps the report local with no upload, Settings
+sync or prompt. Only an explicit `false` from the account's own issuer, to a
+signed-in person whose upload consent is on, prints the `doesn't keep critiques`
+line, once per sign-in (a `critique-kept-local-<login>` marker in the account
+store); `--quiet`, `--json` and `--github` print nothing and leave it owed. A
+missing field, another issuer, or an unreadable or offline answer says nothing.
 
 The account store's `IMPECCABLE_HOME/critiques.lock` serializes final upload
 admission and the entire POST with `on`, `off` and `forget`. An uploader

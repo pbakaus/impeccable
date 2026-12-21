@@ -1255,13 +1255,25 @@ fn critique_uploads_flag_gates_writes_and_frames_silently_while_forget_still_wor
         let _ = std::fs::remove_file(account.dir().join("critique-uploads-offered"));
     };
 
-    // 1. Flag explicitly false: local report saved, silent (zero upload prose, zero prompts),
-    //    zero POST /cli/v1/critiques, zero GET /cli/v1/sharing, critique-frames is a silent no-op.
+    // 1. Flag explicitly false: local report saved, zero prompts, zero POST /cli/v1/critiques,
+    //    zero GET /cli/v1/sharing, critique-frames is a silent no-op. A quiet save says nothing
+    //    and spends nothing; the first plain save says once that reports stay on this computer
+    //    and every save after it on this sign-in is silent.
     let sharing_before = fake.hits("/cli/v1/sharing");
+    let quiet = impeccable(&env, root, &["critique-storage", "write", "pricing", "report.md", "--quiet"])
+        .env("IMPECCABLE_CRITIQUE_META", META)
+        .output()
+        .unwrap();
+    assert!(quiet.status.success());
+    assert!(!String::from_utf8_lossy(&quiet.stdout).contains("Not saved"), "{}", String::from_utf8_lossy(&quiet.stdout));
+    let kept = "Not saved to Impeccable: Impeccable doesn't keep critiques in your account yet; this one is saved on this computer.";
     let out = write(&env, root);
     assert!(out.status.success());
     assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(said(&out), "", "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(said(&out), kept, "{}", String::from_utf8_lossy(&out.stdout));
+    let again = write(&env, root);
+    assert!(again.status.success());
+    assert_eq!(said(&again), "", "{}", String::from_utf8_lossy(&again.stdout));
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
     assert_eq!(fake.hits("/cli/v1/sharing"), sharing_before);
 
@@ -1300,8 +1312,13 @@ fn critique_uploads_flag_gates_writes_and_frames_silently_while_forget_still_wor
     assert!(String::from_utf8_lossy(&forget.stdout).contains("Critique history deleted"));
     assert_eq!(fake.hits("/cli/v1/critiques/forget"), 1);
 
-    // Re-enable local sync and consent for subsequent flag cases.
-    assert!(impeccable(&env, root, &["critiques", "on"]).output().unwrap().status.success());
+    // Re-enable local sync and consent for subsequent flag cases. Turning sync on while the
+    // service keeps no critiques doesn't promise an upload.
+    let on = impeccable(&env, root, &["critiques", "on"]).output().unwrap();
+    assert!(on.status.success());
+    let on_text = String::from_utf8_lossy(&on.stdout);
+    assert!(on_text.starts_with("Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer until it does."), "{on_text}");
+    assert!(!on_text.contains("uploads to your Impeccable account"), "{on_text}");
     impeccable_account::uploads::seed(&account, &[impeccable_account::uploads::Kind::Critiques]);
 
     // 2. Missing field (older server) fails closed silently.
@@ -1339,4 +1356,73 @@ fn critique_uploads_flag_gates_writes_and_frames_silently_while_forget_still_wor
     assert!(out.stderr.is_empty());
     assert!(said(&out).starts_with("Saved to Impeccable:"), "{}", said(&out));
     assert_eq!(fake.hits("/cli/v1/critiques"), 1);
+}
+
+#[test]
+fn kept_local_line_needs_consent_and_an_explicit_false() {
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.critiques = true;
+        k.critique_uploads_omitted = true;
+    }
+    let env = fake.env("critique-kept-local");
+    login(&env);
+    let root = Path::new(&env["IMPECCABLE_HOME"]);
+    std::fs::write(root.join("report.md"), "Report").unwrap();
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let clear_flag_cache = || {
+        let _ = std::fs::remove_file(account.dir().join("critique-uploads-offered"));
+    };
+    impeccable_account::uploads::seed(&account, &[impeccable_account::uploads::Kind::Critiques]);
+
+    // A server that never says (an older one) is no confirmation: silent, and the line stays owed.
+    clear_flag_cache();
+    assert_eq!(said(&write(&env, root)), "");
+    // Nor is a server that can't be read.
+    fake.knobs.lock().unwrap().critique_uploads_omitted = false;
+    fake.knobs.lock().unwrap().critique_uploads_off = true;
+    fake.route("GET", "/.well-known/oauth-authorization-server", 500, vec![], "{}");
+    clear_flag_cache();
+    assert_eq!(said(&write(&env, root)), "");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+    // The silent saves spent nothing: the first explicit false still says it, once.
+    fake.route(
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        200,
+        vec![],
+        format!(
+            r#"{{"issuer":"{}","code_challenge_methods_supported":["S256"],"authorization_response_iss_parameter_supported":true,"impeccable_critique_uploads":false}}"#,
+            account.issuer
+        ),
+    );
+    clear_flag_cache();
+    assert_eq!(
+        said(&write(&env, root)),
+        "Not saved to Impeccable: Impeccable doesn't keep critiques in your account yet; this one is saved on this computer."
+    );
+    clear_flag_cache();
+    assert_eq!(said(&write(&env, root)), "");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
+}
+
+#[test]
+fn kept_local_line_is_silent_without_upload_consent() {
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.critiques = true;
+        k.critique_uploads_off = true;
+    }
+    let env = fake.env("critique-kept-local-no-consent");
+    login(&env);
+    let root = Path::new(&env["IMPECCABLE_HOME"]);
+    std::fs::write(root.join("report.md"), "Report").unwrap();
+    // Signed in, the service says it keeps no critiques, but this person never said yes to uploads.
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    std::fs::remove_file(account.dir().join("uploads.json")).unwrap();
+    assert!(impeccable_account::uploads::on(&account).is_empty());
+    assert_eq!(said(&write(&env, root)), "");
+    assert_eq!(fake.hits("/cli/v1/critiques"), 0);
 }

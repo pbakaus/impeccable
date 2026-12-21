@@ -62,7 +62,7 @@ pub const MCP_SCOPES: [&str; 8] = [
 pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> {
     match metadata_inner(client, account) {
         Ok((meta, critique_uploads)) => {
-            crate::critiques::keep_uploads_offered(account, critique_uploads, true);
+            crate::critiques::keep_uploads_flag(account, critique_uploads);
             Ok(meta)
         }
         Err(e) => {
@@ -76,7 +76,7 @@ pub fn metadata(client: &Client, account: &Account) -> Result<Metadata, String> 
     }
 }
 
-fn metadata_inner(client: &Client, account: &Account) -> Result<(Metadata, bool), String> {
+fn metadata_inner(client: &Client, account: &Account) -> Result<(Metadata, crate::critiques::UploadsFlag), String> {
     let url = format!("{}/.well-known/oauth-authorization-server", account.issuer);
     let doc = client
         .get_json(&url, None)
@@ -106,8 +106,7 @@ fn metadata_inner(client: &Client, account: &Account) -> Result<(Metadata, bool)
     // `impeccable_taste_beta: false` (GA). Missing or malformed metadata fails
     // closed so older or unknown servers never receive unsolicited Taste scope requests.
     let taste_beta = doc.get("impeccable_taste_beta") != Some(&serde_json::Value::Bool(false));
-    let critique_uploads =
-        doc.get(crate::critiques::CRITIQUE_UPLOADS_FIELD) == Some(&serde_json::Value::Bool(true));
+    let critique_uploads = crate::critiques::UploadsFlag::from_doc(&doc, &account.issuer);
     match (authorization_endpoint, token_endpoint) {
         (Some(authorization_endpoint), Some(token_endpoint)) => Ok((
             Metadata {
