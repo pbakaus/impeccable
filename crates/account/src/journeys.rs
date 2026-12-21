@@ -331,7 +331,8 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "slug-taken" => format!("{app} already has a saved journey called {}. Save this one under another name.", or(&c.save)),
         // Refused at the start, it is the service that has no way to Chrome just now: never the person's extension.
         "no-browser" | "not-built" => UNREADY.into(),
-        "bad-plan" => "That plan ran out or was used already. Run the journey again without --plan for a new one.".into(),
+        // The service says which of these it was to an agent, not yet to a terminal.
+        "bad-plan" => "That plan can't start this journey: it was made for another goal, address, persona, device, repository or app, it's more than 30 minutes old, or it started a journey already. Run the same command without --plan for a new plan.".into(),
         "bad-url" => format!(
             "A journey can't open {}. It opens public websites, your previews and localhost. Check the address, then run this again.",
             shown_url(c)
@@ -682,6 +683,16 @@ fn id_shape(v: &str) -> bool {
     (1..=100).contains(&v.len())
         && v.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A plan's id as the service signs it, `<body>.<signature>` in base64url,
+/// printed into a command to copy, so only characters a shell leaves alone
+/// get through. Its body carries the plan's steps, so it runs to a few
+/// thousand characters.
+fn plan_shape(v: &str) -> bool {
+    (1..=8192).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
 }
 
 /// A time `journeys list --before` takes, as the service writes one
@@ -1176,7 +1187,7 @@ fn journey(
         let plan = started["plan"].clone();
         let plan_id = plan["id"]
             .as_str()
-            .filter(|p| (1..=128).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+            .filter(|p| plan_shape(p))
             .ok_or(Stop::Outdated)?
             .to_string();
         let steps = approve::plan_steps(&plan["steps"]).ok_or(Stop::Outdated)?;
@@ -2213,6 +2224,9 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             // A plan starts one journey: each device drafts its own.
             if a.plan.is_some() && devices.len() > 1 {
                 return Err(usage("--plan takes one device at a time.".into()));
+            }
+            if a.plan.as_deref().is_some_and(|p| !plan_shape(p)) {
+                return Err(usage("--plan takes the id a plan was printed with, as it was printed.".into()));
             }
         }
     }
