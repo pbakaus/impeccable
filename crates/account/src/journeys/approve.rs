@@ -115,14 +115,18 @@ fn who(name: Option<&str>) -> &str {
     name.unwrap_or("The persona")
 }
 
-/// What a step that can't be undone does, after a comma: ", which pays".
-fn does(kind: &str) -> &'static str {
-    match kind {
-        "delete" => ", which deletes something",
-        "pay" => ", which pays",
-        "send" => ", which sends something",
-        _ => "",
-    }
+/// What a step that can't be undone does, said the same in the plan and when
+/// asked: "can't be undone: it pays". `None` for a kind that undoes nothing
+/// (going to another site), so nothing is said.
+fn undone(kind: Option<&str>) -> Option<String> {
+    let what = match kind {
+        Some("delete") => ": it deletes something",
+        Some("pay") => ": it pays",
+        Some("send") => ": it sends something",
+        Some(_) => return None,
+        None => "",
+    };
+    Some(format!("can't be undone{what}"))
 }
 
 /// The plan, one short line a step, the ones that can't be undone marked.
@@ -132,26 +136,21 @@ pub(super) fn plan_lines(steps: &[PlanStep], say: &Say) -> Vec<String> {
         .enumerate()
         .map(|(i, s)| {
             let n = say.dim(&format!("{:>2}", i + 1));
-            let mark = if s.risky {
-                let what = match s.kind.as_deref() {
-                    Some("delete") => ": it deletes something",
-                    Some("pay") => ": it pays",
-                    Some("send") => ": it sends something",
-                    _ => "",
-                };
-                format!("  {}", say.yellow(&format!("(can't be undone{what})")))
-            } else {
-                String::new()
+            let mark = match undone(s.kind.as_deref()).filter(|_| s.risky) {
+                Some(undone) => format!("  {}", say.yellow(&format!("({undone})"))),
+                None => String::new(),
             };
             format!("  {n}  {}{mark}", s.text)
         })
         .collect()
 }
 
-/// The question a Yes or No puts: who wants to press what, and what it does.
+/// The question a Yes or No puts: who, the question as the service sent it
+/// (already worded as what the persona would do), and what the step does.
 fn question_line(name: Option<&str>, question: &str, step: Option<u64>, ask: &str) -> String {
-    let at = step.map_or(String::new(), |n| format!(" at step {n}"));
-    format!("{} wants to press “{question}”{at}{}.", who(name), does(ask))
+    let at = step.map_or(String::new(), |n| format!(" (step {n})"));
+    let does = undone(Some(ask)).map_or(String::new(), |u| format!(" {}.", u.replacen("can't", "Can't", 1)));
+    format!("{} wants to: {}{at}.{does}", who(name), question.trim_end_matches('.'))
 }
 
 /// The line for a sign-in, without its end: the person signs in themselves, never here.
@@ -610,6 +609,23 @@ mod tests {
         let plan_q = Need::Plan { steps: vec![], q: Some("q2".into()) };
         assert_eq!(reply(&named, "n"), Some(json!({ "answer": "no", "q": "q1" })));
         assert_eq!(reply(&plan_q, "y"), Some(json!({ "answer": "yes", "q": "q2" })));
+    }
+
+    #[test]
+    fn a_risky_question_is_said_once_and_as_its_plan_step_says_it() {
+        // Catches: the service's question wrapped in a second verb ("wants to press “Submit "Pay"”"), and the
+        // question and the plan saying different things for the same step.
+        let say = Say { json: false, color: false, steps: false, ask: true };
+        for kind in ["delete", "pay", "send"] {
+            let line = question_line(Some("Mira"), "Submit \"Pay\"", Some(4), kind);
+            let plan = plan_lines(&[PlanStep { text: "Pay".into(), risky: true, kind: Some(kind.into()) }], &say).concat();
+            let undone = undone(Some(kind)).unwrap();
+            assert_eq!(line.matches("Submit \"Pay\"").count(), 1, "{line}");
+            assert!(!line.contains('“') && !line.contains("press"), "{line}");
+            assert!(line.to_lowercase().contains(&undone) && plan.contains(&undone), "{line} / {plan}");
+        }
+        // Going to another site undoes nothing, so nothing is said about it.
+        assert!(!question_line(None, "Continue on https://shop.example", None, "go").contains("undone"));
     }
 
     #[test]

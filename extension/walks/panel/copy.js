@@ -322,6 +322,8 @@ export const COPY = {
     reading: (name) => `${name} is reading the task…`,
     title: (name) => `${name}’s plan`,
     risky: 'Some steps can’t be undone. Go ahead?',
+    /** What a step that can't be undone does (delete, pay, send), said the same on the plan and when asked mid-journey. */
+    undone: (kind) => `Can’t be undone${{ delete: ': it deletes something', pay: ': it pays', send: ': it sends something' }[kind] ?? ''}`,
     edit: 'Edit the task',
     start: 'Start journey',
     at: { tablet: 'At tablet width, 820 × 1180', phone: 'At phone width, 390 × 844' },

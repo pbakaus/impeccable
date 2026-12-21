@@ -2705,8 +2705,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   judge entries against production. The account is pinned in every entry, production included.
   `<IMPECCABLE_HOME>/bin/mcp` (macOS and Linux) is a launcher connect writes: the newest verified
   engine in the version cache, unless the engine that ran connect is at least as new and still
-  there, so it never runs an engine older than the one that connected. On Windows the entry
-  names the engine itself, from the version cache when it's there. An existing `impeccable`
+  there, so it never runs an engine older than the one that connected. It runs that engine with
+  `IMPECCABLE_HOME` set to the home written into it, unless the caller already set a non-empty
+  `IMPECCABLE_HOME`, which is kept so an isolated home stays isolated (its own sign-in, and the
+  browser relay socket under that home, not the one Chrome's host opens). The engine still comes
+  from the launcher's home. Launchers written before this pinned the home over the caller's; the
+  next `loop connect` rewrites them. On Windows the entry names the engine itself, from the
+  version cache when it's there, with `IMPECCABLE_HOME` pinned in the entry's `env`. An existing `impeccable`
   entry of connect's own (one of the web servers `https://api.impeccable.style/mcp` or
   `https://api.impeccable-staging.style/mcp`, or a command whose last argument is `mcp` run
   through the launcher, an `impeccable` binary or `impeccable` in its arguments) is replaced; a
@@ -3916,9 +3921,19 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   more, `impeccable_sign_in`. Calling it is the sign-in below; once it works,
   the agent gets one `notifications/tools/list_changed` and lists Impeccable's
   tools.
-- **Sign-in again.** When a `tools/call` meets a sign-in that
-  is gone or lacks a scope (no sign-in, refresh refused, 401 or 403), the call
-  is held: a `notifications/progress` with `Waiting for you to approve in the
+- **A signed-out call opens nothing.** On a machine that is not signed in
+  (never was, or signed out), a `tools/call` that goes to the service, listed
+  or not (`setup.status`, `journey.start`), answers at once with a tool error
+  result (`isError: true`): `Not signed in to Impeccable. Ask the person
+  whether to sign in, and if they say yes, call impeccable_sign_in.` Where no
+  browser can open, the answer is the **No browser** line below instead. No
+  browser opens and no sign-in starts. Only `impeccable_sign_in` opens the browser for
+  such a machine. A refused refresh signs the machine out, so after one (in
+  this session's start, say, or another agent's call) a call answers this way
+  too.
+- **Sign-in again.** When a `tools/call` meets a sign-in the machine still had
+  when the call began that is gone or lacks a scope (refresh refused, 401 or
+  403), the call is held: a `notifications/progress` with `Waiting for you to approve in the
   browser` (only when the request carried a `progressToken`), the CLI's
   loopback sign-in in the browser, then the call once more. One sign-in runs
   per machine at a time (a lock file under the account's own directory); a
@@ -4211,6 +4226,13 @@ links, only on the service's own host, and never fetched. `status` with
 `--steps` or `--json` reads `GET /cli/v1/journeys/<id>?detail=1`, which a
 service without it answers as without; the result of a followed start says
 to read it all with `journeys status <id> --steps`.
+With `--steps` each step also prints what the persona thought there and their
+mood (`thought`, `mood`), and after their recap come the researcher's read
+(`debrief.judged`), the one change they asked for (`moments.wouldMove`), what
+stood out (`moments.items`) and the questions they checked
+(`outcome.questions`: ✓ answered, ✗ not). The one exception to a null
+score not being printed: a score with no total (`value: null`) whose parts
+have numbers prints those parts, as `success (achievable 50)`.
 A failed journey whose code is the page's, the tab's, the person's or
 Chrome's (`left-site`, `tab-closed`, `browser-gone`, `hub-closed`,
 `no-browser`, `held-too-long`, `unanswered`, `walk-paused`, `sign-in`,
@@ -4309,7 +4331,7 @@ journey's page and follows it on, and its own wait for Chrome doesn't run
 meanwhile. When someone is at the terminal (stdin
 and stdout are terminals, not `CI`, not `--json`) the command asks right
 there, still following the journey while the question is open: "Mira wants
-to press “Pay” at step 4, which pays. Allow? [y/n]", the plan and "Start
+to: Pay (step 4). Can't be undone: it pays. Allow? [y/n]", the plan and "Start
 it? [y/n]", or, for a sign-in with `remote: true`, to sign in there and
 press Enter, which sends `continue` (what was typed is dropped). A sign-in
 still standing 10 seconds after is asked again. Answered elsewhere, or gone,

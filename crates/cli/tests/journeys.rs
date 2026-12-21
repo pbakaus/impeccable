@@ -433,6 +433,12 @@ fn a_journey_read_after_the_fact_leads_with_what_to_fix_and_the_rest_is_a_flag_a
         String::from_utf8_lossy(&run(&[]).stdout).lines().next().unwrap_or_default().to_string()
     };
     assert_eq!(first(reviewed(&fake)["findings"].clone()), first(json!([])));
+    // Its replay is watched from the page it gave at the start, the one link it keeps, never the replay's own address.
+    let mut replayed = reviewed(&fake);
+    replayed["outcome"]["replayUrl"] = json!(format!("{}/app/acme/runs/p42-1072c26b/personas/mira", fake.url));
+    answer(&fake, "GET", ONE, 200, replayed);
+    let watched = String::from_utf8_lossy(&run(&[]).stdout).to_string();
+    assert!(watched.contains(&format!("Watch it again: {}/app/acme/outings/j1", fake.url)) && !watched.contains("/runs/"), "{watched}");
     answer(&fake, "GET", ONE, 200, reviewed(&fake));
     let v = stdout_json(&run(&["--json"]));
     assert_eq!((&v["steps"], &v["transcript"][1]["said"]), (&json!(2), &json!("The total jumped to fifteen.")));
@@ -476,6 +482,35 @@ fn the_whole_replay_reads_from_the_terminal_with_steps_or_json() {
     assert!(!String::from_utf8_lossy(&run(&[]).stdout).contains("stills/"));
     let v = stdout_json(&run(&["--json"]));
     assert_eq!((&v["transcript"][1]["afterStill"], &v["map"]["moves"][0]["label"]), (&json!(still(3)), &json!("Pay")));
+}
+
+#[test]
+fn steps_print_what_json_has_and_a_score_without_a_total_keeps_its_parts() {
+    // Catches: --steps leaving out what --json and chat's journey.status carry (each step's thought and mood, the
+    // researcher's read, the one change asked for, what stood out, the questions checked), and a score whose total is
+    // null dropped though its parts are there.
+    let (fake, env) = signed_in("journeys-parity");
+    let mut whole = reviewed(&fake);
+    whole["steps"][1]["thought"] = json!("Why did it go up?");
+    whole["steps"][1]["mood"] = json!("confused");
+    whole["debrief"]["judged"] = json!("Researcher’s read: Bought it, with a surprise at Pay.");
+    whole["moments"] = json!({ "items": [{ "step": 2, "title": "The total changed at Pay" }], "wouldMove": "Show shipping in the cart.", "worked": ["Quick checkout"] });
+    whole["outcome"]["questions"] = json!([{ "text": "Can I see the full price before paying?", "answered": false }]);
+    whole["scores"]["success"] = json!({ "value": null, "parts": { "achievable": 50, "direct": null } });
+    answer(&fake, "GET", ONE, 200, whole.clone());
+    answer(&fake, "GET", "/cli/v1/journeys/j1?detail=1", 200, whole);
+    let run = |extra: &[&str]| {
+        let out = impeccable(&env, &[&["journeys", "status", "j1"], extra].concat()).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let steps = run(&["--steps"]);
+    for shown in ["Thought: Why did it go up?", "Mood: confused", "Researcher’s read: Bought it", "One change Mira asked for: Show shipping in the cart.", "step 2  The total changed at Pay", "✗ Can I see the full price before paying?", "success (achievable 50)"] {
+        assert!(steps.contains(shown), "{shown}: {steps}");
+    }
+    assert_eq!(steps.matches("Quick checkout").count(), 1, "{steps}");
+    let default = run(&[]);
+    assert!(default.contains("Scores: success (achievable 50)") && !default.contains("direct") && !default.contains("Thought:"), "{default}");
 }
 
 #[test]
@@ -953,6 +988,10 @@ fn a_list_reads_on_past_a_short_page_and_a_pr_waits_for_its_preview() {
     assert_eq!(stdout_json(&run(&["journeys", "list", "--repo", "acme/storefront", "--pr", "12", "--json"])), pr_rows);
     answer(&fake, "GET", "/cli/v1/journeys/i181003016-1072c26b", 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
     let out = run(&["journeys", "status", "i181003016-1072c26b", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
+    // A journey in the person's own space has a run id of its own shape, read the same way.
+    answer(&fake, "GET", "/cli/v1/journeys/p42-1072c26b", 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
+    let out = run(&["journeys", "status", "p42-1072c26b", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
 
     // The list's reads share the start's path.
