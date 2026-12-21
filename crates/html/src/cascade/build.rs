@@ -211,8 +211,9 @@ impl StaticCss {
 }
 
 /// JS: css-cascade.mjs#collectStaticCssText(root, fileDir, profile, filePath, modules)
-/// The text of every `<style>` element plus every local `<link rel=stylesheet>`
-/// resolved relative to `file_dir` (query/hash stripped), joined with `\n`.
+/// The text of every `<style>` element and every local `<link rel=stylesheet>`
+/// resolved relative to `file_dir` (query/hash stripped), in document order,
+/// joined with `\n`.
 /// `warn` receives the JS `process.stderr.write` notice for an unreadable
 /// linked stylesheet (once per resolved path per scan).
 ///
@@ -254,19 +255,20 @@ pub fn collect_static_css_text(
     };
     let mut warned_missing_stylesheets: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    for style_el in doc.query_selector_all("style") {
-        if stylesheet_media_matches(&style_el) {
-            let text = super::media::screen_styles(&style_el.text_content());
-            push(&mut css, &text, None);
-            pattern_texts.push(text);
-        }
-    }
-    for link in doc.query_selector_all("link") {
-        if !stylesheet_media_matches(&link) {
+    // In document order, as the browser cascades them: a `<style>` after a
+    // `<link>` wins their ties.
+    for sheet in doc.query_selector_all("style, link") {
+        if !stylesheet_media_matches(&sheet) {
             continue;
         }
-        let rel = link.get_attribute("rel").unwrap_or("");
-        let href = link.get_attribute("href").unwrap_or("");
+        if sheet.tag_lower() == "style" {
+            let text = super::media::screen_styles(&sheet.text_content());
+            push(&mut css, &text, None);
+            pattern_texts.push(text);
+            continue;
+        }
+        let rel = sheet.get_attribute("rel").unwrap_or("");
+        let href = sheet.get_attribute("href").unwrap_or("");
         if !STYLESHEET_REL_RE.is_match(rel) || href.is_empty() || REMOTE_HREF_RE.is_match(href) {
             continue;
         }

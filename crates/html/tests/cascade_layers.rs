@@ -221,7 +221,14 @@ fn sheets_share_one_layer_order() {
         COPY,
         &dir.join("index.html"),
     );
+    // A sheet linked before the statement has set the order already.
+    let linked_first = inks(
+        &format!(r#"<link rel="stylesheet" href="css/app.css">{order}"#),
+        COPY,
+        &dir.join("index.html"),
+    );
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(same_page, ["#c2c2c2"]);
     assert_eq!(linked, ["#c2c2c2"]);
+    assert_eq!(linked_first, ["#b1b1b1"]);
 }
