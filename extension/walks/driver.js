@@ -2393,8 +2393,9 @@ function submitsAt(at, enter, start) {
 
 /**
  * The words of the row the control under a press sits in, from the node Chrome hit: its table row, list item or
- * article, else the nearest box around it that says more than the control does. A box that holds another control with
- * the same words spans rows, so which row is meant can't be told: ''. Runs in the walk's own world.
+ * article, else the widest box around it that holds no other control like it (same tag, same words). A box that does
+ * spans rows, so the row is never read past it; with none below it, which row is meant can't be told: ''. Runs in the
+ * walk's own world.
  */
 function rowAt(start) {
   const control = 'a, button, [role="button"], [role="link"], [role="menuitem"], [role="option"], input:not([type="hidden"]), select, textarea, summary, label, [onclick]';
@@ -2408,17 +2409,21 @@ function rowAt(start) {
     take(e);
     return parts.join(' ').replace(/\s+/g, ' ').trim();
   };
+  const named = (c) => text(c) || c?.getAttribute?.('aria-label') || c?.getAttribute?.('title') || '';
   let own = start && start.nodeType !== 1 ? up(start) : start;
   for (let e = own; e; e = up(e)) if (e.closest?.(control) === e) { own = e; break; }
   const said = text(own);
+  const like = [tag(own), named(own)].join('\u0000');
+  let widest = '';
   for (let e = up(own), n = 0; e && n < 12 && !['body', 'html'].includes(tag(e)); e = up(e), n++) {
+    if ([...(e.querySelectorAll?.(control) ?? [])].some((c) => c !== own && [tag(c), named(c)].join('\u0000') === like)) break;
     const row = text(e);
+    if (row.length > 2000) break;
     if (row === said) continue;
-    if (['tr', 'li', 'article'].includes(tag(e)) || ['row', 'listitem', 'article'].includes(e.getAttribute?.('role'))) return row.slice(0, 2000);
-    const twins = said ? [...(e.querySelectorAll?.(control) ?? [])].filter((c) => c !== own && text(c) === said) : [];
-    return twins.length ? '' : row.slice(0, 2000);
+    if (['tr', 'li', 'article'].includes(tag(e)) || ['row', 'listitem', 'article'].includes(e.getAttribute?.('role'))) return row;
+    widest = row;
   }
-  return '';
+  return widest;
 }
 
 /**
@@ -2449,14 +2454,14 @@ export async function pressedNow(req, around = (look) => look()) {
   return pressIn(tab, req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }, false, around);
 }
 
-/** A press at `at`, or a key's at the focus (`at` null), read: `{ said, row }`. */
+/** A press at `at`, or a key's at the focus (`at` null), read: `{ said, row, node }`, `node` the one Chrome hit. */
 async function pressIn(tab, at, enter, around) {
   // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
   // One it can't reach from there (in a frame) is asked about.
   const found = await around(() => (at ? clickedControl(tab, at) : inLookout(`(${submitsAt})(null, ${enter})`))).catch(() => null);
   // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
-  if (!found || found.value === '\u0000unread') return { said: UNREADABLE, row: '' };
-  return { said: typeof found.value === 'string' && found.value ? found.value : null, row: typeof found.row === 'string' ? found.row : '' };
+  if (!found || found.value === '\u0000unread') return { said: UNREADABLE, row: '', node: found?.node };
+  return { said: typeof found.value === 'string' && found.value ? found.value : null, row: typeof found.row === 'string' ? found.row : '', node: found.node };
 }
 
 /** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it, with its row (`rowAt`). */
@@ -2466,7 +2471,7 @@ async function clickedControl(tab, at) {
   const { object } = await cmd('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: tab.lookout.context });
   try {
     const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function () { return { said: (${submitsAt})({ x: 0, y: 0 }, false, this), row: (() => { try { return (${rowAt})(this); } catch { return ''; } })() }; }`, returnByValue: true });
-    return exceptionDetails ? null : { value: result?.value?.said, row: result?.value?.row };
+    return exceptionDetails ? null : { value: result?.value?.said, row: result?.value?.row, node: hit.backendNodeId };
   } finally {
     await cmd('Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
   }

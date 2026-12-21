@@ -3670,9 +3670,10 @@ describe('walk worker', () => {
     const shadowed = (inner, host) => Object.assign(inner, { parentElement: null, getRootNode: () => ({ host }) });
     const payButton = node('button', 'Pay now', {}, post);
     const icon = node('my-icon', '', {}, payButton, false);
-    // A list with a Delete on every row: Calathea's at 11, Pothos's at 16.
-    const deleteButton = node('button', 'Delete', { type: 'button' }, node('li', 'Calathea\n$12\nDelete', {}, null, false));
-    const pothosDelete = node('button', 'Delete', { type: 'button' }, node('li', 'Pothos\n$9\nDelete', {}, null, false));
+    // A list with an Edit and a Delete on every row: Calathea's Delete at 11, Pothos's at 16.
+    const actions = (item) => node('div', 'Edit Delete', {}, node('li', `${item}\nEdit Delete`, {}, null, false), false);
+    const deleteButton = node('button', 'Delete', { type: 'button' }, actions('Calathea\n$12'));
+    const pothosDelete = node('button', 'Delete', { type: 'button' }, actions('Pothos\n$9'));
     const field = node('x-field', '', {}, post, false);
     const darkMode = node('x-switch', '', { role: 'switch', 'aria-label': 'Dark mode' }, null, false);
     const at = { 13: shadowed(node('button', '', { type: 'button' }), darkMode), 10: shadowed(node('svg', '', {}, null, false), icon), 11: { nodeType: 3, parentElement: deleteButton }, 12: shadowed(node('button', 'Go', { type: 'submit' }), field),
@@ -3786,6 +3787,11 @@ describe('walk worker', () => {
       assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, item: 'Delete next to Calathea' }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'another row’s Delete');
       assert.deepEqual(await tried('mouse', { action: 'click', x: 11, y: 1, item: 'Delete next to Calathea' }, 'yes'), { asked: ['send', true], told: [['send', true, true]], done: true, pressed: true }, 'its own row, Yes');
       await ops.writes({ open: false });
+      // A target with words its row doesn't show is asked about by the button alone; one that only points is too.
+      for (const [x, item] of [[11, 'Delete the Calathea plant'], [5, 'Place order at the bottom of the page']]) {
+        assert.deepEqual((await tried('mouse', { action: 'click', x, y: 1, item })).told, [['send', true, true]], item);
+        assert.equal(shown, x === 11 ? 'Submit "delete"' : 'Submit "place order"', item);
+      }
       // Read again right before a Yes presses: a list that moved while the person decided puts another row under the
       // press, which is held, and the writes the Yes opened close with it, so the next submit is asked again.
       // So for a click the server armed.

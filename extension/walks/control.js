@@ -237,20 +237,25 @@ function submitAsk(label, item) {
   return `Submit "${cut(line, ASK_SHOWN - 11)}…"`;
 }
 
-/** Words that only point at an item ("next to", "the row for") or say what a press does: they tell no row from another. */
-const POINTING = /^(?:a|an|the|this|that|these|those|my|your|its|their|next|to|beside|by|near|for|of|on|in|at|with|from|under|over|above|below|and|or|row|item|entry|line|card|button|link|icon|called|named|labelled|labeled|click|press|tap|select|choose|approve|reject|decline|deny|submit|save|delete|remove|send|pay|confirm|publish|archive|revoke|withdraw|transfer|cancel|add|buy|order|checkout|book|post|like|follow|subscribe)$/;
+/** Words that only point at an item ("next to", "at the bottom") or say what a press does: they tell no row from another. */
+const POINTING = /^(?:a|an|the|this|that|these|those|my|your|its|their|next|to|beside|by|near|for|of|on|in|at|with|from|under|over|above|below|and|or|row|item|entry|line|card|button|link|icon|top|bottom|left|right|first|last|page|form|screen|here|there|called|named|labelled|labeled|click|press|tap|select|choose|approve|reject|decline|deny|submit|save|delete|remove|send|pay|confirm|publish|archive|revoke|withdraw|transfer|cancel|add|buy|order|checkout|book|post|like|follow|subscribe)$/;
 const wordsOf = (s) => String(s ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/** The words of a delete or a pay, as the server's own question tells them. */
+const RISKY = /\b(?:delete|remove|erase|revoke|archive|trash|deactivate|cancel|buy|pay|purchase|check ?out|subscribe|upgrade|donate|transfer|withdraw|order)\b/;
 /**
  * The `item` the server says the persona clicked for, held up against the row the press lands in (driver.js `rowAt`):
- * the item when every word that tells it from other rows is in that row, undefined when it has no such word (or none
- * came), false when the row lacks one or can't be told (another row's Delete): that press is held, never asked about.
+ * the item when every word that tells it from other rows is in that row; false when none is, on a delete or a pay
+ * (another row's Delete, or a row that can't be told): that press is held, never asked about; else undefined, and the
+ * question names only the button.
  */
 function itemIn(item, said, row) {
   const own = new Set(wordsOf(said));
-  const tells = wordsOf(typeof item === 'string' ? item : '').filter((w) => !own.has(w) && !POINTING.test(w));
+  const tells = [...new Set(wordsOf(typeof item === 'string' ? item : ''))].filter((w) => w.length > 1 && !own.has(w) && !POINTING.test(w));
   if (tells.length === 0) return undefined;
   const there = new Set(wordsOf(row));
-  return tells.every((w) => there.has(w)) ? item : false;
+  const found = tells.filter((w) => there.has(w)).length;
+  if (found === tells.length) return item;
+  return found === 0 && RISKY.test(said) ? false : undefined;
 }
 
 /** A click or key the server marked (`ask`: delete, pay or send, and its `q`) is done only once the person says yes to it. */
@@ -305,7 +310,7 @@ for (const [name, run] of Object.entries(ops)) {
           const press = await submitIn(name, req, withoutBadge);
           if (press) {
             const item = press.said === UNREADABLE ? undefined : itemIn(req?.item, press.said, press.row);
-            if (item === false) throw fail('NotAllowed', 'that button is in another row than the item; look again');
+            if (item === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
             [ask, agreed] = [{ kind: 'send', what: press.said === UNREADABLE ? 'Press something it can’t read' : submitAsk(press.said, item), q: askId() }, false];
             if (name === 'mouse') askedPress = press;
           }
@@ -336,7 +341,8 @@ for (const [name, run] of Object.entries(ops)) {
         if (saidYes && askedPress) {
           const now = await pressedNow(req, withoutBadge);
           if (at !== fenced()) throw overtaken();
-          if (now?.said !== askedPress.said || now?.row !== askedPress.row) {
+          // A row that can't be told is held to the very node asked about: two like buttons in one box swap unseen.
+          if (now?.said !== askedPress.said || now?.row !== askedPress.row || (askedPress.row === '' && now?.node !== askedPress.node)) {
             closeWrites();
             throw fail('NotAllowed', 'the row there changed after the Yes; not pressed, look again');
           }
