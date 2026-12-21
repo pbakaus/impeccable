@@ -4249,9 +4249,12 @@ trying the page. A cancelled journey with no replay names its page.
 - `journeys still <id> <step>` reads one step's picture with the CLI's login
   (`GET /cli/v1/journeys/<id>/stills/<n>`; only the journey's starter gets
   it), saves it in the temp folder as `impeccable-journey-<id>-step-<n>.<ext>`
-  and prints the path, so an agent with no web sign-in can open it. A 404
-  exits 2 with `no-still`: not theirs, no such step, or a service from before
-  the route.
+  and prints the path, so an agent with no web sign-in can open it. A
+  `no-outing` 404 reads the journey's status: one that reads exits 2 with
+  `no-still`, naming the steps that have a picture when the step asked for
+  is past its last; one that doesn't is `no-outing`. A 404 with no code is a
+  service from before the route, `not-built` (exit 2) when the journey
+  itself reads there.
 - `journeys answer <id> yes|no|continue` answers what a journey waits on: a
   plan held for its yes, the Yes or No it stands on, or `continue` once the
   person has signed in themselves in the journey's tab. It takes the id or a

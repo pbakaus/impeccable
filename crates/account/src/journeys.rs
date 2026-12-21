@@ -880,14 +880,6 @@ impl Door {
         })
     }
 
-    /// A picture: its bytes, at most `max`, and its content type.
-    fn bytes(&mut self, path: &str, max: u64) -> Result<(Vec<u8>, Option<String>), Stop> {
-        let url = format!("{}{path}", self.account.issuer);
-        self.session
-            .call(|client, token| client.get_bytes(&url, token, Some("content-type"), max))
-            .map_err(|e| stop_of(e, &self.env))
-    }
-
     fn post(&mut self, path: &str, body: Value) -> Result<Value, Stop> {
         let url = format!("{}{path}", self.account.issuer);
         self.session
@@ -1833,14 +1825,11 @@ fn stop(id: &str, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> 
 /// an agent can open it. A still's link on the journey's page needs a web
 /// sign-in, which an agent in a terminal does not have.
 fn still(id: &str, step: u32, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
-    let (bytes, kind) = door.bytes(&format!("{JOURNEYS}/{id}/stills/{step}"), MAX_STILL).map_err(|stop| match stop {
-        // A journey that isn't theirs, a step it never had, and a service from before stills all answer 404.
-        Stop::Refusal(code) if code == "no-outing" || code == "not-enabled" => {
-            let status_cmd = crate::next_step::command(&io.env, &format!("journeys status {id} --steps"));
-            Stop::Said("no-still", format!("Impeccable has no picture for step {step} of that journey. Check the id, and the step's number in `{status_cmd}`."))
-        }
-        stop => stop,
-    })?;
+    let url = format!("{}{JOURNEYS}/{id}/stills/{step}", door.account.issuer);
+    let (bytes, kind) = door
+        .session
+        .call(|client, token| client.get_bytes(&url, token, Some("content-type"), MAX_STILL))
+        .map_err(|e| no_still(e, id, step, door))?;
     let ext = match kind.as_deref().and_then(|t| t.split(';').next()).map(str::trim) {
         Some("image/png") => "png",
         Some("image/webp") => "webp",
@@ -1856,6 +1845,33 @@ fn still(id: &str, step: u32, door: &mut Door, say: &Say, io: &mut Io) -> Result
     }
     say.info(io, &format!("Step {step}'s picture is saved to {shown}"));
     Ok(0)
+}
+
+/// Why `journeys still` got no picture. A service from before stills reached
+/// the terminal has no route for them, a 404 with no code. One with the route
+/// answers `no-outing` both for a journey that isn't theirs and for a step with
+/// no picture; the journey's own status tells those apart.
+fn no_still(e: SessionError, id: &str, step: u32, door: &mut Door) -> Stop {
+    let no_route = matches!(e, SessionError::Api(ApiError::Status { status: 404, code: None, .. }));
+    let stop = stop_of(e, &door.env);
+    if !no_route && stop.code() != "no-outing" {
+        return stop;
+    }
+    let journey = match door.get(&format!("{JOURNEYS}/{id}")) {
+        Ok(journey) => journey,
+        Err(stop) => return stop,
+    };
+    if no_route {
+        return Stop::Said("not-built", "Impeccable doesn't send a journey's pictures to the terminal yet. See them on the journey's page.".into());
+    }
+    let steps = journey["steps"].as_array().map_or(0, Vec::len);
+    let line = format!("Impeccable has no picture for step {step} of that journey.");
+    Stop::Said("no-still", match steps {
+        0 => format!("{line} It has no steps yet."),
+        1 if step > 1 => format!("{line} Only step 1 has one."),
+        _ if step as usize > steps => format!("{line} Steps 1 to {steps} have one."),
+        _ => line,
+    })
 }
 
 /// `journeys personas`: who can take a journey in the app, by name and role.
