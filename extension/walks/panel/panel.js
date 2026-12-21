@@ -1814,6 +1814,7 @@ function end() {
       why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null,
       // What it left typed: the tab is the person's now, and the page may save that text on its own (8 Dec ruling).
       view.left?.length ? el('p', { class: 'line task', 'data-left': '', text: COPY.end.leftTyped(name(), view.left, view.leftMore === true) }) : null,
+      Object.hasOwn(COPY.end.kept, view.kept ?? '') ? el('p', { class: 'line task', 'data-kept': '', text: COPY.end.kept[view.kept](name()) }) : null,
       listed),
     el('span', { class: 'grow' }),
     results,

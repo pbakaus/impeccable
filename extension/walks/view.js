@@ -132,6 +132,8 @@ function step(view, action) {
     // What the persona left typed as the walk ended (driver.js `rememberTyped`): the fields' names, never their text.
     // `more`: it may have typed in others too (focus that moved as it typed, or more than four), so the list isn't whole.
     case 'left': return { ...view, left: Array.isArray(action.fields) ? action.fields.slice(0, 4).map((field) => text(field, 40)) : [], leftMore: action.more === true };
+    // The walk's own tab stays open because the person had it: how they came to have it (`takeover` or `sign-in`).
+    case 'kept': return action.by === 'takeover' || action.by === 'sign-in' ? { ...view, kept: action.by } : view;
     // The server's word on how it went. It may come before or after the tab is let go.
     case 'finish': {
       if (!live && view.state !== 'done') return view;

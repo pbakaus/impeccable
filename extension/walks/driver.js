@@ -269,8 +269,6 @@ const CDP_METHODS = new Set(['Page.startScreencast', 'Page.stopScreencast', 'Pag
  * never become one. Such a walk takes its allow-list from the op alone and never adopts the person's tab.
  */
 export const AGENT = Symbol('agent');
-/** Marks a `close` made because the hub's line dropped (worker.js), never the hub's own: the journey didn't end as planned. */
-export const LOST = Symbol('lost');
 
 /** The one tab this worker walks, while it does. */
 export let walk = null;
@@ -339,8 +337,9 @@ export function fence() {
  */
 let driver = { by: null, since: 0 };
 export function drivenBy(by) {
-  // The tab was in the person's hands once: it stays theirs when the walk ends (`ownsTab`), whatever the view says by then.
-  if (by !== null && walk) walk.handled = true;
+  // The tab was in the person's hands once: it stays theirs when the walk ends (`ownsTab`), whatever the view says by
+  // then. How it first came to them is what the end screen says (`kept`).
+  if (by !== null && walk) walk.handled ??= by;
   if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); }
 }
 /** How long after the person's own press or key, at a sign-in pause, what the tab sends is taken for theirs. */
@@ -537,11 +536,11 @@ export function adoptIn(tab) { adopted = tab; }
 let terminal = null;
 export function watchedFromTerminal(pageTabId) { terminal = typeof pageTabId === 'number' ? pageTabId : null; }
 /**
- * Whether the walk's tab goes when the walk ends: one it opened for itself (never the person's own, `adopted`) for a walk
- * watched from the terminal, or for a journey the person's agent started (`strict`) that ended as planned, whose result
- * the agent and the replay hold. Never one the person took over or signed in on at any point: it is in their hands.
+ * Whether the walk's tab goes when the walk ends, however it ends (done, Stop, the line dropping, the guard): a journey's
+ * tab it opened for itself, whose result the replay holds. Never the person's own (`adopted`), nor the tab of their own
+ * agent's session (`agent`), nor one the person took over or signed in on at any point: it is in their hands.
  */
-const ownsTab = (tab, lost) => !tab.adopted && !tab.handled && driver.by === null && (terminal !== null || (tab.strict && !lost));
+const ownsTab = (tab) => !tab.adopted && !tab.agent && !tab.handled && driver.by === null;
 
 /** Whom to ask before a deed or another site (control.js): resolves to `yes`, `no`, or `void` when the walk stopped walking. */
 let asker = async () => 'no';
@@ -749,21 +748,30 @@ function frameEvent(sessionId, method, params) {
   }
 }
 
-/** The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. */
-async function letGo(tab, why) {
+/**
+ * The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. `goes`: the walk's
+ * own tab closes too (`ownsTab`, decided before the walk ended).
+ */
+async function letGo(tab, why, goes = false) {
   hush = false;
   // However it ended (Cancel on Chrome's debugging bar too: Greptile on this PR), what the persona left typed is said,
-  // unless the tab itself went.
+  // unless the tab itself went. A tab closed here is still said: the page may save it as it unloads.
   if (why === 'target_closed') tab.leftTyped = [];
   else if (!tab.leftTyped) rememberTyped(tab);
+  // A tab the walk opened that stays because the person had it: the end screen says so (control.js).
+  tab.kept = !goes && why !== 'target_closed' && !tab.adopted && !tab.agent ? tab.handled ?? null : null;
   if (tab.grouped) await chrome.tabs.ungroup(tab.tabId).catch(() => undefined);
   for (const hook of hooks.closed) { try { await hook(why, tab); } catch { /* a listener's failure is its own */ } }
+  // Only the tab, and with it the group `open` made for it alone (Chrome drops a group left empty), never the journey's
+  // page. No window comes to the front for it, and the person's tab in front stays in front.
+  if (goes) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
 }
 
 /** Ends the walk from in here: the debugger leaves at once, and the other end is told why. */
 export async function endWalk(told, why, { tidy = false } = {}) {
   const tab = walk;
   if (!tab) return;
+  const goes = ownsTab(tab);
   rememberTyped(tab);
   tab.ending = true;
   if (tidy) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
@@ -774,7 +782,7 @@ export async function endWalk(told, why, { tidy = false } = {}) {
   await unhook(tab);
   await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
   say({ ...told, writes: writesOf(tab) });
-  await letGo(tab, why);
+  await letGo(tab, why, goes);
 }
 
 /** A debugger command on the walked tab. Chrome rejects with the protocol's error as JSON text: only its message is kept. */
@@ -4544,12 +4552,11 @@ export const ops = {
     return {};
   },
 
-  // The debugger leaves; the tab stays as the walk left it, unless the walk opened it for itself where nobody watches it
-  // (`ownsTab`).
-  async close(req = {}) {
+  // The debugger leaves; the tab stays as the walk left it, unless the walk opened it for itself (`ownsTab`).
+  async close() {
     stopOpening();
     const tab = walk;
-    const goes = tab ? ownsTab(tab, req[LOST] === true) : false;
+    const goes = tab ? ownsTab(tab) : false;
     if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
@@ -4560,10 +4567,7 @@ export const ops = {
       await unsize(tab);
       await unhook(tab);
       await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
-      await letGo(tab, 'closed');
-      // Only the tab, and with it the group `open` made for it alone (Chrome drops a group left empty). No window comes to
-      // the front for it, and the person's tab in front stays in front.
-      if (goes) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
+      await letGo(tab, 'closed', goes);
     }
     return tab ? { writes: writesOf(tab) } : {};
   },
