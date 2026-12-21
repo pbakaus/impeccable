@@ -261,6 +261,7 @@ b { font-weight: 500; }
 .held .status:first-child { font-size: 15px; font-weight: 500; line-height: 22px; }
 .held .btn { height: 44px; border-radius: 12px; font-size: 15px; }
 .ask .btn-ghost { margin: -6px 0 -8px; }
+.ask-left { margin-top: -6px; font-size: 13px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sofar { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; margin-top: 24px; }
 /* A walk fills the panel exactly: the header and Stop stay put, and only the steps scroll. */
 #app.screen-walking { height: 100%; min-height: 0; }

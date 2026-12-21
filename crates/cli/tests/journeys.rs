@@ -536,6 +536,14 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
     assert!(said.contains("Pay for the mug") && said.contains("--plan plan-7"), "{said}");
     // Asked once, nothing started, nothing read or called off.
     assert_eq!((fake.hits(START), fake.hits(ONE)), (posts + 1, 0));
+    // The time the id still works, from the service's `plan.until`, when it sends one; 30 minutes when it sends none.
+    assert!(said.contains("within 30 minutes."), "{said}");
+    let mut until = held.clone();
+    until["plan"]["until"] = json!(impeccable_context::util::iso_from_ms(impeccable_context::util::now_ms() + 12.0 * 60_000.0));
+    answer(&fake, "POST", START, 200, until);
+    let said = String::from_utf8_lossy(&run(&["--json"]).stderr).to_string();
+    assert!(said.contains("within about 12 minutes."), "{said}");
+    answer(&fake, "POST", START, 200, held.clone());
     // A plan sent back to a run that gave one is one the service wouldn't take.
     let out = run(&["--plan", "plan-7", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-plan")));
@@ -710,6 +718,26 @@ exit 0
     let piped = run(false);
     assert_eq!(piped, run(true));
     assert!(piped.contains(&format!("{}/app/acme/journeys/j1", fake.url)), "{piped}");
+}
+
+#[test]
+fn a_journey_waiting_on_the_person_says_the_time_left_from_the_service() {
+    // Catches: the time left missing from what the terminal prints, and a line made up when the service sends no
+    // deadline (an older one).
+    let (fake, env) = signed_in("journeys-time-left");
+    let in_four_minutes = impeccable_context::util::iso_from_ms(impeccable_context::util::now_ms() + 240_000.0);
+    for until in [Some(in_four_minutes), None] {
+        let mut needs = json!({ "kind": "answer", "step": 2, "ask": "send", "question": "Send", "q": "q1", "since": "2026-12-14T11:31:00.000Z" });
+        if let Some(until) = &until {
+            needs["until"] = json!(until);
+        }
+        answer(&fake, "GET", ONE, 200, waiting(needs));
+        let out = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(3), "{said}");
+        assert_eq!(said.contains("About 4 minutes left to answer."), until.is_some(), "{said}");
+        assert_eq!(said.contains("left to"), until.is_some(), "{said}");
+    }
 }
 
 /// A journey in Chrome that hasn't started, waiting on the person for `needs`, with Chrome's state.

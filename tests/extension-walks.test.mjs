@@ -3406,6 +3406,20 @@ describe('walk worker', () => {
     }
   });
 
+  // Catches the server's time left dropped on the way to the panel, or a deadline made up for a server that sent none.
+  it('shows a question with the time left the server sent, from this clock', async () => {
+    const { ops, current, command } = await walked();
+    page.seen = {};
+    for (const left of [180_000, undefined]) {
+      const deed = ops.mouse({ action: 'click', x: 1, y: 1, ask: { kind: 'send', what: 'Add the lamp', ...(left ? { left } : {}) } }).catch((err) => err.name);
+      for (let turn = 0; turn < 50 && !current().ask; turn++) await settle(2);
+      const { until } = current().ask;
+      assert.equal(left ? Math.abs(until - (Date.now() + left)) < 5_000 : until, left ? true : undefined);
+      await command('no');
+      await deed;
+    }
+  });
+
   // A write window opens only on a guarded tab with nothing being asked (cross-model read): never while the person decides.
   it('opens no write window while the person is answering a question', async () => {
     const { ops, current, command } = await walked();

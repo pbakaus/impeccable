@@ -155,7 +155,8 @@ async function carryOnFromElsewhere() {
  * first (paused, taken over, ended). Nothing else the walk asks is done meanwhile (`clear`).
  */
 function consent(ask) {
-  if (!dispatch({ type: 'ask', ask })) return Promise.resolve('void');
+  // The time left, made a moment on this clock as it is shown, so the panel counts it down.
+  if (!dispatch({ type: 'ask', ask: ask.left ? { ...ask, until: Date.now() + ask.left } : ask })) return Promise.resolve('void');
   const said = new Promise((resolve) => {
     const timer = setTimeout(() => settle('timeout'), ASK_MS);
     answering = (value) => { clearTimeout(timer); resolve(value); };
@@ -277,7 +278,8 @@ function samePress(asked, now) {
 }
 
 /** A click or key the server marked (`ask`: delete, pay or send, and its `q`) is done only once the person says yes to it. */
-const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what, ...(isAskId(req.ask.q) ? { q: req.ask.q } : {}) } : null);
+// `left`: the server's ms until the walk ends if nobody answers, as it sent the ask (none from an older server).
+const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what, ...(isAskId(req.ask.q) ? { q: req.ask.q } : {}), ...(Number.isFinite(req.ask.left) && req.ask.left > 0 ? { left: req.ask.left } : {}) } : null);
 
 for (const [name, run] of Object.entries(ops)) {
   if (FREE.has(name)) continue;

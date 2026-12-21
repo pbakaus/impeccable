@@ -366,6 +366,8 @@ export const COPY = {
     go: (name, host) => `Let ${name || 'your persona'} go to ${host}?`,
     yes: 'Yes',
     no: 'No',
+    /** The time left to answer, in ms, from the deadline the server sent with the question; nothing without one. */
+    left: (ms) => (ms < 60_000 ? 'Less than a minute left' : `About ${Math.round(ms / 60_000)} min left`),
     /** The person's own agent asks for a site (agent.js). */
     site: (name, host) => `Let ${name || 'your agent'} use ${host}?`,
     once: 'Allow once',

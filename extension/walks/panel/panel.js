@@ -1686,8 +1686,12 @@ function question() {
     el('p', { class: 'ask-what', text: line }),
     view.ask.kind === 'go' ? null : el('p', { class: 'undone', text: COPY.plan.undone(view.ask.kind) }),
     el('div', { class: 'pair' }, button('no', COPY.ask.no), button('yes', COPY.ask.yes, 'gold')),
+    Number.isFinite(view.ask.until) ? el('p', { class: 'ask-left', 'data-act': 'ask-left', text: COPY.ask.left(view.ask.until - Date.now()) }) : null,
   );
 }
+/** While a question with a deadline stands, the panel draws again every so often so its time left counts down. */
+let askTick = null;
+const tickAsk = () => { if (askTick === null && Number.isFinite(view.ask?.until)) askTick = setTimeout(() => { askTick = null; render(); }, 15_000); };
 
 /** A walk that paused itself (a sign-in) or was held goes on only by the person's word. */
 function held() {
@@ -2314,6 +2318,7 @@ function render() {
   // The moment's time runs from when it is first drawn; a stand-in holds it.
   // Back to no Pro (a Scan walk over) within Get Pro's ten minutes: asked again, as before.
   if (shown === 'not-pro' && !proTimer && Date.now() < proUntil) proAgain();
+  tickAsk();
   if (shown === 'connected' && !connectedFor && !stubbed) connectedFor = setTimeout(() => { pre.connected = false; connectedFor = null; render(); }, CONNECTED_MS);
   const focused = document.activeElement?.getAttribute?.('data-act');
   // The task box keeps its caret across a redraw, as anything else focused keeps its focus.
