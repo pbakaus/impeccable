@@ -157,7 +157,10 @@ pub fn after_save(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bo
     }
 }
 
-pub(crate) const RELOGIN: &str = "sign in again with npx impeccable login";
+/// The closing words of a line about a sign-in that can't save.
+pub(crate) fn relogin(env: &std::collections::HashMap<String, String>) -> String {
+    format!("sign in again with {}", crate::next_step::login_command(env))
+}
 
 fn not_saved(reason: impl std::fmt::Display) -> Option<String> {
     Some(format!("Not saved to Impeccable: {reason}\n"))
@@ -472,6 +475,7 @@ pub(crate) fn send(
 fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> Option<String> {
     let root = project_root(snapshot);
     const SLOW: &str = "Impeccable took too long to answer; the report is saved locally. Run it again to save it.";
+    let relogin = relogin(&io.env);
     let stopped = |stop: Stop| match stop {
         Stop::Silent => None,
         Stop::OptOut => None,
@@ -479,12 +483,12 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         Stop::SignedOut => None,
         Stop::NoAccount(e) => not_saved(e),
         Stop::Slow => not_saved(SLOW),
-        Stop::Unreadable => not_saved(format!("your sign-in couldn't be read; {RELOGIN}")),
-        Stop::Expired => not_saved(format!("your sign-in expired; {RELOGIN}")),
+        Stop::Unreadable => not_saved(format!("your sign-in couldn't be read; {relogin}")),
+        Stop::Expired => not_saved(format!("your sign-in expired; {relogin}")),
         Stop::Switched => not_saved("you signed in or out while it was saving; save the critique again"),
         Stop::Busy => not_saved("another critique was uploading; save this one again to upload it"),
         Stop::NoScope => {
-            Some(format!("Not saved to Impeccable: this sign-in can't save critiques; {RELOGIN}\n"))
+            Some(format!("Not saved to Impeccable: this sign-in can't save critiques; {relogin}\n"))
         }
     };
     let signed_in = match ready(io, root) {
@@ -595,9 +599,9 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
             Some(line + "\n")
         }
         Ok(_) => not_saved("the account service gave an answer this version doesn't read; update with npx impeccable update"),
-        Err(ApiError::Status { status: 401, .. }) => not_saved(format!("your sign-in expired; {RELOGIN}")),
+        Err(ApiError::Status { status: 401, .. }) => not_saved(format!("your sign-in expired; {relogin}")),
         Err(error) if error.not_entitled() => None,
-        Err(ApiError::Status { status: 403, .. }) => not_saved(format!("this sign-in can't save critiques; {RELOGIN}")),
+        Err(ApiError::Status { status: 403, .. }) => not_saved(format!("this sign-in can't save critiques; {relogin}")),
         Err(ApiError::Status { status: 409, .. }) => not_saved("it was made before you deleted your critique history"),
         Err(ApiError::Status { status: 429, .. }) => not_saved("you've reached the upload limit (10 a minute, 200 a day); run it again later to save it"),
         Err(ApiError::Status { status: 413, .. }) => {
@@ -626,11 +630,12 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         return 1;
     }
     if choice == "status" {
+        let stale = format!("Critique sync: on, but this sign-in can't save yet. Run {}.\n", crate::next_step::login_command(&io.env));
         io.out(if enabled(io) {
             if !crate::uploads::signed_in(io) {
                 "Critique sync: on; nothing is sent while you're signed out.\n"
             } else if crate::stale_grant::status(io, crate::oauth::CRITIQUES_SCOPE) {
-                "Critique sync: on, but this sign-in can't save yet. Run npx impeccable login.\n"
+                &stale
             } else {
                 "Critique sync: on.\n"
             }
