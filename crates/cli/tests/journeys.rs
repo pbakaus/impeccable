@@ -433,6 +433,12 @@ fn a_journey_read_after_the_fact_leads_with_what_to_fix_and_the_rest_is_a_flag_a
         String::from_utf8_lossy(&run(&[]).stdout).lines().next().unwrap_or_default().to_string()
     };
     assert_eq!(first(reviewed(&fake)["findings"].clone()), first(json!([])));
+    // Its replay is watched from the page it gave at the start, the one link it keeps, never the replay's own address.
+    let mut replayed = reviewed(&fake);
+    replayed["outcome"]["replayUrl"] = json!(format!("{}/app/acme/runs/p42-1072c26b/personas/mira", fake.url));
+    answer(&fake, "GET", ONE, 200, replayed);
+    let watched = String::from_utf8_lossy(&run(&[]).stdout).to_string();
+    assert!(watched.contains(&format!("Watch it again: {}/app/acme/outings/j1", fake.url)) && !watched.contains("/runs/"), "{watched}");
     answer(&fake, "GET", ONE, 200, reviewed(&fake));
     let v = stdout_json(&run(&["--json"]));
     assert_eq!((&v["steps"], &v["transcript"][1]["said"]), (&json!(2), &json!("The total jumped to fifteen.")));
@@ -953,6 +959,10 @@ fn a_list_reads_on_past_a_short_page_and_a_pr_waits_for_its_preview() {
     assert_eq!(stdout_json(&run(&["journeys", "list", "--repo", "acme/storefront", "--pr", "12", "--json"])), pr_rows);
     answer(&fake, "GET", "/cli/v1/journeys/i181003016-1072c26b", 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
     let out = run(&["journeys", "status", "i181003016-1072c26b", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
+    // A journey in the person's own space has a run id of its own shape, read the same way.
+    answer(&fake, "GET", "/cli/v1/journeys/p42-1072c26b", 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
+    let out = run(&["journeys", "status", "p42-1072c26b", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
 
     // The list's reads share the start's path.
