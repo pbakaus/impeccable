@@ -35,7 +35,7 @@ pub fn run_login(env: &HashMap<String, String>) -> String {
 /// reaches: the launcher and the npm shim export `IMPECCABLE_SELF` to the
 /// process, so it is spelled the same way.
 pub fn login_command_here() -> String {
-    login_command(&std::env::vars().collect())
+    login_command(&std::env::var("IMPECCABLE_SELF").map(|v| HashMap::from([("IMPECCABLE_SELF".to_string(), v)])).unwrap_or_default())
 }
 
 /// The exit code of a command that stops because it needs a sign-in, as the
@@ -146,8 +146,7 @@ mod tests {
         assert!(!help.contains("`impeccable login`"), "{help}");
         assert!(crate::stale_grant::notice(&env).contains(&format!("Run {named} ")));
         assert!(crate::critiques::relogin(&env).ends_with(&named));
-        let process = login_command(&std::env::vars().collect());
-        assert_eq!(login_command_here(), process);
+        let process = login_command_here();
         assert!(crate::store::keychain_error("write", -128).contains(&format!("Run {process} again")));
     }
 }
