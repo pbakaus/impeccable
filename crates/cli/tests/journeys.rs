@@ -61,6 +61,14 @@ fn status(state: &str, outcome: Value) -> Value {
     })
 }
 
+/// A plan id shaped as the service signs one: `<base64url body>.<base64url signature>`, the body carrying the steps.
+fn signed_plan_id(steps: &Value) -> String {
+    use base64::Engine;
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let body = json!({ "u": "user-1", "s": steps, "d": "ab".repeat(32), "e": 1_766_000_000_000u64 });
+    format!("{}.{}", b64(body.to_string().as_bytes()), b64(&[0xfb; 32]))
+}
+
 fn stdout_json(out: &Output) -> Value {
     serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|_| panic!("stdout is not one JSON object: {}", String::from_utf8_lossy(&out.stdout)))
@@ -588,8 +596,8 @@ fn steps_print_what_json_has_and_a_score_without_a_total_keeps_its_parts() {
 
 #[test]
 fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
-    // Catches: a script left hanging on a plan, a risky plan started with nobody's yes, the plan's id not reaching the
-    // rerun that starts it, a plan the service sends back read as a start, and a yes given with --plan asked again of
+    // Catches: a script left hanging on a plan, a risky plan started with nobody's yes, the service's signed plan id
+    // read as an answer this version can't understand, the plan's id not reaching the rerun that starts it, a plan the service sends back read as a start, and a yes given with --plan asked again of
     // the person's Loop.
     let (fake, env) = signed_in("journeys-plan");
     let run = |extra: &[&str]| {
@@ -598,15 +606,17 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
             .unwrap()
     };
     let steps = json!([{ "text": "Open the shop", "risky": false }, { "text": "Pay for the mug", "risky": true, "kind": "pay" }]);
-    let held = json!({ "state": "needs_confirm", "plan": { "id": "plan-7", "steps": steps, "risky": true } });
+    let plan = signed_plan_id(&steps);
+    assert!(plan.len() > 128 && plan.contains('.') && plan.contains('-') && plan.contains('_'), "{plan}");
+    let held = json!({ "state": "needs_confirm", "plan": { "id": plan, "steps": steps, "risky": true } });
     answer(&fake, "POST", START, 200, held.clone());
     let posts = fake.hits(START);
     let out = run(&["--json"]);
     assert_eq!(out.status.code(), Some(3));
     let v = stdout_json(&out);
-    assert_eq!((&v["state"], &v["plan"]["id"]), (&json!("needs_confirm"), &json!("plan-7")));
+    assert_eq!((&v["state"], &v["plan"]["id"]), (&json!("needs_confirm"), &json!(plan)));
     let said = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(said.contains("Pay for the mug") && said.contains("--plan plan-7"), "{said}");
+    assert!(said.contains("Pay for the mug") && said.contains(&format!("--plan {plan}")), "{said}");
     // Asked once, nothing started, nothing read or called off.
     assert_eq!((fake.hits(START), fake.hits(ONE)), (posts + 1, 0));
     // The time the id still works, from the service's `plan.until`, when it sends one; 30 minutes when it sends none.
@@ -618,13 +628,17 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
     assert!(said.contains("within about 12 minutes."), "{said}");
     answer(&fake, "POST", START, 200, held.clone());
     // A plan sent back to a run that gave one is one the service wouldn't take.
-    let out = run(&["--plan", "plan-7", "--json"]);
+    let out = run(&["--plan", &plan, "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-plan")));
+    // An id no plan was printed with is refused here, before the service hears of it.
+    let out = run(&["--plan", "plan 7; ls", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
+    assert_eq!(fake.hits(START), posts + 3);
     // A plan starts one journey: several devices would hand the next one a plan already used.
-    let out = run(&["--plan", "plan-7", "--device", "phone,tablet", "--json"]);
+    let out = run(&["--plan", &plan, "--device", "phone,tablet", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
     answer(&fake, "POST", START, 409, json!({ "error": "bad-plan" }));
-    let out = run(&["--plan", "plan-7", "--json"]);
+    let out = run(&["--plan", &plan, "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-plan")));
 
     // The rerun with its id starts it; held on the person's Loop meanwhile, the yes it carries is sent for it.
@@ -638,10 +652,10 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
         }
         answer(&fake, "POST", START, 200, v);
         let answers = fake.hits(ANSWER);
-        let out = run(&["--plan", "plan-7", "--detach", "--json"]);
+        let out = run(&["--plan", &plan, "--detach", "--json"]);
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
         let sent = fake.record.lock().unwrap().bodies.iter().rev().find(|(p, _)| p == START).cloned().unwrap().1;
-        assert_eq!(sent["plan"], json!("plan-7"));
+        assert_eq!(sent["plan"], json!(plan));
         assert_eq!(fake.hits(ANSWER), answers + yes, "loop open: {loop_open}");
     }
     // A safe plan is shown and started at once.
@@ -649,6 +663,66 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
     let out = run(&["--detach"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out.stdout).contains("Open the shop"));
+}
+
+/// At a terminal (macOS `script` gives it one), a risky plan with the service's signed id is shown and asked about;
+/// a no starts nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn at_a_terminal_a_risky_plan_is_asked_about() {
+    use std::io::{Read, Write};
+    let (fake, env) = signed_in("journeys-plan-terminal");
+    let steps = json!([{ "text": "Open the shop", "risky": false }, { "text": "Pay for the mug", "risky": true, "kind": "pay" }]);
+    let held = json!({ "state": "needs_confirm", "plan": { "id": signed_plan_id(&steps), "steps": steps, "risky": true } });
+    answer(&fake, "POST", START, 200, held);
+    let posts = fake.hits(START);
+    let bin = env!("CARGO_BIN_EXE_impeccable");
+    let args = ["-q", "/dev/null", bin, "journeys", "buy a mug", "--url", "https://shop.example", "--repo", "acme/storefront"];
+    // The same environment a run here gets, under `script`.
+    let run = impeccable(&env, &[]);
+    let mut child = Command::new("/usr/bin/script")
+        .args(args)
+        .env_clear()
+        .envs(run.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .current_dir(&env["HOME"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A lost answer must fail the test, not hang it: end this exact child after 30 s.
+    let pid = child.id().to_string();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = done.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        if !flag.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = Command::new("/bin/kill").args(["-9", &pid]).status();
+        }
+    });
+    // Typed once the question is on screen: a reply typed earlier is dropped.
+    let (mut stdout, mut stdin) = (child.stdout.take().unwrap(), child.stdin.take());
+    let (mut seen, mut buf) = (Vec::new(), [0u8; 4096]);
+    loop {
+        let n = stdout.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        seen.extend_from_slice(&buf[..n]);
+        if String::from_utf8_lossy(&seen).contains("Start it? [y/n]") {
+            if let Some(mut s) = stdin.take() {
+                s.write_all(b"n\n").unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+    drop(stdin);
+    child.wait().unwrap();
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let said = String::from_utf8_lossy(&seen);
+    assert!(said.contains("Pay for the mug") && said.contains("Start it? [y/n]") && said.contains("OK, nothing ran."), "{said}");
+    assert!(!said.contains("out of date"), "{said}");
+    assert_eq!(fake.hits(START), posts + 1);
 }
 
 #[test]
@@ -834,6 +908,28 @@ fn a_journey_waiting_on_the_person_says_the_time_left_from_the_service() {
         assert_eq!(out.status.code(), Some(3), "{said}");
         assert_eq!(said.contains("About 4 minutes left to answer."), until.is_some(), "{said}");
         assert_eq!(said.contains("left to"), until.is_some(), "{said}");
+    }
+}
+
+#[test]
+fn a_journey_waiting_for_chrome_says_how_long_chrome_has_left_to_begin_it() {
+    // Catches: no time left while the journey waits for Chrome, a deadline dropped from --json, and a line made up when
+    // the service sends none (an older one).
+    let (fake, env) = signed_in("journeys-chrome-left");
+    let in_four_minutes = impeccable_context::util::iso_from_ms(impeccable_context::util::now_ms() + 240_000.0);
+    for until in [Some(in_four_minutes), None] {
+        let mut status = json!({ "id": "j1", "state": "waiting_for_browser", "device": "desktop", "error": null, "outcome": null, "steps": [],
+            "chrome": { "connected": true, "seenAt": "2026-12-14T11:31:32.000Z", "grants": true } });
+        if let Some(until) = &until {
+            status["chromeUntil"] = json!(until);
+        }
+        answer(&fake, "GET", ONE, 200, status);
+        let out = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert_eq!(out.status.code(), Some(3), "{said}");
+        assert_eq!(said.contains("About 4 minutes left for Chrome to begin it."), until.is_some(), "{said}");
+        let json = stdout_json(&impeccable(&env, &["journeys", "status", "j1", "--json"]).output().unwrap());
+        assert_eq!(json["chromeUntil"].as_str(), until.as_deref());
     }
 }
 
