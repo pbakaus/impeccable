@@ -96,6 +96,7 @@ mod tests {
             status: 403,
             code: Some("insufficient_scope".into()),
             field: None,
+            why: None,
             apps: vec![],
         });
         let lines = [
