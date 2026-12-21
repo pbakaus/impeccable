@@ -334,10 +334,10 @@ ops.step = async ({ step }) => { dispatch({ type: 'step', step }); return {}; };
 ops.checks = async ({ met }) => { dispatch({ type: 'checks', met }); return {}; };
 /** The person's own tab, while a walk of it has not yet shown its result: the result opens beside it, once. */
 let resultBeside = null;
-ops.finish = async ({ outcome }) => {
+ops.finish = async ({ outcome, failed }) => {
   // On the walk's own server only: its public host or its app host (handoff.js).
   const replayUrl = resultLink(outcome?.replayUrl, (await chrome.storage.session.get('handoff')).handoff?.socket);
-  dispatch({ type: 'finish', outcome, replayUrl });
+  dispatch({ type: 'finish', outcome, replayUrl, failed });
   const beside = resultBeside;
   if (replayUrl && beside !== null) {
     resultBeside = null;

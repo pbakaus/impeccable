@@ -454,7 +454,6 @@ export const COPY = {
     'left-site': (site) => told('ended', 'left-site', { host: hostOf(site) }),
     unguarded: 'Chrome wouldn’t let the journey guard this page, so it stopped. Try again.',
     unanswered: (site, name) => told('ended', 'unanswered', { persona: name }),
-    /** Worded, but not heard yet: the service doesn't tell the panel this code, and its walk ends as `connection`. */
     'held-too-long': told('ended', 'held-too-long'),
   },
 

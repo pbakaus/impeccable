@@ -10,7 +10,7 @@ export const LIVE = ['waiting', 'walking', 'paused', 'takeover'];
 /** The debugger is on the tab. */
 export const ON_TAB = ['walking', 'paused', 'takeover'];
 /** Why a walk failed, as the panel shows it. */
-export const FAILURES = ['tab-closed', 'connection', 'left-site', 'unguarded', 'switched-off', 'unanswered'];
+export const FAILURES = ['tab-closed', 'connection', 'left-site', 'unguarded', 'switched-off', 'unanswered', 'held-too-long'];
 
 const STEPS_KEPT = 200;
 const NOTES_KEPT = 20;
@@ -132,14 +132,17 @@ function step(view, action) {
     // What the persona left typed as the walk ended (driver.js `rememberTyped`): the fields' names, never their text.
     // `more`: it may have typed in others too (focus that moved as it typed, or more than four), so the list isn't whole.
     case 'left': return { ...view, left: Array.isArray(action.fields) ? action.fields.slice(0, 4).map((field) => text(field, 40)) : [], leftMore: action.more === true };
-    // The server's word on how it went. It may come before or after the tab is let go.
+    // The server's word on how it went. It may come before or after the tab is let go. `failed`: why it ended early,
+    // where nothing here could tell (a walk held too long, which would otherwise end as a dropped connection).
     case 'finish': {
       if (!live && view.state !== 'done') return view;
       const outcome = action.outcome ?? {};
       const doneWhen = Array.isArray(outcome.doneWhen) ? outcome.doneWhen.slice(0, 6).map((check) => ({ text: text(check.text, 300), met: check.met === true })) : null;
+      const failed = FAILURES.includes(action.failed) ? action.failed : null;
       return {
         ...view,
-        state: 'done',
+        state: failed ? 'failed' : 'done',
+        ...(failed ? { failure: { reason: failed, detail: '' } } : {}),
         workflow: view.workflow && doneWhen ? { ...view.workflow, doneWhen } : view.workflow,
         outcome: {
           finished: outcome.finished === true,

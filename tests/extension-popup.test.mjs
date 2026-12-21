@@ -932,6 +932,17 @@ for (const [label, marks, named] of [['said No at step 2', { 2: 'no', 3: 'no' },
   });
 }
 
+// Catches a walk held too long told in the panel as a dropped connection: the server's last word says why it ended,
+// the socket closing after it changes nothing, and its results stay one press away.
+test('the side panel says a walk held too long ended for that, with its results', async () => {
+  const { reduce } = await import('../extension/walks/view.js');
+  const { COPY } = await import('../extension/walks/panel/copy.js');
+  const replayUrl = 'https://impeccable.reviews/app/tidy/outings/o-1';
+  const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome: { finished: false, issues: [] }, replayUrl, failed: 'held-too-long' }, { type: 'fail', reason: 'connection' }].reduce(reduce, STUBS.waiting);
+  const h = await sidePanel({ view: ended, status: signedIn, tab: 7 });
+  assert.deepEqual([h.body.dataset.screen, h.body.dataset.reason, h.app.querySelector('p.err')?.textContent, h.acts().includes('results')], ['end', 'held-too-long', COPY.failed['held-too-long'], true]);
+});
+
 // Catches (REN-2331): the delighted face on a walk whose persona didn't get through.
 for (const [label, outcome, mood, heading] of [['got through', { finished: true, issues: [] }, 'delighted', / got through\.$/], ['with friction', { finished: true, issues: [{ n: 1 }] }, 'confident', / got through, with friction\.$/], ['got partway', { finished: false, issues: [] }, 'confused', / got partway\.$/], ['ran out of time', { finished: false, issues: [], outOfTime: true }, 'confused', / ran out of time\.$/]]) {
   test(`the side panel's ending shows ${mood} when the persona ${label}`, async () => {
