@@ -1892,7 +1892,7 @@ fn own_persona(a: &Args, say: &Say, io: &mut Io) -> Result<i32, Stop> {
             let mut door = Door::open(io)?;
             // Impeccable writes the card with a model, which can take most of half a minute.
             door.within(Duration::from_secs(60));
-            let answer = door.post(PERSONAS, body).map_err(|stop| own_refused(stop, true, &io.env))?;
+            let answer = own_write(&mut door, PERSONAS, body, true)?;
             let (Some(slug), Some(name)) = (answer["slug"].as_str(), answer["persona"]["name"].as_str()) else {
                 return Err(Stop::Outdated);
             };
@@ -1915,7 +1915,7 @@ fn own_persona(a: &Args, say: &Say, io: &mut Io) -> Result<i32, Stop> {
                 return Err(usage(format!("Name the persona by its slug, as `{}` lists it.", cmd("journeys personas"))));
             }
             let mut door = Door::open(io)?;
-            let answer = door.post(&format!("{PERSONAS}/{slug}/remove"), json!({})).map_err(|stop| own_refused(stop, false, &io.env))?;
+            let answer = own_write(&mut door, &format!("{PERSONAS}/{slug}/remove"), json!({}), false)?;
             if say.json {
                 say.out(io, &answer.to_string());
             } else {
@@ -1929,18 +1929,37 @@ fn own_persona(a: &Args, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     }
 }
 
+/// A `personas create` or `remove` sent to the service. One from before these
+/// doors has no route for them, which is not journeys being off.
+fn own_write(door: &mut Door, path: &str, body: Value, create: bool) -> Result<Value, Stop> {
+    let url = format!("{}{path}", door.account.issuer);
+    match door.session.call(|client, token| client.post_json(&url, token, body.clone())) {
+        Ok(answer) => Ok(answer),
+        Err(SessionError::Api(ApiError::Status { status: 404, code: None, .. })) => {
+            let what = if create { "make" } else { "remove" };
+            Err(Stop::Said("not-built", format!("Impeccable can't {what} personas from the terminal yet. Your agent can, with Impeccable's MCP.")))
+        }
+        Err(e) => Err(own_refused(stop_of(e, &door.env), create, &door.env)),
+    }
+}
+
 /// A refusal of `personas create` or `remove`, in its own words: the service's
 /// code for the persona, never a journey's line for it.
 fn own_refused(stop: Stop, create: bool, env: &HashMap<String, String>) -> Stop {
-    let Stop::Refusal(code) = &stop else { return stop };
+    let (Stop::Refusal(_) | Stop::Said("not-pro", _)) = &stop else { return stop };
     let cmd = |sub: &str| crate::next_step::command(env, sub);
-    let (code, line): (&'static str, String) = match code.as_str() {
+    let (code, line): (&'static str, String) = match stop.code() {
         "invalid" if create => ("invalid", "Describe them in 8 to 1500 characters of plain text.".into()),
         "invalid" => ("invalid", "Only your own personas can be removed, not Impeccable's.".into()),
         "not-found" => ("not-found", format!("None of your own personas has that slug. See them with `{}`.", cmd("journeys personas"))),
         "limit" => ("limit", format!("You have as many personas of your own as there can be. Remove one with `{}` first.", cmd("journeys personas remove <slug>"))),
         "quota" => ("quota", "That's a lot of personas for now. Try again later.".into()),
-        "not-pro" | "no-access" => ("not-pro", "Personas of your own aren't on for this account.".into()),
+        "not-pro" => {
+            let home = Account::from_env(env).ok().and_then(|a| a.home_url()).unwrap_or("https://app.impeccable.style/app");
+            ("not-pro", format!("Personas of your own come with Impeccable Pro. Start your 14-day trial at {home}/-/account?tab=plan"))
+        }
+        "no-access" => ("no-access", "Personas of your own aren't on for this account.".into()),
+        "not-enabled" => ("not-enabled", "Impeccable isn't making personas of your own yet.".into()),
         _ => return stop,
     };
     Stop::Said(code, line)

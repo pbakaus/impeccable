@@ -4232,7 +4232,10 @@ trying the page. A cancelled journey with no replay names its page.
   repository. When the name the words give is already one of theirs, the
   service names the persona by another, and the command says which name was
   taken. A one-word goal of `create` or `remove` is refused with the persona
-  command, never started as a journey.
+  command, never started as a journey. `not-pro` names Impeccable Pro and
+  links its trial on the Plan page. A service without these doors answers
+  a 404 with no code, which reads as `not-built` (the terminal can't do
+  this yet), never as journeys being off.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
   lists the person's own journeys, newest first: id, when it started, who

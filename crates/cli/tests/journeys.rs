@@ -1021,6 +1021,19 @@ fn personas_of_your_own_are_made_and_removed_outside_any_repository() {
     let said = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.code() == Some(2) && said.contains("None of your own personas") && !said.contains("Update"), "{said}");
 
+    // A service without the door answers a bare 404, which is not journeys being off; an account without Pro hears of Pro and its trial.
+    fake.route("POST", "/cli/v1/personas", 404, vec![("content-type", "text/plain".into())], "404 Not Found");
+    answer(&fake, "POST", "/cli/v1/personas/gloria/remove", 403, json!({ "error": "not-pro", "message": "Personas of your own come with Impeccable Pro." }));
+    for (args, code, line) in [
+        (&["journeys", "personas", "create", "Gloria, a retired teacher", "--json"][..], "not-built", "can't make personas from the terminal yet"),
+        (&["journeys", "personas", "remove", "gloria", "--json"], "not-pro", "come with Impeccable Pro. Start your 14-day trial at https://app.impeccable.style/app/-/account?tab=plan"),
+    ] {
+        let out = impeccable(&env, args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!((out.status.code(), stdout_json(&out)["error"].clone()), (Some(2), json!(code)), "{said}");
+        assert!(said.contains(line) && !said.contains("aren't on"), "{said}");
+    }
+
     // Usage refusals send nothing: too short, two devices, an unknown disability, and `journeys create`.
     let before = fake.hits("/cli/v1/personas");
     for args in [&["journeys", "personas", "create", "Gloria"][..], &["journeys", "personas", "create", "Gloria, a teacher", "--device", "phone,tablet"], &["journeys", "personas", "create", "Gloria, a teacher", "--disability", "tired"], &["journeys", "create", "--url", "http://localhost:5173/"]] {
