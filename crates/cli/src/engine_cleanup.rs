@@ -113,10 +113,15 @@ pub(crate) fn consolidate_force(io: &Io, rest: &[String]) {
 /// Says once, on stderr, when this engine is newer than the last one that ran a command
 /// here. The launcher agents and Loop run (`bin/mcp`) picks the newest verified engine in
 /// `bin/`, so one that another command put there (a newer `npx impeccable`, `update`)
-/// takes over from the next call, and nothing else would say so. Only on verbs whose
-/// output someone reads: the MCP server, hooks and workers would use the notice up unseen.
-pub(crate) fn note_engine_change(io: &mut Io, verb: &str, rest: &[String]) {
-    let read = should_trigger(verb, rest) || matches!(verb, "status" | "journeys" | "world" | "walkthrough");
+/// takes over from the next call, and nothing else would say so. Only on commands a person
+/// or an agent runs and reads: the MCP server, hooks, live mode's helpers and workers
+/// would use the notice up unseen.
+pub(crate) fn note_engine_change(io: &mut Io, verb: &str) {
+    let read = matches!(
+        verb,
+        "context" | "detect" | "doctor" | "whoami" | "login" | "logout" | "status" | "taste" | "loop"
+            | "skills" | "install" | "update" | "check" | "journeys" | "world" | "walkthrough"
+    );
     if !RELEASE_BUILD || !read {
         return;
     }

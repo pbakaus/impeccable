@@ -102,7 +102,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
     }
-    crate::engine_cleanup::note_engine_change(io, verb, rest);
+    crate::engine_cleanup::note_engine_change(io, verb);
     crate::engine_cleanup::consolidate_once(io, verb, rest);
     if verb == "context" {
         if let Err(message) = impeccable_context::taste::explicit_focus(rest) {

@@ -5234,7 +5234,8 @@ mod account_tests {
         });
         let no_env = std::collections::HashMap::new();
         let text = status_text(&v(ACCOUNTS[1], json!(ACCOUNTS[0])), &no_env);
-        assert!(text.contains("Loop uses api.impeccable-staging.style, so each agent below is checked against it. npx impeccable status reads api.impeccable.style.\n"), "{text}");
+        let status_cmd = impeccable_account::cli_command(&no_env, "status");
+        assert!(text.contains(&format!("Loop uses api.impeccable-staging.style, so each agent below is checked against it. {status_cmd} reads api.impeccable.style.\n")), "{text}");
         assert!(text.contains("Claude Code: not connected (MCP server for api.impeccable.style, "), "{text}");
         // One service for both: no extra line, and an entry of another kind still reads "different".
         let text = status_text(&v(ACCOUNTS[0], Value::Null), &no_env);

@@ -247,6 +247,11 @@ fn whoami_shows_what_the_plan_includes_and_falls_back_without_the_catalog() {
     let out = impeccable(&env, &["whoami", "--json"]).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["plan"]["id"], "team", "{v}");
+    // A named plan whose Pro answer says no reads as that plan, never also as a trial to start.
+    fake.route("GET", "/cli/v1/entitlement", 200, vec![("content-type", "application/json".into())], r#"{"pro":false,"reason":"not_entitled"}"#);
+    let out = impeccable(&env, &["whoami"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Plan: Team.\n") && !text.contains("trial"), "{text}");
 }
 
 /// Signs in with `login --no-browser` (stdin is not a terminal) from `cwd` and returns

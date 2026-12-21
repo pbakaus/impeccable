@@ -802,16 +802,14 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
     match result {
         Ok(e) => {
             io.out(&setup_status::signed_in_line(&account, setup.as_ref()));
-            // `status`'s own plan line, then what the plan includes.
+            // `status`'s own plan line, then what the plan includes. The trial line only when
+            // no plan is named, so a paid plan whose Pro answer says no never reads as both.
             match (setup.as_ref().and_then(setup_status::plan_line), &plan) {
                 (Some(line), Some(p)) => io.out(&format!("{line}{}", plan_items(p))),
                 (Some(line), None) => io.out(&line),
                 (None, Some(p)) => io.out(&plan_lines(p)),
                 (None, None) if e.pro => io.out("Pro rules: included.\n"),
-                (None, None) => {}
-            }
-            if !e.pro {
-                io.out(&not_pro_line(&io.env));
+                (None, None) => io.out(&not_pro_line(&io.env)),
             }
             0
         }
