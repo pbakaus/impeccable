@@ -3916,8 +3916,15 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   more, `impeccable_sign_in`. Calling it is the sign-in below; once it works,
   the agent gets one `notifications/tools/list_changed` and lists Impeccable's
   tools.
-- **Sign-in again.** When a `tools/call` meets a sign-in that
-  is gone or lacks a scope (no sign-in, refresh refused, 401 or 403), the call
+- **A signed-out call opens nothing.** On a machine that is not signed in
+  (never was, or signed out), a `tools/call` that goes to the service, listed
+  or not (`setup.status`, `journey.start`), answers at once with a tool error
+  result (`isError: true`): `Not signed in to Impeccable. Ask the person
+  whether to sign in, and if they say yes, call impeccable_sign_in.` No browser
+  opens and no sign-in starts. Only `impeccable_sign_in` opens the browser for
+  such a machine.
+- **Sign-in again.** When a `tools/call` meets a sign-in the machine had that
+  is gone or lacks a scope (refresh refused, 401 or 403), the call
   is held: a `notifications/progress` with `Waiting for you to approve in the
   browser` (only when the request carried a `progressToken`), the CLI's
   loopback sign-in in the browser, then the call once more. One sign-in runs

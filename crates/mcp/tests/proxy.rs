@@ -3,7 +3,7 @@
 #[path = "../../account/tests/support/mod.rs"]
 mod support;
 use impeccable_account::login;
-use impeccable_mcp::{serve, service, service_in, Upstream, NO_BROWSER};
+use impeccable_mcp::{serve, service, service_in, Upstream, NO_BROWSER, NOT_SIGNED_IN, SIGN_IN_TOOL};
 use serde_json::{json, Value};
 use std::time::Duration;
 use support::fake::{browser, Fake};
@@ -59,13 +59,37 @@ fn opens_the_browser_only_for_a_missing_scope() {
     }
 }
 
-// Catches a browser that fails to open (DISPLAY set, no working opener) holding the agent's call for five minutes.
+// Catches a machine that is not signed in opening the browser for a call nobody asked to sign in for, a tool the
+// signed-out list hides included: the answer is at once, and no sign-in starts.
+#[test]
+fn a_signed_out_machine_opens_nothing_for_a_call() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-signed-out-call");
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = opened.clone();
+    let up = std::sync::Arc::new(service(env.clone(), true, Box::new(move |_: &str| { seen.store(true, std::sync::atomic::Ordering::SeqCst); true })));
+    for tool in ["setup.status", "journey.start"] {
+        let call = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": tool, "arguments": {} } });
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let started = std::time::Instant::now();
+        serve(call.to_string().as_bytes(), &mut out, &mut err, up.clone());
+        let said: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
+        assert_eq!((said["result"]["content"][0]["text"].as_str(), said["result"]["isError"].as_bool()), (Some(NOT_SIGNED_IN), Some(true)), "{tool}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{tool}: {:?}", started.elapsed());
+    }
+    assert!(!opened.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(fake.hits("/oauth/token"), 0);
+    let dir = impeccable_account::config::Account::from_env(&env).unwrap().dir();
+    assert!(!dir.join("mcp-sign-in.lock").exists());
+}
+
+// Catches a browser that fails to open (DISPLAY set, no working opener) holding the agent's sign-in for five minutes.
 #[test]
 fn answers_at_once_when_the_browser_does_not_open() {
     let fake = Fake::start();
     let env = fake.env("mcp-no-opener");
     let up = std::sync::Arc::new(service(env.clone(), true, Box::new(|_: &str| false)));
-    let call = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } });
+    let call = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": SIGN_IN_TOOL, "arguments": {} } });
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let started = std::time::Instant::now();
     serve(call.to_string().as_bytes(), &mut out, &mut err, up.clone());
