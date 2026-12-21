@@ -4700,23 +4700,23 @@ describe('walk worker', () => {
     }
   });
 
-  // Catches the side panel showing no time left for a question the walk raised itself, or keeping its own guess once the
-  // poll for an answer said how long is left (any question it raises takes that; another site is asked on a walk of the
-  // person's own tab, whose poll the server doesn't answer, so there its own wait is what shows).
-  it('says the time left for another site it asks about, its own wait until the poll says otherwise', async () => {
+  // Catches the side panel showing no time left for another site the walk of the person's own tab asks about, or keeping
+  // its own guess once the poll for an answer said how long is left: the server says the walk's held time there too, when
+  // that runs out first.
+  it('says the time left for another site it asks about, its own wait until the poll says otherwise', async (t) => {
     const { ops, command, current } = await ownTab();
     const { answersFrom } = await import('../extension/walks/control.js');
     let heard;
     answersFrom((ask, open, told) => { heard = told; return new Promise(() => {}); });
     page.seen = {};
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     try {
       await ops.mouse(click);
       move('https://later.example.org/');
       for (let turn = 0; turn < 40 && !heard; turn++) await settle(5);
       const own = current().ask.until - Date.now();
       heard(90_000);
-      const told = current().ask.until - Date.now();
-      assert.deepEqual([own > 5 * 60_000 - 5_000 && own <= 5 * 60_000, told > 85_000 && told <= 90_000], [true, true]);
+      assert.deepEqual([own, current().ask.until - Date.now()], [5 * 60_000, 90_000]);
       await command('no');
       await settle(5);
     } finally {
