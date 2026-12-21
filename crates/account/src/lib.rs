@@ -1093,7 +1093,7 @@ mod plain_run_tests {
         assert!(already_signed_in(&mut io4, false));
         let err = String::from_utf8(cap4.stderr.borrow().clone()).unwrap();
         assert!(err.contains("Already signed in"), "{err}");
-        assert!(err.contains("npx impeccable login --force"), "{err}");
+        assert!(err.contains("npx impeccable@latest login --force"), "{err}");
         let _ = std::fs::remove_dir_all(&account.home);
     }
 

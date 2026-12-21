@@ -250,17 +250,17 @@ const RISKY = /\b(?:delete|remove|erase|revoke|archive|trash|deactivate|cancel|b
 /**
  * The `item` the server says the persona clicked for, held up against the row the press lands in (driver.js `rowAt`):
  * the item when every word that tells it from other rows is in that row; false when none is, on a delete or a pay
- * (another row's Delete, or a row that can't be told): that press is held, never asked about; else undefined, and the
- * question names only the button.
+ * (another row's Delete, or a row that can't be told; `kind` the server's own mark, if it asked): that press is held,
+ * never asked about; else undefined, and the question names only the button.
  */
-function itemIn(item, said, row) {
+function itemIn(item, said, row, kind) {
   const own = new Set(wordsOf(said));
   const tells = [...new Set(wordsOf(typeof item === 'string' ? item : ''))].filter((w) => w.length > 1 && !own.has(w) && !POINTING.test(w));
   if (tells.length === 0) return undefined;
   const there = new Set(wordsOf(row));
   const found = tells.filter((w) => there.has(w)).length;
   if (found === tells.length) return item;
-  return found === 0 && RISKY.test(said) ? false : undefined;
+  return found === 0 && (RISKY.test(said ?? '') || kind === 'delete' || kind === 'pay') ? false : undefined;
 }
 
 /**
@@ -344,8 +344,12 @@ for (const [name, run] of Object.entries(ops)) {
         if (!agreed) {
           // Another site the person let the walk go to is only looked at: no deed is asked for there.
           if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
-          // A click or key the server asks about is read as it is asked, as one asked here was.
-          if (!askedPress) askedPress = await pressedNow(name, req, withoutBadge);
+          // A click or key the server asks about is read as it is asked, as one asked here was, and held the same way
+          // when its row shows none of the item it is for: the server's question is never put for another row's Delete.
+          if (!askedPress) {
+            askedPress = await pressedNow(name, req, withoutBadge);
+            if (askedPress && askedPress.said !== UNREADABLE && itemIn(req?.item, askedPress.said, askedPress.row, ask.kind) === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
+          }
           // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
           // the question as the person sees it, so an answer given where the journey was started matches it.
           if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what, q: ask.q });

@@ -3491,7 +3491,7 @@ it couldn't, then exits 1.
 `impeccable login` on a machine whose stored sign-in to this account is still
 good opens no browser and prints no link (stdout stays empty, also under
 `--no-browser`). It exits 0 with `Already signed in to {account}. To sign in
-again: npx impeccable login --force` and the Pro line `whoami` prints, or, when the
+again: npx impeccable@latest login --force` (with no `IMPECCABLE_SELF`) and the Pro line `whoami` prints, or, when the
 service cannot be reached, `Already signed in to {account}. Couldn't reach it
 to check the sign-in: {error}.` The browser sign-in goes ahead as before when
 there is no sign-in, it expired or the service ended it, it cannot be read, or
@@ -3524,7 +3524,8 @@ keeps the earlier lines, from the entitlement's `plan` or `pro`.
 
 Every sign-in failure ends with the command that fixes it: `<self> login`,
 where `<self>` is the launcher `IMPECCABLE_SELF` names (spelled as
-`launcher::spell_self` spells it), else `npx impeccable`. `login` prints
+`launcher::spell_self` spells it), else `npx impeccable@latest`, the value
+the npm shim passes too, never a version. `login` prints
 ``Sign-in failed: {error}. Run `<self> login`.``; the browser tab of a
 sign-in that didn't finish says `Sign-in didn't finish. To try again, run this
 in your terminal:` and the command; `whoami` prints ``Not signed in. Run
@@ -4270,7 +4271,10 @@ trying the page. A cancelled journey with no replay names its page.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
   lists the person's own journeys, newest first: id, when it started, who
-  took it, how it ended and the task. `--limit` is 1 to 50. A page shorter
+  took it, how it ended and the task. A failed journey reads "Site didn't
+  load" when its first page didn't load (`unreachable`), "Didn't start" when
+  it never began (`startedAt` null), else "Stopped partway"; the result of
+  `journeys status` for either opens "didn't start". `--limit` is 1 to 50. A page shorter
   than asked that carries `older` is read on from `older` (at most five
   reads); when `older` is left, the last line names `journeys list --before
   <older>`. With `--pr <n>` (the repository from `--repo`, else the
@@ -4381,19 +4385,24 @@ them to a Chrome notification.
 Chrome. A Chrome start and `status` on a journey not yet walking print one
 line from `chrome` (`connected`, `seenAt`, `grants`; on a start, the older
 `extension` when `chrome` is absent): connected and when last seen; not
-connected and never seen (no extension set up: install it from the Chrome
-Web Store link, sign in to it with the same account, run the command again);
-not connected but seen before (Chrome isn't open: the journey begins once it
-is); or connected on an extension too old for the journey (`grants` false:
+connected and either never seen or with `install` sent (no extension signed
+in: install it from the Chrome Web Store link, sign in to it with the same
+account, run the command again); not connected but seen before (the
+extension hasn't checked in lately, which the service can't tell apart from
+Chrome closed, the extension turned off or removed, or signed in with
+another account,
+so the line names `chrome://extensions` and the same account: the journey
+begins once it checks in); or connected on an extension too old for the journey (`grants` false:
 the store link to update it). A start refused `no-browser` (or `not-built`)
 is Impeccable's side, never the person's extension. A Chrome start whose
-`chrome` says no extension has ever checked in for the account (not
-connected, no `seenAt`; from an older service, `extension.signedIn` not
-true) is called off at once with the install steps, `no-browser`, exit 2,
+`chrome` says no extension is signed in for the account (not connected,
+with no `seenAt` or with `install` sent; from an older service,
+`extension.signedIn` not true) is called off at once with the install steps, `no-browser`, exit 2,
 before anything opens. A journey that failed
 `no-browser` with `why` prints why Chrome never took it in place of the
 general line: `no-extension` the install steps with the link,
-`extension-offline` that Chrome wasn't open, `site-not-allowed` the update
+`extension-offline` that the extension didn't check in, with the fix for
+Chrome closed, the extension off or removed, and another account, `site-not-allowed` the update
 link, `not-picked-up` that Chrome had it but didn't begin it. The service
 ends a journey a command started that Chrome hasn't taken within five
 minutes (`failed`, `no-browser`, with `why`, exit 1). The command's own
@@ -4402,8 +4411,9 @@ wait runs out (error `no-browser`, the
 journey called off), its line comes from the last read in those words:
 connected with `grants` false is the update link, connected otherwise
 `not-picked-up`'s, not connected and seen before `extension-offline`'s, not
-connected and never seen `no-extension`'s; no `chrome` sent says the journey
-didn't begin in Chrome within five minutes and to check Chrome is open. A
+connected and never seen (or with `install`) `no-extension`'s; no `chrome`
+sent says the journey didn't begin in Chrome within five minutes and to
+check Chrome is open and the extension on and signed in. A
 journey whose cancel failed says instead that it may still be waiting, with
 its page. No
 line says to press Start or offers `--cloud`. That wait doesn't
@@ -4432,6 +4442,16 @@ it is.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
 the app is `--app <key>`, else `main`. `status` and `stop` need neither.
+With neither a repository nor `--app`, a start and `journeys personas` are the
+person's own space, as MCP has it: the start sends no `repo` and no `app`, and
+the personas read sends no query. That space takes a goal at a `--url` in
+Chrome; a saved journey, `--save`, `--pr`, `--cloud`, `--app` and `journeys
+saved` still need a repository and refuse `bad-usage` before any request. A
+`bad-request` answer to an own-space call reads as that same line, since a
+service that can't reach the space reads the call as malformed. `not-pro` there
+says the space comes with Pro and names `--repo` for a Team plan. A `no-app`
+refusal's `apps` keys are read: with `--app` left out and one key, the call is
+made again with it; otherwise the line lists the keys (`error: "no-app"`).
 
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the

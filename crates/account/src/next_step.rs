@@ -1,19 +1,23 @@
 //! Every sign-in failure ends with the command that fixes it (REN-2669),
 //! spelled the way this run was started: the skill's launcher path when it
-//! exported `IMPECCABLE_SELF`, else `npx impeccable`, which works with or
-//! without a global install.
+//! exported `IMPECCABLE_SELF`, else [`NPX`], which works with or without a
+//! global install.
 
 use std::collections::HashMap;
 
+/// The npx spelling every hint falls back to. `@latest` so npx fetches the
+/// current release instead of reusing an older copy it has cached or a
+/// project has installed; the npm shim passes the same value.
+pub const NPX: &str = "npx impeccable@latest";
+
 /// How this CLI was started: the skill's launcher path or npm shim value when
-/// `IMPECCABLE_SELF` is set, else `npx impeccable`, which works with or without
-/// a global install.
+/// `IMPECCABLE_SELF` is set, else [`NPX`].
 pub fn cli_prefix(env: &HashMap<String, String>) -> String {
     env.get("IMPECCABLE_SELF")
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
         .map(|v| impeccable_common::launcher::printed_self(v, std::path::Path::new(v).is_file()))
-        .unwrap_or_else(|| "npx impeccable".to_string())
+        .unwrap_or_else(|| NPX.to_string())
 }
 
 /// `<self> <subcommand>`, spelled the way this run was started.
@@ -55,9 +59,9 @@ mod tests {
     fn the_command_is_spelled_as_this_run_was_started() {
         let dir = std::env::temp_dir();
         assert_eq!(login_command(&env(&dir, Some(SELF))), format!("{SELF} login"));
-        assert_eq!(login_command(&env(&dir, None)), "npx impeccable login");
-        assert_eq!(login_command(&env(&dir, Some("  "))), "npx impeccable login");
-        assert_eq!(login_command(&env(&dir, Some("npx impeccable"))), "npx impeccable login");
+        assert_eq!(login_command(&env(&dir, None)), "npx impeccable@latest login");
+        assert_eq!(login_command(&env(&dir, Some("  "))), "npx impeccable@latest login");
+        assert_eq!(login_command(&env(&dir, Some("npx impeccable@latest"))), "npx impeccable@latest login");
     }
 
     // Catches (review, Greptile): a launcher under a folder with a space,
@@ -92,6 +96,7 @@ mod tests {
             status: 403,
             code: Some("insufficient_scope".into()),
             field: None,
+            apps: vec![],
         });
         let lines = [
             ("login", crate::sign_in_failed(&env, "the sign-in was cancelled")),
