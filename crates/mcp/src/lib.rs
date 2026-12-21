@@ -11,8 +11,9 @@
 //! naming `impeccable login`. Only one sign-in runs on the machine at a time: a second agent's call waits for it.
 //!
 //! A machine that is not signed in (never was, or signed out) opens nothing for a call: the answer is at once, one
-//! line saying so and naming `impeccable_sign_in`. Only that tool opens the browser for it, when the person asks. A
-//! refused refresh signs the machine out, so only the call that meets it is held; later calls answer as signed out.
+//! line saying so and naming `impeccable_sign_in`, or without a browser the one line naming `impeccable login`. Only
+//! that tool opens the browser for it, when the person asks. A refused refresh signs the machine out, so only the call
+//! that meets it is held; later calls answer as signed out.
 //!
 //! stdout carries MCP frames only; diagnostics go to stderr. No token, authorization code, `state` or authorization
 //! URL is ever written to either.
@@ -42,7 +43,8 @@ pub const WAITING: &str = "Waiting for you to approve in the browser";
 pub const NOT_APPROVED: &str = "Waiting for you to approve in the browser. Approve it there, then ask again.";
 /// The answer where no browser can open (SSH, no display).
 pub const NO_BROWSER: &str = "Sign in again: run `npx impeccable login`";
-/// The answer to any call but the sign-in tool on a machine that is not signed in: at once, and nothing opens.
+/// The answer to any call but the sign-in tool on a machine that is not signed in and can open a browser: at once, and
+/// nothing opens. Where no browser can open it is [`NO_BROWSER`].
 pub const NOT_SIGNED_IN: &str = "Not signed in to Impeccable. Ask the person whether to sign in, and if they say yes, call impeccable_sign_in.";
 /// The sign-in tool a signed-out list always carries: the way to Impeccable's own tools. Calling it signs in (the held
 /// path, and the only call that opens the browser for a machine that is not signed in), and the agent is then told its
@@ -1955,10 +1957,11 @@ fn held_from(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upst
         Ok(pair) => return pair,
         Err(Failure::Unavailable(line)) => return (said(&id, request, &line), None),
         Err(Failure::Other(why)) => return (failed(&id, Failure::Other(why)), None),
-        Err(Failure::Auth) if !may_sign_in => return (said(&id, request, NOT_SIGNED_IN), None),
+        // Where no browser can open, the sign-in tool can't sign in either, so the answer names the login command.
         Err(Failure::Auth | Failure::InsufficientScope(_)) if !upstream.browser() => {
             return (said(&id, request, NO_BROWSER), None);
         }
+        Err(Failure::Auth) if !may_sign_in => return (said(&id, request, NOT_SIGNED_IN), None),
         Err(Failure::Auth) => None,
         Err(Failure::InsufficientScope(login)) => login,
     };

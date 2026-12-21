@@ -3920,8 +3920,9 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   (never was, or signed out), a `tools/call` that goes to the service, listed
   or not (`setup.status`, `journey.start`), answers at once with a tool error
   result (`isError: true`): `Not signed in to Impeccable. Ask the person
-  whether to sign in, and if they say yes, call impeccable_sign_in.` No browser
-  opens and no sign-in starts. Only `impeccable_sign_in` opens the browser for
+  whether to sign in, and if they say yes, call impeccable_sign_in.` Where no
+  browser can open, the answer is the **No browser** line below instead. No
+  browser opens and no sign-in starts. Only `impeccable_sign_in` opens the browser for
   such a machine. A refused refresh signs the machine out, so after one (in
   this session's start, say, or another agent's call) a call answers this way
   too.
