@@ -203,7 +203,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
   const busy = async () => Boolean(await auto?.busy?.().catch(() => false));
   /** The journey whose site the side panel is asking about, by id: one at a time. */
   let asking = null;
-  /** The last check-in's list, its `live()`, and the ids it started: what `publish` writes the waiting rows from. */
+  /** The last check-in's list, its `live()`, the ids it started and when it was read: what `publish` writes the waiting rows from. */
   let round = null;
   /**
    * Writes the journeys waiting for Chrome (`WAITS`) after a check-in that read the list: only while Chrome walks
@@ -215,13 +215,12 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     round = null;
     if (!was || !was.live()) return;
     const [kept, always, walking] = [await shown(), await auto.sites(), await busy()];
-    const now = Date.now();
     const rows = walking ? was.journeys.filter((journey) => {
       const one = kept[journey.id];
       const origin = originOf(journey.url);
       return !one?.declined && !one?.answered && !one?.tried && !was.taking.has(journey.id) && journey.id !== asking
         && (grantOf(journey) || (origin && !isOwnPage(journey.url) && always.includes(origin)));
-    }).map((journey) => ({ id: journey.id, persona: journey.persona, task: journey.task, ...(journey.left ? { until: now + journey.left } : {}) })) : [];
+    }).map((journey) => ({ id: journey.id, persona: journey.persona, task: journey.task, ...(journey.left ? { until: was.at + journey.left } : {}) })) : [];
     const done = writes.then(() => {
       if (!was.live()) return undefined;
       return rows.length ? chrome.storage.session.set({ [WAITS]: rows }) : chrome.storage.session.remove(WAITS);
@@ -255,7 +254,7 @@ export function checkIns({ session, chrome, issuer, auto = null }) {
     const journeys = await session.waiting({ auto: Boolean(auto) }).catch(() => null);
     if (!journeys || !live()) return;
     const taking = new Set();
-    round = { journeys, live, taking };
+    round = { journeys, live, taking, at: Date.now() };
     // Not nows the server has yet to hear.
     for (const [id, journey] of Object.entries(await shown())) if (journey.decline && live()) await decline(id);
     // Kept before it starts or is asked about: a worker ended between the two never takes it a second time.

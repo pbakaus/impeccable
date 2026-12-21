@@ -293,7 +293,8 @@ body.is-site-prompt .ask { margin-top: 16px; gap: 14px; padding: 18px; }
 .end-issues span { color: var(--muted); }
 div.hist-row { cursor: default; }
 /* Journeys waiting for Chrome, under the walk or its end: History's rows, in their card. */
-.waits { flex: none; margin-top: 16px; }
+/* Many of them scroll inside their card, never pushing what is above them or Stop off the panel. */
+.waits { flex: 0 1 auto; min-height: 90px; margin-top: 16px; overflow-y: auto; }
 .screen-end .btn-big { margin-top: 24px; }
 .btn.sm { height: 32px; padding: 0 12px; }
 .btn.full { width: 100%; }

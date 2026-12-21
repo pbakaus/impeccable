@@ -1688,7 +1688,7 @@ function question() {
 const timeLeft = (until) => (Number.isFinite(until) && until > Date.now() ? el('p', { class: 'ask-left', 'data-act': 'ask-left', text: COPY.ask.left(until - Date.now()) }) : null);
 /** While a question, a sign-in or a journey waiting for Chrome has a deadline, the panel draws again every so often so its time left counts down. */
 let askTick = null;
-const tickAsk = () => { if (askTick === null && (Number.isFinite(view.ask?.until) || Number.isFinite(view.heldUntil) || waits().some((one) => Number.isFinite(one.until)))) askTick = setTimeout(() => { askTick = null; render(); }, 15_000); };
+const tickAsk = () => { if (askTick === null && (Number.isFinite(view.ask?.until) || Number.isFinite(view.heldUntil) || (['walking', 'end'].includes(screen()) && waits().some((one) => Number.isFinite(one.until))))) askTick = setTimeout(() => { askTick = null; render(); }, 15_000); };
 
 /**
  * Journeys started from the terminal or by an agent that Chrome begins once it is free (account/waiting.js `WAITS`):
