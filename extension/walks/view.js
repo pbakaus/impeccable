@@ -76,7 +76,10 @@ export function reduce(view, action) {
   // An agent's first site is asked before its tab opens, while it waits.
   const standing = next.state === 'walking' || (next.state === 'waiting' && next.ask?.kind === 'site');
   const asked = next.ask && !standing ? { ...next, ask: null } : next;
-  return (asked.withheld || asked.pictured) && !atSignIn(asked) ? { ...asked, withheld: false, pictured: false } : asked;
+  // A sign-in's time left goes with it.
+  const { heldUntil, ...unheld } = asked;
+  const kept = heldUntil !== undefined && !atSignIn(asked) ? unheld : asked;
+  return (kept.withheld || kept.pictured) && !atSignIn(kept) ? { ...kept, withheld: false, pictured: false } : kept;
 }
 
 function step(view, action) {
@@ -132,6 +135,15 @@ function step(view, action) {
       if (!(view.state === 'walking' || (view.state === 'waiting' && action.ask?.kind === 'site')) || view.ask || !ASKS.includes(action.ask?.kind)) return view;
       return { ...view, ask: { kind: action.ask.kind, what: text(action.ask.what, ASK_SHOWN), ...(Number.isFinite(action.ask.until) ? { until: action.ask.until } : {}) } };
     case 'answer': return view.ask ? { ...view, ask: null } : view;
+    // When what stands ends if nobody answers, as the server says it again (control.js `heard`): the question's, else the
+    // sign-in's. A few seconds either way is the same time left, and draws nothing new.
+    case 'deadline': {
+      const until = action.until;
+      const moved = (was) => !Number.isFinite(was) || Math.abs(was - until) >= 5_000;
+      if (!Number.isFinite(until)) return view;
+      if (view.ask) return view.ask.kind !== 'site' && moved(view.ask.until) ? { ...view, ask: { ...view.ask, until } } : view;
+      return atSignIn(view) && moved(view.heldUntil) ? { ...view, heldUntil: until } : view;
+    }
     // Nobody answered a deed's question in time: the server ends the walk ('fail').
     case 'unanswered': return ON_TAB.includes(view.state) ? { ...view, unanswered: true } : view;
     // The tab sent a write the hold kept back while paused at a sign-in (a passkey, an approval on a phone, a sign-in

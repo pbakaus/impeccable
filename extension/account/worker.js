@@ -104,9 +104,9 @@ const auto = BUILD.agent ? {
   },
   /**
    * The side panel's site question, for a journey waiting on a site not always allowed yet (waiting.js): asked for the
-   * person's agent, whose list Always allow writes to.
+   * person's agent, whose list Always allow writes to. `left`: ms until it ends if Chrome hasn't begun it.
    */
-  ask: (origin) => askJourney(origin, agentName()),
+  ask: (origin, left) => askJourney(origin, agentName(), left),
   withdraw: withdrawJourney,
 } : null;
 const agent = checkIns({ session, chrome, issuer: () => issuer, auto });
