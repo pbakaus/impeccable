@@ -3479,7 +3479,7 @@ it couldn't, then exits 1.
 `impeccable login` on a machine whose stored sign-in to this account is still
 good opens no browser and prints no link (stdout stays empty, also under
 `--no-browser`). It exits 0 with `Already signed in to {account}. To sign in
-again: npx impeccable login --force` and the Pro line `whoami` prints, or, when the
+again: npx impeccable@latest login --force` (with no `IMPECCABLE_SELF`) and the Pro line `whoami` prints, or, when the
 service cannot be reached, `Already signed in to {account}. Couldn't reach it
 to check the sign-in: {error}.` The browser sign-in goes ahead as before when
 there is no sign-in, it expired or the service ended it, it cannot be read, or
@@ -3500,7 +3500,8 @@ in-app without deadlocking.
 
 Every sign-in failure ends with the command that fixes it: `<self> login`,
 where `<self>` is the launcher `IMPECCABLE_SELF` names (spelled as
-`launcher::spell_self` spells it), else `npx impeccable`. `login` prints
+`launcher::spell_self` spells it), else `npx impeccable@latest`, the value
+the npm shim passes too, never a version. `login` prints
 ``Sign-in failed: {error}. Run `<self> login`.``; the browser tab of a
 sign-in that didn't finish says `Sign-in didn't finish. To try again, run this
 in your terminal:` and the command; `whoami` prints ``Not signed in. Run
