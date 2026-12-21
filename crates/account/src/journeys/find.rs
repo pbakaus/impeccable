@@ -77,6 +77,17 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
                 ));
             }
             Err(Ok(Some(code))) => return Err(super::stop_of(not_found(code), &door.env)),
+            // A pull request's journeys are for whoever can read its repository on GitHub.
+            Err(Err(Stop::Refusal(code))) if code == "no-access" && page.pr.is_some() => {
+                return Err(Stop::Said(
+                    "no-access",
+                    format!(
+                        "You can't see the journeys on {}#{}: you can't read that repository on GitHub, or it isn't connected to Impeccable.",
+                        plain(page.repo.unwrap_or("")),
+                        pr.as_deref().unwrap_or("")
+                    ),
+                ));
+            }
             Err(Err(stop)) => return Err(stop),
         };
         let list = answer["journeys"]
@@ -164,7 +175,9 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
         say.out(io, &say.dim(&format!("{more} older not shown. Narrow it with --repo owner/name.")));
     }
     let status_cmd = crate::next_step::command(&io.env, "journeys status <id>");
-    say.out(io, &say.dim(&format!("Read one with `{status_cmd}`.")));
+    // Everyone's journeys on a pull request: each opens at its link, and status reads only your own.
+    let read = if page.pr.is_some() { "Open one at its link, or read your own with" } else { "Read one with" };
+    say.out(io, &say.dim(&format!("{read} `{status_cmd}`.")));
     Ok(0)
 }
 
