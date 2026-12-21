@@ -118,6 +118,9 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
             (Some(words), _) => plain(words),
             (None, "walking") => "Still going".into(),
             (None, "queued" | "waiting_for_browser") => "Not started yet".into(),
+            // A site that didn't load, in the words `journeys status` and the agent's tools use.
+            (None, "failed") if j["error"] == "unreachable" => "Site didn't load".into(),
+            (None, "failed") if super::never_began(j) => "Didn't start".into(),
             (None, "failed") => "Stopped partway".into(),
             (None, "cancelled") => "Cancelled".into(),
             (None, _) => "Ended".into(),
@@ -183,7 +186,7 @@ fn when(iso: &str) -> String {
 
 /// A 404 with a code the route has no line of its own for, as any read's.
 fn not_found(code: String) -> SessionError {
-    SessionError::Api(ApiError::Status { status: 404, code: Some(code), field: None })
+    SessionError::Api(ApiError::Status { status: 404, code: Some(code), field: None, apps: vec![] })
 }
 
 /// What a link names: the id of the person's own journey, or a shared read.

@@ -18,6 +18,7 @@ import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
 import { ALARM, answersFor, checkIns, continuesFor } from './waiting.js';
 import { liveState, serveLive } from './live/worker.js';
 import { serveLoop } from './live/loop.js';
+import OPTIONS from '../walks/persona-options.json' with { type: 'json' };
 
 const POPUP = chrome.runtime.getURL('popup/');
 /** The ids the server's sign-in knows: the store's, and the one the manifest key pins for a copy loaded unpacked. */
@@ -103,9 +104,9 @@ const auto = BUILD.agent ? {
   },
   /**
    * The side panel's site question, for a journey waiting on a site not always allowed yet (waiting.js): asked for the
-   * person's agent, whose list Always allow writes to.
+   * person's agent, whose list Always allow writes to. `left`: ms until it ends if Chrome hasn't begun it.
    */
-  ask: (origin) => askJourney(origin, agentName()),
+  ask: (origin, left) => askJourney(origin, agentName(), left),
   withdraw: withdrawJourney,
 } : null;
 const agent = checkIns({ session, chrome, issuer: () => issuer, auto });
@@ -311,10 +312,12 @@ async function plan(message) {
 /** Who walks, as the side panel picked them: a name, and the face sheet when there is one (session.js `faceOf`, a `data:` picture). */
 const walkerOf = (who) => (typeof who?.name === 'string' && who.name ? { name: who.name.slice(0, 120), face: faceOf(who.face) } : null);
 
+/** The side panel's word for a device, as the server names it (../walks/persona-options.json). */
+const serverDevice = (word) => OPTIONS.aliases[word] ?? word;
 /** The width the side panel picked, as the server names it (walks/driver.js `DEVICES`); none is the tab as it is. */
-const SERVER_DEVICE = { phone: 'mobile', tablet: 'tablet' };
+const SERVER_DEVICE = Object.fromEntries(['phone', 'tablet'].map((word) => [word, serverDevice(word)]));
 /** A persona's own device, as the server names it: a computer is said too, where a walk's width leaves it out. */
-const MAKE_DEVICE = { desktop: 'desktop', ...SERVER_DEVICE };
+const MAKE_DEVICE = { desktop: serverDevice('desktop'), ...SERVER_DEVICE };
 
 /**
  * Whether the server in use takes a walk's width (`widths` on /me), an app persona's app (`ownApp`), or a new persona's

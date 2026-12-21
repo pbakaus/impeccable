@@ -209,7 +209,7 @@ fn connect_refuses_plainly_without_loop() {
     let out = b.run(&["loop", "connect"]);
     assert!(!out.status.success());
     assert!(
-        text(&out).contains("impeccable loop install"),
+        text(&out).contains("impeccable@latest loop install"),
         "{}",
         text(&out)
     );
@@ -272,7 +272,7 @@ fn connect_adds_the_mcp_server_and_hooks_and_disconnect_removes_exactly_them() {
     assert!(out.status.success(), "{}", text(&out));
     let said = text(&out);
     // No agent signs in on its own: one CLI sign-in serves every agent's server.
-    assert!(said.contains("Sign in: run `npx impeccable login`.") && !said.contains("/mcp") && !said.contains("mcp login"), "{said}");
+    assert!(said.contains("Sign in: run `npx impeccable@latest login`.") && !said.contains("/mcp") && !said.contains("mcp login"), "{said}");
 
     // The MCP server: the local one, for both agents, in their own files.
     assert_eq!(claude_entry(&b.home().join(".claude.json")), b.claude_server());
@@ -638,7 +638,7 @@ fn loops_staging_server_is_the_one_every_entry_names() {
     let staging = "https://api.impeccable-staging.style";
     assert_eq!(claude_entry(&b.home().join(".claude.json"))["env"]["IMPECCABLE_ACCOUNT_URL"], staging);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["agents"][0]["signIn"], format!("run `IMPECCABLE_ACCOUNT_URL={staging} npx impeccable login`."));
+    assert_eq!(v["agents"][0]["signIn"], format!("run `IMPECCABLE_ACCOUNT_URL={staging} npx impeccable@latest login`."));
     // Status agrees: the entry is the one Loop's server needs.
     let status: serde_json::Value = serde_json::from_slice(&b.run(&["loop", "status", "--json"]).stdout).unwrap();
     assert_eq!(status["account"], staging);
@@ -1310,7 +1310,7 @@ exit 0
     let said = text(&b.run(&["loop", "connect", "--agent", "claude"]));
     assert!(
         said.contains("Claude Code: connected.")
-            && said.contains("Sign in: run `npx impeccable login`."),
+            && said.contains("Sign in: run `npx impeccable@latest login`."),
         "{said}"
     );
     assert!(!said.contains("Codex"), "{said}");
@@ -1519,7 +1519,7 @@ fn nothing_is_written_when_declined_or_unasked() {
     let out = b.run(&["loop", "connect"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(taste_blocks(&claude_md), 0);
-    assert!(text(&out).contains("impeccable loop connect --taste"), "{}", text(&out));
+    assert!(text(&out).contains("impeccable@latest loop connect --taste"), "{}", text(&out));
     let out = b.run(&["loop", "connect", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(taste_blocks(&claude_md), 0);
@@ -2011,7 +2011,7 @@ fn cursor_on_a_loop_too_old_to_wake_it_connects_nothing() {
     fs::create_dir_all(&root).unwrap();
     let out = b.run(&["loop", "connect", "--agent", "cursor", "--no-taste"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Grok Build: not connected. Update Loop to use it with Grok Build: npx impeccable loop update"), "{}", text(&out));
+    assert!(text(&out).contains("Grok Build: not connected. Update Loop to use it with Grok Build: npx impeccable@latest loop update"), "{}", text(&out));
     for file in ["mcp.json", "hooks.json", "cli-config.json", "rules/impeccable.mdc"] {
         assert!(!root.join(file).exists(), "{file} was written");
     }
@@ -2070,7 +2070,7 @@ fn cursor_connect_roundtrip_merges_and_gates_hooks() {
         let out = b.run(&args);
         assert!(out.status.success(), "{}", text(&out));
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(report["agents"][0]["signIn"], "run `npx impeccable login`.");
+        assert_eq!(report["agents"][0]["signIn"], "run `npx impeccable@latest login`.");
         let read = |file: &str| -> serde_json::Value {
             serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap()
         };
@@ -2285,7 +2285,7 @@ fn copilot_connect_roundtrip_merges_and_gates_hooks() {
         assert!(out.status.success(), "{}", text(&out));
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(report["agents"][0]["then"], serde_json::json!([FOLLOW_UP]));
-        assert_eq!(report["agents"][0]["signIn"], "run `npx impeccable login`.");
+        assert_eq!(report["agents"][0]["signIn"], "run `npx impeccable@latest login`.");
         let mcp: serde_json::Value = serde_json::from_slice(&fs::read(root.join("mcp-config.json")).unwrap()).unwrap();
         assert_eq!(mcp["mcpServers"], serde_json::json!({"other":{"url":"https://other"},"impeccable":{"type":"local","command":b.launcher(),"args":["mcp"],"env":{"IMPECCABLE_ACCOUNT_URL":ACCOUNT},"tools":["*"]}}));
         if wake {
@@ -3055,11 +3055,11 @@ fn an_old_loop_connects_nothing_for_codex_and_says_to_update() {
     b.install_loop_version("0.1.3");
     let out = b.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Codex: not connected. Update Loop to use it with Codex: npx impeccable loop update"), "{}", text(&out));
+    assert!(text(&out).contains("Codex: not connected. Update Loop to use it with Codex: npx impeccable@latest loop update"), "{}", text(&out));
     assert!(!b.home().join(".codex/hooks.json").exists());
     assert!(!read(&b.home().join(".codex/config.toml")).contains("mcp_servers.impeccable"));
     assert!(!read(&b.home().join(".codex/AGENTS.md")).contains(INSTRUCTION));
-    assert!(text(&b.run(&["loop", "status"])).contains("Update Loop to use it with Codex: npx impeccable loop update"));
+    assert!(text(&b.run(&["loop", "status"])).contains("Update Loop to use it with Codex: npx impeccable@latest loop update"));
     let current = Box::new("new-loop-codex");
     current.install_loop_version("0.2.4");
     let out = current.run(&["loop", "connect", "--agent", "codex", "--no-taste"]);
@@ -3334,7 +3334,7 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
     sign_in_offered(&b.home().join(".impeccable"), false);
     let out = b.run(&["loop", "connect"]);
     assert!(out.status.success(), "{}", text(&out));
-    assert!(!text(&out).contains("Sign in") && !text(&out).contains("impeccable login"), "{}", text(&out));
+    assert!(!text(&out).contains("Sign in") && !text(&out).contains("impeccable@latest login"), "{}", text(&out));
     let out = b.run(&["loop", "connect", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(v["agents"].as_array().unwrap().iter().all(|a| a["signIn"].is_null()), "{v}");
@@ -3380,7 +3380,7 @@ fn connect_offers_no_sign_in_while_the_service_has_it_closed() {
     assert!(
         !text(&out).contains("Loop will ask you to sign in")
             && !text(&out).contains("Sign in")
-            && !text(&out).contains("impeccable login"),
+            && !text(&out).contains("impeccable@latest login"),
         "{}",
         text(&out)
     );
@@ -4021,7 +4021,7 @@ fn connect_upgrade_json_reports_per_folder_had_added_skipped_and_cli_version() {
     let cursor_txt = b.run(&["loop", "connect", "--upgrade", "--agent", "cursor"]);
     assert!(cursor_txt.status.success(), "{}", text(&cursor_txt));
     let cursor_out = text(&cursor_txt);
-    assert!(cursor_out.contains("impeccable loop update"), "{cursor_out}");
+    assert!(cursor_out.contains("impeccable@latest loop update"), "{cursor_out}");
     assert!(!cursor_out.contains("already up to date"), "{cursor_out}");
 
     // Upgrade Loop to 0.2.6. First run --check (both `--check` and `--upgrade --check`):
@@ -4499,7 +4499,7 @@ fn broken_mcp_config_reports_file_reason_backup_command_and_never_overwrites() {
         assert!(msg.contains(expected_reason), "{agent} missing reason:\n{msg}");
         assert!(msg.contains(".bak"), "{agent} missing backup copy in command:\n{msg}");
         assert!(
-            msg.contains(&format!("impeccable loop connect --mcp-only --agent {agent}")),
+            msg.contains(&format!("impeccable@latest loop connect --mcp-only --agent {agent}")),
             "{agent} missing reconnect command:\n{msg}"
         );
         // Never overwrite what we cannot read.

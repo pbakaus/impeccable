@@ -215,7 +215,7 @@ if (cfg.sibling) {
 // include_bytes!; tests/release.test.mjs fails when one is missing here.
 const ENGINE_SOURCE_PATHS = [
   'crates', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
-  'browser-bundle',
+  'browser-bundle', 'extension/walks/persona-options.json',
   'scripts/bundle-signing-keys.json', 'scripts/cli-pro-release-keys.json',
   'skill/scripts/live-browser*.js', 'skill/scripts/modern-screenshot.umd.js',
   'ui/component-review/theme.css', 'ui/component-review/fonts',

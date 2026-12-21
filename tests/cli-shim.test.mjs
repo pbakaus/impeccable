@@ -265,7 +265,7 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
   });
 
   it('answers --version and -v from its own package.json without touching a binary', async () => {
-    const expected = JSON.parse(fs.readFileSync(PKG_PATH, 'utf-8')).version;
+    const expected = `impeccable ${JSON.parse(fs.readFileSync(PKG_PATH, 'utf-8')).version} (engine ${VERSION})`;
     for (const args of [['--version'], ['-v'], ['--version', 'extra']]) {
       const flag = args.join(' ');
       const res = await runShim(args);
@@ -275,9 +275,8 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     }
   });
 
-  it('names itself npx impeccable@<its version> when the package publishes to the beta tag, npx impeccable otherwise', async () => {
-    const version = JSON.parse(fs.readFileSync(PKG_PATH, 'utf8')).version;
-    for (const [publishConfig, want] of [[{ tag: 'beta' }, `npx impeccable@${version}`], [undefined, 'npx impeccable']]) {
+  it('names itself npx impeccable@latest, never a version, on the beta tag or not', async () => {
+    for (const publishConfig of [{ tag: 'beta' }, undefined]) {
       const { dir, shim } = stageShim();
       const pkgFile = path.join(dir, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
@@ -290,7 +289,7 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
       delete env.IMPECCABLE_SELF;
       const res = await run(shim, ['x'], env);
       assert.equal(res.status, 0, res.stderr);
-      assert.equal(res.stdout.trim(), `self=${want}`);
+      assert.equal(res.stdout.trim(), 'self=npx impeccable@latest');
     }
   });
 
