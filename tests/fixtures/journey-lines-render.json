@@ -1,0 +1,95 @@
+[
+  {
+    "section": "refused", "code": "not-pro", "door": "cli",
+    "vars": { "plan-page": "https://app.impeccable.style/app/-/account?tab=plan" },
+    "says": "Journeys come with Impeccable Pro. Start your 14-day trial at https://app.impeccable.style/app/-/account?tab=plan"
+  },
+  {
+    "section": "refused", "code": "not-pro", "door": "panel", "vars": {},
+    "says": "Journeys come with Impeccable Pro. Start your 14-day trial on the Plan page in Impeccable."
+  },
+  {
+    "section": "refused", "code": "bad-url", "door": "mcp", "vars": {},
+    "says": "A journey can't open that address. It opens public websites, previews Impeccable knows, and localhost. Ask the person for an address like that."
+  },
+  {
+    "section": "refused", "code": "screen-reader", "door": "cli", "vars": { "persona": "{app}" },
+    "says": "{app} uses a screen reader, and a journey in your Chrome can't do that yet. Pick another persona with --as."
+  },
+  {
+    "section": "ended", "code": "unanswered", "door": "panel", "vars": { "persona": "Mira" },
+    "says": "No answer within five minutes, so Mira stopped. No credit was used."
+  },
+  {
+    "section": "ended", "code": "unanswered", "door": "mcp", "vars": { "page": "https://app.impeccable.style/app/-/outings/o1" },
+    "says": "Nobody answered the persona's question in time, so the journey ended. No credit was used. The steps so far are at https://app.impeccable.style/app/-/outings/o1"
+  },
+  {
+    "section": "ended", "code": "held-too-long", "door": "cli", "vars": {},
+    "says": "The journey waited on you for over ten minutes in all, so it ended. No credit was used. Run this again when you're ready."
+  },
+  {
+    "section": "ended", "code": "held-too-long", "door": "panel", "vars": {},
+    "says": "The journey waited on you for over ten minutes in all, so it ended. No credit was used."
+  },
+  {
+    "section": "chrome", "code": "not-picked-up", "door": "cli", "vars": {},
+    "says": "Your Chrome had the journey but didn't begin it within five minutes, so it ended. Check it isn't busy with another journey, then run this again."
+  },
+  {
+    "section": "chrome", "code": "no-extension", "door": "mcp", "vars": {},
+    "says": "The person's Chrome doesn't have the Impeccable extension set up. Ask the person to: 1. Install it: https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf 2. Sign in to it with this same account. 3. Ask you again."
+  },
+  {
+    "section": "chrome", "code": "extension-outdated", "door": "cli", "vars": {},
+    "says": "Your Impeccable extension is too old for this journey. 1. Update it: https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf 2. Run this again."
+  },
+  {
+    "section": "chrome", "code": "extension-outdated", "door": "panel", "vars": {},
+    "says": null
+  },
+  {
+    "section": "chrome", "code": "extension-outdated", "door": "mcp", "vars": {},
+    "says": "The person's Impeccable extension is too old for a journey started from chat: it asked about the site in Chrome instead of starting it, and nobody answered. Ask the person to: 1. Update it: https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf 2. Ask you again."
+  },
+  {
+    "section": "chrome", "code": "site-unanswered", "door": "cli", "vars": {},
+    "says": "Your Impeccable extension asked about the site in Chrome and nobody answered, so the journey ended. Run this again and answer it in Chrome."
+  },
+  {
+    "section": "chrome", "code": "site-unanswered", "door": "panel", "vars": {},
+    "says": null
+  },
+  {
+    "section": "chrome", "code": "site-unanswered", "door": "mcp", "vars": {},
+    "says": "Their extension asked them about the site in Chrome and nobody answered. Start it again with journey.start."
+  },
+  {
+    "section": "chrome", "code": "site-not-allowed", "door": "cli", "vars": {},
+    "says": "Your Impeccable extension is too old for this journey. 1. Update it: https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf 2. Run this again."
+  },
+  {
+    "section": "chrome", "code": "site-not-allowed", "door": "mcp", "vars": {},
+    "says": "Their extension asked them about the site in Chrome and nobody answered. Start it again with journey.start."
+  },
+  {
+    "section": "answer", "code": "nothing-needed", "door": "cli", "vars": { "status": "npx impeccable journeys status j1" },
+    "says": "That journey isn't waiting on you: it has started, ended, or was answered already. See where it stands with `npx impeccable journeys status j1`."
+  },
+  {
+    "section": "answer", "code": "ended", "door": "cli-no-status", "vars": { "how": "been stopped" },
+    "says": "Too late: the journey had already been stopped, so the answer wasn't used."
+  },
+  {
+    "section": "refused", "code": "no-repo", "door": "mcp", "vars": { "repo": "acme/web" },
+    "says": "acme/web isn't connected to Impeccable. Ask the person to set it up with `npx impeccable`, or start it in their own space (leave out workspace and repo)."
+  },
+  {
+    "section": "refused", "code": "no-repo", "door": "mcp", "vars": {},
+    "says": "That repository isn't connected to Impeccable. Ask the person to set it up with `npx impeccable`, or start it in their own space (leave out workspace and repo)."
+  },
+  {
+    "section": "refused", "code": "busy", "door": "panel", "vars": {},
+    "says": "A journey is already running. Wait for it to finish."
+  }
+]
