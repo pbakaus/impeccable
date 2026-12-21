@@ -997,3 +997,32 @@ fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
         assert!(!said.contains("3 issues") && !said.contains("1 issue\n"), "{said}");
     }
 }
+
+#[test]
+fn a_list_takes_the_agents_filters_says_when_none_match_and_names_each_repository() {
+    // Catches: --state, --after and --app refused or not sent, a filter that matches nothing read as an account with no
+    // journeys, the hint to older ones dropping the filters, and a row that doesn't say which repository it ran in.
+    let (fake, env) = signed_in("journeys-filters");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    let said = |args: &[&str]| String::from_utf8_lossy(&run(args).stdout).to_string();
+    let filtered = "/cli/v1/journeys?repo=acme%2Fstorefront&app=main&state=done&after=2026-12-01";
+    answer(&fake, "GET", filtered, 200, json!({ "journeys": [] }));
+    let args = ["journeys", "list", "--repo", "acme/storefront", "--app", "main", "--state", "done", "--after", "2026-12-01"];
+    assert_eq!(said(&args), "No journeys match --repo acme/storefront --app main --state done --after 2026-12-01.\n");
+    answer(&fake, "GET", START, 200, json!({ "journeys": [] }));
+    assert!(said(&["journeys", "list"]).starts_with("No journeys yet."));
+
+    let older = "2026-12-14T08:00:00.000Z";
+    let row = |id: &str, repo: Value| json!({ "id": id, "persona": "Mira", "task": "Buy the blue mug", "state": "done", "repo": repo, "createdAt": "2026-12-14T10:02:11.000Z" });
+    answer(&fake, "GET", "/cli/v1/journeys?state=done&limit=2", 200, json!({ "journeys": [row("j1", json!("acme/storefront")), row("j2", Value::Null)], "older": older }));
+    let lines: Vec<String> = said(&["journeys", "list", "--state", "done", "--limit", "2"]).lines().map(str::to_string).collect();
+    assert_eq!(
+        (lines[0].ends_with("Mira · Ended  acme/storefront"), lines[2].ends_with("Mira · Ended"), lines[4].contains(&format!("journeys list --state done --before {older}"))),
+        (true, true, true),
+        "{lines:?}"
+    );
+
+    let out = run(&["journeys", "list", "--state", "running"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--state needs one of queued,"));
+}
