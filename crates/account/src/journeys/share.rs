@@ -3,7 +3,7 @@
 //! signing in, for 30 days. Only one link stands per journey, so making
 //! another turns the one before off; `--revoke` turns it off.
 //! `POST /cli/v1/journeys/<id>/share` with `{}`, or `{revoke: true}`.
-use super::{Door, Say, Stop, JOURNEYS, NO_OUTING};
+use super::{no_outing, Door, Say, Stop, JOURNEYS};
 use crate::http::ApiError;
 use crate::session::SessionError;
 use impeccable_common::Io;
@@ -53,7 +53,7 @@ pub(super) fn command(id: &str, revoke: bool, door: &mut Door, say: &Say, io: &m
 /// The line for each refusal the share route sends.
 fn refused(code: &str, id: &str, door: &Door) -> Option<Stop> {
     Some(match code {
-        "no-outing" => Stop::Said("no-outing", NO_OUTING.into()),
+        "no-outing" => Stop::Said("no-outing", no_outing()),
         "no-access" => Stop::Said("no-access", "GitHub doesn't let you write to that journey's repository now, so no link was made.".into()),
         "not-ended" => {
             let share_cmd = crate::next_step::command(&door.env, &format!("journeys share {id}"));
