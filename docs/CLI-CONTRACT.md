@@ -4245,7 +4245,14 @@ didn't get there saying the persona left or ran out of time. `reviewing:
 true` adds a line that the review is still running. Then the replay link and
 the journey's id, with the `journeys status <id> --steps` command. The first
 line is "Got through" or "With friction" by the service's `verdict` when it
-sends one, else by whether the outcome has issues. Steps
+sends one, else by whether the outcome has issues. A service that sends
+`ending.outcome` (one of `through`, `friction`, `partway`, `out-of-time`,
+`said-no`, `stopped`, `not-started`, `failed`: the one list it sends on every
+door) decides the first line instead: got through, with friction, got
+partway, got partway with the step the person said No at, ran out of time,
+"Mira's journey stopped after 3 steps" (whoever stopped it), "didn't
+start" or "stopped early". A value this
+version doesn't know reads as no `ending`. Steps
 print as they land only while a journey is followed: `status` on a journey
 that has already ended prints none. `--steps` prints every step with what the
 persona said (`said`) and its pictures (`still`, `afterStill`), each issue's
@@ -4287,10 +4294,12 @@ trying the page. A cancelled journey with no replay names its page.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
   lists the person's own journeys, newest first: id, when it started, who
-  took it, how it ended and the task. A failed journey reads "Site didn't
-  load" when its first page didn't load (`unreachable`), "Didn't start" when
-  it never began (`startedAt` null), else "Stopped partway"; the result of
-  `journeys status` for either opens "didn't start". `--limit` is 1 to 50. A page shorter
+  took it, how it ended and the task. How it ended is `ending.words` when
+  `ending.outcome` is one this version knows, else `verdict.words`, else
+  the state: a failed journey reads "Site didn't load" when its first page
+  didn't load (`unreachable`), "Didn't start" when it never began
+  (`startedAt` null), else "Stopped partway"; the result of `journeys
+  status` for either opens "didn't start". `--limit` is 1 to 50. A page shorter
   than asked that carries `older` is read on from `older` (at most five
   reads); when `older` is left, the last line names `journeys list --before
   <older>`. With `--pr <n>` (the repository from `--repo`, else the
@@ -4540,7 +4549,8 @@ Requests, all on the account service with the CLI grant:
   plan, question?, q?, step?, ask?, origin?, remote?, plan?, since, until?}`
   (`q`: the service's name for the Yes or No a journey stands on, sent back
   with its answer),
-  `chrome: {connected, seenAt, grants}`, `chromeUntil`, `allowed`, `why`, `verdict`,
+  `chrome: {connected, seenAt, grants}`, `chromeUntil`, `allowed`, `why`,
+  `verdict`, `ending: {outcome, words}`,
   `scores`, `satisfaction`, `wouldReturn`, `moments`; with `?detail=1`, each
   step's `still`, `afterStill` and the replay's other step fields, `map`,
   `viewport`, `notes` and `more`. The start answer may carry `needs`,

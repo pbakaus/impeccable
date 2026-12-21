@@ -823,17 +823,18 @@ describe('account worker', () => {
     const warned = [];
     const { warn } = console;
     console.warn = (...args) => warned.push(args);
-    const row = (id, url) => ({ id, task: 'Buy a mug.', persona: { name: 'Dana' }, at: 1, outcome: 'issues', issues: 2, url });
+    const row = (id, url, ending) => ({ id, task: 'Buy a mug.', persona: { name: 'Dana' }, at: 1, outcome: 'issues', issues: 2, url, ending });
     globalThis.fetch = async (url) => {
       if (url === `${ISSUER}/.well-known/oauth-authorization-server`) return json(200, META);
       if (url === META.token_endpoint) return json(200, { token_type: 'Bearer', access_token: 'access-history', refresh_token: 'refresh-walk', expires_in: 900 });
-      if (url === `${ISSUER}/extension/v1/journeys`) return json(200, { ok: true, journeys: [row('o7', 'https://app.impeccable.style/app/acme/outings/o7'), row('o8', 'https://evil.example.com/app/acme/outings/o8')] });
+      if (url === `${ISSUER}/extension/v1/journeys`) return json(200, { ok: true, journeys: [row('o7', 'https://app.impeccable.style/app/acme/outings/o7', { outcome: 'said-no', words: 'You said No' }), row('o8', 'https://evil.example.com/app/acme/outings/o8'), row('o9', 'https://app.impeccable.style/app/acme/outings/o9', { outcome: 'stuck' })] });
       return json(404, {});
     };
     const answer = await ask({ account: 'journeys' }, fromPanel);
     await ask({ account: 'journeys' }, fromPanel);
     console.warn = warn;
-    assert.deepEqual([answer.ok, answer.journeys.map((j) => [j.id, j.outcome, j.issues, j.url])], [true, [['o7', 'issues', 2, 'https://app.impeccable.style/app/acme/outings/o7']]]);
+    // How each ended, from the server's one list when it sends a value from it; an older server's, or one it doesn't know, is none.
+    assert.deepEqual([answer.ok, answer.journeys.map((j) => [j.id, j.outcome, j.ending, j.issues, j.url])], [true, [['o7', 'issues', 'said-no', 2, 'https://app.impeccable.style/app/acme/outings/o7'], ['o9', 'issues', null, 2, 'https://app.impeccable.style/app/acme/outings/o9']]]);
     // Said once however often asked: the list and the count, never the row's id or link.
     assert.deepEqual([warned.length, warned[0]?.slice(1), /o8|evil/.test(JSON.stringify(warned))], [1, ['journeys', 1], false]);
   });

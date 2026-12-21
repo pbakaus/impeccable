@@ -1789,8 +1789,15 @@ function mood(state) {
   return ending ? (ENDING_MOOD[ending] ?? 'confused') : 'neutral';
 }
 
-/** A finished walk's outcome, as the web names it: through, friction or partway (out of time, where its time limit ended it); null with no verdict. */
+/** The end screen's line for each ending the server sends (view.js `ENDINGS`): a No says itself on the line below. */
+const ENDED = { through: 'through', friction: 'friction', partway: 'partway', 'said-no': 'partway', 'out-of-time': 'outOfTime' };
+
+/**
+ * A finished walk's outcome: the server's ending when it sends one, else as the web names it: through, friction or
+ * partway (out of time, where its time limit ended it); null with no verdict.
+ */
 function verdict() {
+  if (ENDED[view.outcome?.ending]) return ENDED[view.outcome.ending];
   const finished = view.outcome?.finished;
   if (typeof finished !== 'boolean') return null;
   return !finished ? (view.outcome.outOfTime ? 'outOfTime' : 'partway') : view.outcome.issues.length ? 'friction' : 'through';
@@ -1895,7 +1902,7 @@ function history() {
     el('span', { class: 'hist-t' },
       el('span', { class: 'hist-task', text: one.task }),
       el('span', { class: 'hist-foot' },
-        el('span', { class: 'hist-end', text: COPY.history.ended[one.outcome](one.persona.name, one.issues) }),
+        el('span', { class: 'hist-end', text: (one.ending ? COPY.history.ending[one.ending] : COPY.history.ended[one.outcome])(one.persona.name, one.issues) }),
         el('span', { class: 'hist-when', text: COPY.history.when(one.at) }))),
     noApp ? null : icon('out')));
   const rows = items.map(row);
