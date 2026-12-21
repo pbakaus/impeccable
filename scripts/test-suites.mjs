@@ -80,6 +80,7 @@ export const SUITES = {
           'tests/rust-test-selection.test.mjs',
           'tests/cli-shim.test.mjs',
           'tests/check-engine-release.test.mjs',
+          'tests/check-pro-rules.test.mjs',
           'tests/check-loop-release.test.mjs',
           'tests/check-release-environment.test.mjs',
           'tests/launcher-download.test.mjs',

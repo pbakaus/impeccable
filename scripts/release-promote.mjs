@@ -50,6 +50,7 @@ import { movePointer, cmp, IMPECCABLE, SITE, fetchEngineIntegrities } from './re
 import { verifyEnvelope } from './release-publish-skill.mjs';
 import { releaseToken } from './lib/app-token.mjs';
 import { checkReleaseEnvironment } from './check-release-environment.mjs';
+import { checkProRules, resolveCliBase } from './check-pro-rules.mjs';
 import { bunLockDiffOk } from './release-gates.mjs';
 
 export { bunLockDiffOk };
@@ -118,6 +119,7 @@ export function liveDeps(root) {
     engineIntegrities: (engine) => fetchEngineIntegrities(engine),
     generated: () => generatedPaths(root),
     checkEngine: async (version) => (await import('./check-engine-release.mjs')).checkEngineRelease({ version, root }),
+    checkProRules: async (version) => checkProRules({ version, root, base: resolveCliBase(process.env) }),
     release: (tag) => getJson(`https://api.github.com/repos/${IMPECCABLE}/releases/tags/${tag}`),
     bundle: async (version) => ({
       zip: await getBytes(`${releases}/skill-v${version}/universal.zip`),
@@ -178,6 +180,11 @@ export async function gates({ version, deps }) {
     const r = await deps.checkEngine(engine);
     if (!r.ok) throw new Error(`engine ${engine}: ${r.missing.map((m) => m.what).join('; ')}`);
     return `engine ${engine}: five binaries, .sha256, npm packages, and the branch's checksums match`;
+  });
+  await gate('pro-rules', async () => {
+    const r = await deps.checkProRules(engine);
+    if (!r?.ok) throw new Error(r?.message || `Refusing to publish impeccable: production Pro rules for engine ${engine} are not published yet.`);
+    return r.message;
   });
   await gate('releases', async () => {
     const missing = [];
@@ -360,8 +367,12 @@ export async function fullReleases(api, { version, engine, log = console.log }) 
   }
 }
 
-export async function runPromotion({ version, branch, notify, ticket, sha256, engine, integrities, engineSha, tagSha, pinnedSha, generated, impeccable, site, proRepo, npm, log = console.log, ...time }) {
+export async function runPromotion({ version, branch, notify, ticket, sha256, engine, integrities, engineSha, tagSha, pinnedSha, generated, impeccable, site, proRepo, checkProRules: checkPro, npm, log = console.log, ...time }) {
   if (proRepo) await verifyProReady(proRepo, { engine, sha: engineSha ?? tagSha, log });
+  if (checkPro) {
+    const pro = await checkPro(engine);
+    if (!pro?.ok) throw new NeedsPerson(pro?.message || `Refusing to publish impeccable: production Pro rules for engine ${engine} are not published yet.`);
+  }
   await promotePr(impeccable, { version, engine, integrities, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
   npmTags(version, { ...(npm ?? {}), log });
   await fullReleases(impeccable, { version, engine, log });
@@ -423,6 +434,7 @@ async function main(argv) {
     impeccable: github(releaseToken(IMPECCABLE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
     site: github(releaseToken(SITE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
     proRepo: github(releaseToken(PRISTINE, PRISTINE_READ_PERMISSIONS)),
+    checkProRules: deps.checkProRules,
   });
   return 0;
 }

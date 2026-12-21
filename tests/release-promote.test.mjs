@@ -6,7 +6,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { gates, getJson, promotePr, npmTags, fullReleases, packageDiffOk, bunLockDiffOk, withoutPublishConfig, bookkeeping, generatedPaths } from '../scripts/release-promote.mjs';
+import { gates, getJson, promotePr, runPromotion, npmTags, fullReleases, packageDiffOk, bunLockDiffOk, withoutPublishConfig, bookkeeping, generatedPaths } from '../scripts/release-promote.mjs';
 import { NeedsPerson } from '../scripts/release-pro.mjs';
 import { signBundle, publicKeyHex } from '../scripts/sign-bundle.mjs';
 import { movePointer, pointerJson } from '../scripts/release-finish.mjs';
@@ -71,6 +71,7 @@ function deps(over = {}) {
     ...(over.engineIntegrities ? { engineIntegrities: async () => over.engineIntegrities } : {}),
     generated: () => GEN,
     checkEngine: async () => (over.engineMissing ? { ok: false, missing: [{ what: `engine-checksums.txt line for ${V}` }] } : { ok: true, missing: [] }),
+    checkProRules: async () => (over.proRulesMissing ? { ok: false, message: `Refusing to publish impeccable: production Pro rules for engine ${V} are not published yet.` } : { ok: true, message: `Production Pro rules for engine ${V} are published (5 targets).` }),
     release: async (tag) => (over.missingRelease === tag ? null : { tag_name: tag }),
     bundle: async () => ({ zip: over.tampered ? Buffer.from('other bytes') : zip, sig }),
     npm: async () => ({ versions: { [V]: {} }, 'dist-tags': { latest: '4.13.1', beta: over.npmBeta ?? V } }),
@@ -97,6 +98,7 @@ describe('promotion gates', () => {
       [{ files: ['bun.lock'], headLock: makeBunLock(V, SHA_B, { evil: ['evil@1.0.0', '', {}, SHA_B] }) }, ['branch-diff']],
       [{ headPkg: `${JSON.stringify({ name: 'impeccable', version: '4.14.1' }, null, 2)}\n` }, ['branch-diff']],
       [{ engineMissing: true }, ['engine']],
+      [{ proRulesMissing: true }, ['pro-rules']],
       [{ missingRelease: `cli-v${V}` }, ['releases']],
       [{ tampered: true }, ['bundle']],
       [{ npmBeta: '4.13.2' }, ['beta-agrees']],
@@ -311,6 +313,32 @@ describe('promotion run', () => {
   it('refuses to run without the commit the gates checked', async () => {
     const { api } = fakeImpeccable();
     await assert.rejects(pr(api, { pinnedSha: undefined }), /needs the commit the gates checked/);
+  });
+
+  it('refuses to promote or tag npm when production Pro rules are missing', async () => {
+    const { api, s } = fakeImpeccable();
+    let npmCalled = false;
+    await assert.rejects(
+      runPromotion({
+        version: V,
+        branch: `release/skill-${V}`,
+        notify: false,
+        ticket: 'TEST-1',
+        sha256: 'a'.repeat(64),
+        engine: V,
+        tagSha: TAG_SHA,
+        pinnedSha: PINNED,
+        generated: GEN,
+        impeccable: api,
+        site: api,
+        checkProRules: async () => ({ ok: false, message: `Refusing to publish impeccable: production Pro rules for engine ${V} are not published yet.` }),
+        npm: { npm: () => { npmCalled = true; return '{}'; } },
+        ...quick,
+      }),
+      (e) => e instanceof NeedsPerson && /Refusing to publish impeccable: production Pro rules for engine 4\.14\.0 are not published yet\./.test(e.message),
+    );
+    assert.equal(npmCalled, false);
+    assert.equal(s.calls.length, 0);
   });
 
   it('makes the three releases full, skill-v latest, and a rerun changes only skill-v', async () => {

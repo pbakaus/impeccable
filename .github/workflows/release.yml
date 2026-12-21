@@ -567,6 +567,32 @@ jobs:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: node scripts/release-finish.mjs checksums --branch "$BRANCH" --file release-src/skill/scripts/engine-checksums.txt --base "$SHA" --lockfile
+      # Production Pro rules gate (fail-closed): never create skill/CLI prereleases,
+      # publish the npm shim, or move the beta pointer unless production Pro rules
+      # exist for this engine. When missing, dispatch the Pro engine bump first so
+      # staging + production approval start, then stop cleanly so a rerun after Pro
+      # ships publishes everything together.
+      - name: Verify production Pro rules exist for engine ${{ env.ENGINE }}
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if ! err="$(node scripts/check-pro-rules.mjs --engine "$ENGINE" --root release-src 2>&1)"; then
+            echo "$err" >&2
+            if printf '%s' "$err" | grep -q "are not published yet"; then
+              engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha || true)"
+              if [ -n "$engine_sha" ]; then
+                if ! node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$engine_sha" --ticket "$TICKET"; then
+                  echo "::warning::failed to dispatch the Pro engine bump for ${ENGINE}; check the Pro repository workflow"
+                fi
+              else
+                echo "::warning::missing engine-v${ENGINE} tag commit; skipped Pro engine bump dispatch"
+              fi
+            fi
+            exit 1
+          fi
+          echo "$err"
       - name: Does skill-v${{ env.VERSION }} already exist?
         id: skill
         run: |
@@ -702,9 +728,6 @@ jobs:
           fi
           node scripts/release-publish-skill.mjs wait-beta --version "$VERSION"
 
-      # beta-pointer finishes first so a beta release completes in minutes
-      # without blocking on the Pro repo's merge queue. The Pro build follows
-      # asynchronously and stable promotion verifies it is live.
       - name: Move the beta pointer
         env:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
@@ -716,24 +739,12 @@ jobs:
           [ -f signed/universal.zip ] && zip=signed/universal.zip
           sum="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$zip")"
           node scripts/release-finish.mjs beta-pointer --version "$VERSION" --sha256 "$sum" --ticket "$TICKET"
-
-      # Dispatch the Pro engine bump asynchronously so this run does not wait
-      # on the Pro repo's merge queue. Stable promotion checks Pro readiness.
-      - name: Dispatch the Pro engine bump
-        env:
-          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
-          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha)"
-          [ -n "$engine_sha" ] || { echo "::error::missing engine-v${ENGINE} tag commit"; exit 1; }
-          node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$engine_sha" --ticket "$TICKET"
       - name: Released to beta
         run: |
           {
             echo "## ${VERSION} is on beta"
             echo
-            echo "- Engine ${ENGINE}: engine-v${ENGINE} and the five platform packages (Pro build dispatched asynchronously)"
+            echo "- Engine ${ENGINE}: engine-v${ENGINE}, the five platform packages, and production Pro rules verified"
             echo "- skill-v${VERSION} and cli-v${VERSION} prereleases; impeccable@beta is ${VERSION}"
             echo "- The beta pointer serves ${VERSION}; ${BRANCH} carries the recorded checksums"
             echo "- Stable moves only by promotion (which verifies the production Pro build)"

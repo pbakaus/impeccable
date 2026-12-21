@@ -26,6 +26,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkEngineRelease } from './check-engine-release.mjs';
+import { checkProRules, resolveCliBase } from './check-pro-rules.mjs';
 import { readEngineVersion } from './fetch-engine.mjs';
 import { signReleaseBundle } from './sign-bundle.mjs';
 import { lockGate, prelaunchCopyGate, proKeyringGate, signInOffered, workspaceVersion } from './release-gates.mjs';
@@ -272,6 +273,26 @@ if (cfg.engineGated && process.env.IMPECCABLE_SKIP_ENGINE_CHECK !== '1') {
   ok(`engine v${engineVersion} release assets all present`);
 } else if (cfg.engineGated) {
   step('Skipping engine release-order guard (IMPECCABLE_SKIP_ENGINE_CHECK=1)');
+}
+
+// Production Pro rules guard (fail-closed, no bypass). Never tag or publish a CLI
+// whose engine version lacks published production Pro rules.
+if (component === 'cli') {
+  const engineVersion = readEngineVersion(repoRoot);
+  step(`Verifying production Pro rules exist for engine v${engineVersion}`);
+  let base;
+  try {
+    base = resolveCliBase(process.env);
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+  const proResult = await checkProRules({ root: repoRoot, base });
+  if (!proResult.ok) {
+    console.error(proResult.message);
+    process.exit(1);
+  }
+  ok(proResult.message);
 }
 
 const tag = `${cfg.tagPrefix}${version}`;

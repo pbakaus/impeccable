@@ -160,14 +160,24 @@ describe('workflow execution boundaries', () => {
     expect(skillPublish?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
     const cliPublish = publish.steps.find((st) => st.name?.startsWith('Publish cli-v'));
     expect(cliPublish?.run).toContain('POST "repos/${GITHUB_REPOSITORY}/git/refs"');
-    // Beta release finishes pointer before dispatching the Pro engine bump asynchronously.
+    // Production Pro rules gate runs BEFORE skill/cli prereleases, npm publish, and beta pointer;
+    // if missing, it dispatches the Pro engine bump and fails closed before publishing anything.
+    const proRulesIdx = publish.steps.findIndex((st) => st.name?.startsWith('Verify production Pro rules exist for engine'));
+    const skillPublishIdx = publish.steps.indexOf(skillPublish);
+    const cliPublishIdx = publish.steps.indexOf(cliPublish);
+    const npmShimIdx = publish.steps.indexOf(npmShimStep);
     const pointerIdx = publish.steps.findIndex((st) => st.name === 'Move the beta pointer');
-    const proIdx = publish.steps.findIndex((st) => st.name === 'Dispatch the Pro engine bump');
-    expect(pointerIdx).toBeGreaterThan(publish.steps.indexOf(record));
-    expect(proIdx).toBeGreaterThan(pointerIdx);
-    expect(publish.steps[proIdx]?.run).toContain('release-pro.mjs --dispatch-only');
-    expect(publish.steps[proIdx]?.run).toContain('commits/refs/tags/engine-v${ENGINE}');
-    expect(publish.steps[proIdx]?.run).toContain('--sha "$engine_sha"');
+    expect(proRulesIdx).toBeGreaterThan(publish.steps.indexOf(record));
+    expect(proRulesIdx).toBeLessThan(skillPublishIdx);
+    expect(skillPublishIdx).toBeLessThan(cliPublishIdx);
+    expect(cliPublishIdx).toBeLessThan(npmShimIdx);
+    expect(npmShimIdx).toBeLessThan(pointerIdx);
+    expect(publish.steps[proRulesIdx]?.['continue-on-error']).toBeUndefined();
+    expect(publish.steps[proRulesIdx]?.run).toContain('check-pro-rules.mjs --engine "$ENGINE" --root release-src');
+    expect(publish.steps[proRulesIdx]?.run).toContain('are not published yet');
+    expect(publish.steps[proRulesIdx]?.run).toContain('release-pro.mjs --dispatch-only');
+    expect(publish.steps[proRulesIdx]?.run).toContain('commits/refs/tags/engine-v${ENGINE}');
+    expect(publish.steps[proRulesIdx]?.run).toContain('--sha "$engine_sha"');
   });
 
   // REN-2843: promotion moves stable only through the release environment,
