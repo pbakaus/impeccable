@@ -2615,11 +2615,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   the service marks `current`, then `Impeccable lines in your agents' rule files:`
   followed by `impeccable switches`'s lines (read on this machine, REN-2056), then
   the setup lines below, so `Next:` stays last. `--json` prints
-  the service's answer as it came. Exit 1, with one line on stderr, when not
-  signed in, when the service has no such read (404: `this account service
+  the service's answer as it came. Exit 1, with one line on stderr, when the
+  service has no such read (404: `this account service
   doesn't offer it yet`), or when the answer isn't `version: 1` with a
   `places` list. Signed out, the one stderr line is `Not signed in. Detection and
-  the skill work without an account.`, with no sign-in or Pro line (REN-3177).
+  the skill work without an account.`, with no sign-in or Pro line (REN-3177),
+  and the exit is 0, since being signed out is an answer here; with `--json`
+  it is 4, as below.
 - The setup lines are at most four: `Connected: ...` (places `on`, and
   `quiet` marked so), `Not connected yet: ...` (`off`; a `needs-pro` place
   is left out while Pro isn't on sale), the agent place's `fix.line` when the service sets one
@@ -3531,6 +3533,15 @@ sign-in that didn't finish says `Sign-in didn't finish. To try again, run this
 in your terminal:` and the command; `whoami` prints ``Not signed in. Run
 `<self> login`.`` or ``Your sign-in expired. Run `<self> login`.``. World,
 taste and journeys sign-in lines end the same way.
+
+Every hint that says to sign in names that one command, through the same
+helper: upload and keychain lines, `loop listen`, and the sign-in lines of
+`journeys --help` too. A command that stops because it needs a sign-in exits
+4, the code the journeys help lists: `whoami` signed out, expired or refused
+the keychain move, in text and `--json`; `world` when signed out, expired or
+missing the scope; `status --json` signed out; `taste` and `taste note` when
+they print the sign-in line; `loop listen` when signed out, expired or refused
+(401); and journeys. Plain `status` signed out still exits 0.
 
 ## DESIGN.md sync
 

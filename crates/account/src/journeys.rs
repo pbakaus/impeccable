@@ -210,6 +210,11 @@ Exit codes:
   stop 0 once it is called off (or had already ended), and journeys answer
   0 once the answer is taken.";
 
+/// The help, naming the sign-in command as this run's sign-in lines spell it.
+pub(crate) fn usage(env: &HashMap<String, String>) -> String {
+    USAGE.replace("`impeccable login`", &format!("`{}`", crate::next_step::login_command(env)))
+}
+
 /// What the command was run on, for the lines that name it.
 #[derive(Default, Clone)]
 struct Ctx {
@@ -492,7 +497,7 @@ impl Stop {
 
     fn exit(&self) -> i32 {
         if matches!(self, Stop::SignIn(_)) {
-            4
+            crate::next_step::SIGNED_OUT
         } else {
             2
         }
@@ -2127,14 +2132,14 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     let Some(a) = parse_args(args) else {
         if args.iter().any(|x| x == "--json") {
             io.out("{\"error\":\"bad-usage\"}\n");
-            io.err(&format!("{USAGE}\n"));
+            io.err(&format!("{}\n", usage(&io.env)));
         } else {
-            io.out(&format!("{USAGE}\n"));
+            io.out(&format!("{}\n", usage(&io.env)));
         }
         return 2;
     };
     if a.help {
-        io.out(&format!("{USAGE}\n"));
+        io.out(&format!("{}\n", usage(&io.env)));
         return 0;
     }
     // A workflow may be called `status` too: with somewhere to start, it is
@@ -2185,7 +2190,8 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 }
 
 fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
-    let usage = |line: String| Stop::Usage(format!("{line}\n\n{USAGE}"));
+    let help = usage(&io.env);
+    let usage = |line: String| Stop::Usage(format!("{line}\n\n{help}"));
     let target = a.words.join(" ").trim().to_string();
     let starts = a.detach
         || a.save.is_some()
@@ -2303,7 +2309,7 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         Some("personas") if a.words.len() > 1 => return own_persona(a, say, io),
         Some(_) => {
             if a.words.len() != 1 || starts || a.wait.is_some() {
-                return Err(Stop::Usage(USAGE.into()));
+                return Err(Stop::Usage(help.clone()));
             }
         }
         None => {

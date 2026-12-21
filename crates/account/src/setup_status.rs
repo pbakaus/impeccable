@@ -409,7 +409,7 @@ pub fn run_with(
                     "signInNeeded": reason.as_str(),
                 });
                 io.out(&format!("{v}\n"));
-                return 1;
+                return crate::next_step::SIGNED_OUT;
             }
             Err(e) => Err(e),
         }
@@ -430,7 +430,7 @@ pub fn run_with(
             // Not an error, and no pitch: Impeccable is whole without an account (REN-2886, REN-3177).
             io.err("Not signed in. Detection and the skill work without an account.\n");
             // --json promises the service's answer as it came; signed out there is none, so a script still sees a failure.
-            return i32::from(json);
+            return if json { crate::next_step::SIGNED_OUT } else { 0 };
         }
         Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {
             io.err("Couldn't read your setup: this account service doesn't offer it yet.\n");
@@ -438,7 +438,7 @@ pub fn run_with(
         }
         Err(SessionError::KeychainMigrationRefused(msg)) => {
             io.err(&format!("{msg}\n"));
-            return 1;
+            return crate::next_step::SIGNED_OUT;
         }
         Err(e) => {
             io.err(&format!("Couldn't read your setup: {e}.\n"));
