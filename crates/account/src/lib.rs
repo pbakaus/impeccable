@@ -30,7 +30,7 @@ pub mod setup_status;
 mod sign_in_offer;
 pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, sign_in_offered_cached, NEVER_OFFER_SIGN_IN};
 mod next_step;
-pub use next_step::{cli_prefix, command as cli_command, login_command, login_command_here};
+pub use next_step::{cli_prefix, command as cli_command, login_command, login_command_here, SIGNED_OUT};
 mod stale_grant;
 pub mod store;
 pub mod switches;
