@@ -15,6 +15,7 @@ use crate::http::ApiError;
 use crate::session::SessionError;
 use impeccable_common::Io;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::BufRead;
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -335,6 +336,8 @@ pub(super) fn settle(
     };
     match send(door, id, &body, left) {
         Ok(answer) => say.out(io, &taken(&answer, &body)),
+        // Ended meanwhile: the result that follows says why.
+        Err(Stop::Said("nothing-needed", _)) if ended_meanwhile(door, id).is_some() => say.out(io, TOO_LATE),
         Err(Stop::Said("nothing-needed", _)) => say.out(io, "Already answered."),
         // Chrome moved on to another question: the one open now is asked at the next read.
         Err(Stop::Said("question-changed", _)) => say.out(io, "That question changed before the answer got there."),
@@ -349,7 +352,8 @@ pub(super) fn settle(
 /// question the answer is for and names it by its `q`, then sends the answer
 /// and says it was taken. A read that fails sends it as before. If the
 /// question changed meanwhile, the one open now is said, with the commands
-/// that answer it, exit 3.
+/// that answer it, exit 3. One that came after the journey ended says so,
+/// and how it ended, exit 2.
 pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     door.within(SEND);
     let read = door.session.get(&format!("{JOURNEYS}/{id}")).ok();
@@ -369,6 +373,12 @@ pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mu
     };
     let answer = match send(door, id, &body, SEND) {
         Err(Stop::Said("question-changed", line)) => return changed(id, line, door, say, io),
+        Err(Stop::Said("nothing-needed", line)) => {
+            return Err(match ended_meanwhile(door, id) {
+                Some(now) => Stop::Said("ended", too_late(&now, id, &door.env)),
+                None => Stop::Said("nothing-needed", line),
+            })
+        }
         sent => sent?,
     };
     if say.json {
@@ -376,6 +386,31 @@ pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mu
     }
     say.info(io, &taken(&answer, &body));
     Ok(0)
+}
+
+/// An answer that came after the journey ended.
+const TOO_LATE: &str = "Too late: the journey had already ended, so the answer wasn't used.";
+
+/// The journey, read again after an answer it had no use for, when it has
+/// ended: the service's refusal can't say whether it ended or moved on.
+fn ended_meanwhile(door: &mut Door, id: &str) -> Option<Value> {
+    door.within(SEND);
+    let now = door.session.get(&format!("{JOURNEYS}/{id}")).ok()?;
+    now["state"].as_str().is_some_and(|s| super::ENDED.contains(&s)).then_some(now)
+}
+
+/// `journeys answer` after the journey ended: that it ended, how, and
+/// where its result says the rest.
+fn too_late(now: &Value, id: &str, env: &HashMap<String, String>) -> String {
+    let ended = match (now["state"].as_str(), now["error"].as_str()) {
+        (Some("done"), _) => "finished",
+        (Some("cancelled"), _) => "been stopped",
+        (_, Some("held-too-long")) => "ended after waiting on you for over ten minutes in all",
+        (_, Some("unanswered")) => "ended because a question went unanswered",
+        _ => "ended",
+    };
+    let status = crate::next_step::command(env, &format!("journeys status {id}"));
+    format!("Too late: the journey had already {ended}, so the answer wasn't used. See how it went with `{status}`.")
 }
 
 /// The question an answer from `journeys answer` is for.
@@ -567,7 +602,7 @@ fn ago(iso: &str) -> Option<String> {
 }
 
 /// Seconds since 1970 for `YYYY-MM-DDTHH:MM:SS[.fff]Z`.
-fn unix(iso: &str) -> Option<i64> {
+pub(super) fn unix(iso: &str) -> Option<i64> {
     let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
     if !iso.ends_with('Z') || iso.get(4..5)? != "-" || iso.get(10..11)? != "T" {
         return None;
