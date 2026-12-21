@@ -4330,6 +4330,8 @@ printed ("Mira will:") and the journey goes on at once. A risky plan comes
 back as `{state: "needs_confirm", plan: {id, steps, risky}}`, with no
 journey id: nothing started. The steps are printed, the risky ones marked
 as unable to be undone. Someone at the terminal is asked "Start it? [y/n]"
+under the time left to answer ("About 29 minutes left to answer.", from
+`plan.until`; no such line from a service that sends none)
 (anything typed before the plan showed is dropped):
 yes sends the same start again with `plan: <id>`; anything else, Ctrl-D
 included, ends with `declined`, exit 2, and nothing runs. Nobody to ask
