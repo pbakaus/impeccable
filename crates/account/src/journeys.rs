@@ -1771,7 +1771,7 @@ fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, S
         .append_pair("repo", &ctx.repo)
         .append_pair("app", &ctx.app)
         .finish();
-    let answer = door.get(&format!("{PERSONAS}?{query}"))?;
+    let answer = door.get(&format!("{PERSONAS}?{query}")).map_err(|stop| read_refused(stop, "cli-personas", ctx))?;
     let list = answer["personas"]
         .as_array()
         .filter(|list| list.iter().all(|p| p["slug"].is_string() && p["name"].is_string() && (p["role"].is_null() || p["role"].is_string())))
@@ -1802,7 +1802,7 @@ fn saved(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop
         .append_pair("repo", &ctx.repo)
         .append_pair("app", &ctx.app)
         .finish();
-    let answer = door.get(&format!("{WORKFLOWS}?{query}"))?;
+    let answer = door.get(&format!("{WORKFLOWS}?{query}")).map_err(|stop| read_refused(stop, "cli-saved", ctx))?;
     let list = answer["errands"]
         .as_array()
         .filter(|list| {
@@ -1838,6 +1838,15 @@ fn saved(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop
         say.out(io, &format!("  {slug}  {}{usually}", text(e, "name")));
     }
     Ok(0)
+}
+
+/// A list refused `no-access` says what the person can't see, never that a
+/// journey can't start: nothing was being started. The code stays `no-access`.
+fn read_refused(stop: Stop, key: &str, c: &Ctx) -> Stop {
+    if !matches!(&stop, Stop::Refusal(code) if code == "no-access") {
+        return stop;
+    }
+    lines::line("refused", "no-access", key, &[("repo", &c.repo)]).map_or(stop, |line| Stop::Said("no-access", line))
 }
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {

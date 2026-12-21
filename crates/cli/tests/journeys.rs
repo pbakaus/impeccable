@@ -183,6 +183,29 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
 }
 
 #[test]
+fn a_refused_list_says_what_cant_be_seen_and_a_refused_start_what_cant_start() {
+    // Catches: `journeys personas` or `saved` refused `no-access` telling the person they can't start journeys, when
+    // nothing was being started (and the repository may only have moved), and the read line leaking into a start.
+    let (fake, env) = signed_in("journeys-read-refused");
+    let refused = json!({ "error": "no-access" });
+    answer(&fake, "GET", "/cli/v1/personas", 403, refused.clone());
+    answer(&fake, "GET", "/cli/v1/workflows", 403, refused.clone());
+    fake.route("POST", START, 403, vec![], refused.to_string());
+    for (args, says) in [
+        (&["journeys", "personas"][..], "You can't see acme/storefront's personas with this sign-in."),
+        (&["journeys", "saved"][..], "You can't see acme/storefront's saved journeys with this sign-in."),
+        (&["journeys", "add a todo", "--url", "https://shop.example"][..], "You can't start journeys in acme/storefront."),
+    ] {
+        let out = impeccable(&env, &[args, &["--repo", "acme/storefront", "--json"]].concat()).output().unwrap();
+        let line = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(stdout_json(&out)["error"], "no-access", "{args:?}");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(line.contains(says), "{args:?}: {line}");
+        assert_eq!(line.contains("--repo owner/name"), args[1] != "add a todo", "{args:?}: {line}");
+    }
+}
+
+#[test]
 fn a_refused_pull_request_start_names_the_pull_request_and_each_code_has_its_own_line() {
     // Catches: `--pr` refused as bad-url printing a blank where the address goes, and a code the service sends today
     // (an untrusted preview, credits, seats, plan) read as one this version doesn't know and told to update.

@@ -5,7 +5,8 @@
 // shared facts every line of the row must state, as `{name}`. A `-no-page`, `-no-step`, `-no-status` or `-pr` key is
 // the same door's line for when that value is missing or the start was by pull request, and `-held-too-long` for a
 // journey that ended that way; `mcp-repo`, `mcp-owner` and `mcp-apps` are the agent's line when it has that value to
-// name. `{name|fallback}` falls back when the door has no value for it.
+// name, and `cli-personas` and `cli-saved` the terminal's line when that list was refused, where nothing was being
+// started. `{name|fallback}` falls back when the door has no value for it.
 //
 // Read by the engine (crates/account/src/journeys/lines.rs), the extension (walks/panel/copy.js) and the service, which
 // keeps a copy. Everything after `export default` is plain JSON, so all three parse it the same way: keep it that way.
@@ -34,6 +35,8 @@ export default {
     },
     "no-access": {
       "cli": "You can't start journeys in {repo}. Ask someone with access to add you.",
+      "cli-personas": "You can't see {repo|that repository}'s personas with this sign-in. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone with access to add you.",
+      "cli-saved": "You can't see {repo|that repository}'s saved journeys with this sign-in. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone with access to add you.",
       "panel": null,
       "mcp": "The person can't start journeys there. Ask them to get someone with access to add them, or start it in their own space (leave out workspace and repo).",
       "mcp-repo": "The person can't start journeys in {repo}. Ask them to get someone with access to add them, or start it in their own space (leave out workspace and repo).",
