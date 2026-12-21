@@ -4425,6 +4425,16 @@ it is.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
 the app is `--app <key>`, else `main`. `status` and `stop` need neither.
+With neither a repository nor `--app`, a start and `journeys personas` are the
+person's own space, as MCP has it: the start sends no `repo` and no `app`, and
+the personas read sends no query. That space takes a goal at a `--url` in
+Chrome; a saved journey, `--save`, `--pr`, `--cloud`, `--app` and `journeys
+saved` still need a repository and refuse `bad-usage` before any request. A
+`bad-request` answer to an own-space call reads as that same line, since a
+service that can't reach the space reads the call as malformed. `not-pro` there
+says the space comes with Pro and names `--repo` for a Team plan. A `no-app`
+refusal's `apps` keys are read: with `--app` left out and one key, the call is
+made again with it; otherwise the line lists the keys (`error: "no-app"`).
 
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
