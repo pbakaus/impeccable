@@ -15,6 +15,7 @@ use crate::http::ApiError;
 use crate::session::SessionError;
 use impeccable_common::Io;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::BufRead;
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -168,14 +169,18 @@ fn who(name: Option<&str>) -> &str {
     name.unwrap_or("The persona")
 }
 
-/// What a step that can't be undone does, after a comma: ", which pays".
-fn does(kind: &str) -> &'static str {
-    match kind {
-        "delete" => ", which deletes something",
-        "pay" => ", which pays",
-        "send" => ", which sends something",
-        _ => "",
-    }
+/// What a step that can't be undone does, said the same in the plan and when
+/// asked: "can't be undone: it pays". `None` for a kind that undoes nothing
+/// (going to another site), so nothing is said.
+fn undone(kind: Option<&str>) -> Option<String> {
+    let what = match kind {
+        Some("delete") => ": it deletes something",
+        Some("pay") => ": it pays",
+        Some("send") => ": it sends something",
+        Some(_) => return None,
+        None => "",
+    };
+    Some(format!("can't be undone{what}"))
 }
 
 /// The plan, one short line a step, the ones that can't be undone marked.
@@ -185,26 +190,21 @@ pub(super) fn plan_lines(steps: &[PlanStep], say: &Say) -> Vec<String> {
         .enumerate()
         .map(|(i, s)| {
             let n = say.dim(&format!("{:>2}", i + 1));
-            let mark = if s.risky {
-                let what = match s.kind.as_deref() {
-                    Some("delete") => ": it deletes something",
-                    Some("pay") => ": it pays",
-                    Some("send") => ": it sends something",
-                    _ => "",
-                };
-                format!("  {}", say.yellow(&format!("(can't be undone{what})")))
-            } else {
-                String::new()
+            let mark = match undone(s.kind.as_deref()).filter(|_| s.risky) {
+                Some(undone) => format!("  {}", say.yellow(&format!("({undone})"))),
+                None => String::new(),
             };
             format!("  {n}  {}{mark}", s.text)
         })
         .collect()
 }
 
-/// The question a Yes or No puts: who wants to press what, and what it does.
+/// The question a Yes or No puts: who, the question as the service sent it
+/// (already worded as what the persona would do), and what the step does.
 fn question_line(name: Option<&str>, question: &str, step: Option<u64>, ask: &str) -> String {
-    let at = step.map_or(String::new(), |n| format!(" at step {n}"));
-    format!("{} wants to press “{question}”{at}{}.", who(name), does(ask))
+    let at = step.map_or(String::new(), |n| format!(" (step {n})"));
+    let does = undone(Some(ask)).map_or(String::new(), |u| format!(" {}.", u.replacen("can't", "Can't", 1)));
+    format!("{} wants to: {}{at}.{does}", who(name), question.trim_end_matches('.'))
 }
 
 /// The line for a sign-in, without its end: the person signs in themselves, never here.
@@ -393,6 +393,8 @@ pub(super) fn settle(
     };
     match send(door, id, &body, left) {
         Ok(answer) => say.out(io, &taken(&answer, &body)),
+        // Ended meanwhile: the result that follows says why.
+        Err(Stop::Said("nothing-needed", _)) if ended_meanwhile(door, id).is_some() => say.out(io, TOO_LATE),
         Err(Stop::Said("nothing-needed", _)) => say.out(io, "Already answered."),
         // Chrome moved on to another question: the one open now is asked at the next read.
         Err(Stop::Said("question-changed", _)) => say.out(io, "That question changed before the answer got there."),
@@ -407,7 +409,8 @@ pub(super) fn settle(
 /// question the answer is for and names it by its `q`, then sends the answer
 /// and says it was taken. A read that fails sends it as before. If the
 /// question changed meanwhile, the one open now is said, with the commands
-/// that answer it, exit 3.
+/// that answer it, exit 3. One that came after the journey ended says so,
+/// and how it ended, exit 2.
 pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     door.within(SEND);
     let read = door.session.get(&format!("{JOURNEYS}/{id}")).ok();
@@ -427,6 +430,12 @@ pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mu
     };
     let answer = match send(door, id, &body, SEND) {
         Err(Stop::Said("question-changed", line)) => return changed(id, line, door, say, io),
+        Err(Stop::Said("nothing-needed", line)) => {
+            return Err(match ended_meanwhile(door, id) {
+                Some(now) => Stop::Said("ended", too_late(&now, id, &door.env)),
+                None => Stop::Said("nothing-needed", line),
+            })
+        }
         sent => sent?,
     };
     if say.json {
@@ -434,6 +443,31 @@ pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mu
     }
     say.info(io, &taken(&answer, &body));
     Ok(0)
+}
+
+/// An answer that came after the journey ended.
+const TOO_LATE: &str = "Too late: the journey had already ended, so the answer wasn't used.";
+
+/// The journey, read again after an answer it had no use for, when it has
+/// ended: the service's refusal can't say whether it ended or moved on.
+fn ended_meanwhile(door: &mut Door, id: &str) -> Option<Value> {
+    door.within(SEND);
+    let now = door.session.get(&format!("{JOURNEYS}/{id}")).ok()?;
+    now["state"].as_str().is_some_and(|s| super::ENDED.contains(&s)).then_some(now)
+}
+
+/// `journeys answer` after the journey ended: that it ended, how, and
+/// where its result says the rest.
+fn too_late(now: &Value, id: &str, env: &HashMap<String, String>) -> String {
+    let ended = match (now["state"].as_str(), now["error"].as_str()) {
+        (Some("done"), _) => "finished",
+        (Some("cancelled"), _) => "been stopped",
+        (_, Some("held-too-long")) => "ended after waiting on you for over ten minutes in all",
+        (_, Some("unanswered")) => "ended because a question went unanswered",
+        _ => "ended",
+    };
+    let status = crate::next_step::command(env, &format!("journeys status {id}"));
+    format!("Too late: the journey had already {ended}, so the answer wasn't used. See how it went with `{status}`.")
 }
 
 /// The question an answer from `journeys answer` is for.
@@ -541,8 +575,10 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
 
 /// One line on whether the person's Chrome is there, from `chrome` (or the
 /// start answer's older `extension`); `None` when the service sent neither.
-/// Not connected and never seen is no extension set up; seen before, Chrome
-/// is closed.
+/// Not connected with no extension signed in is no extension set up; signed
+/// in and seen before, the extension hasn't checked in lately, which may be
+/// Chrome closed, the extension off or removed, or signed in with another
+/// account.
 pub(super) fn chrome_line(v: &Value) -> Option<String> {
     let (connected, seen, grants) = match v.get("chrome").filter(|c| c.is_object()) {
         Some(c) => (c["connected"].as_bool()?, c["seenAt"].as_str(), c["grants"].as_bool()),
@@ -558,16 +594,20 @@ pub(super) fn chrome_line(v: &Value) -> Option<String> {
         (true, _) if seen.is_empty() => "Chrome is connected.".into(),
         (true, _) => format!("Chrome is connected, {seen}."),
         (false, _) if missing => super::NO_EXTENSION.into(),
-        (false, _) => "Your Chrome isn't open, so the journey can't begin. Open Chrome and it begins on its own. This waits five minutes.".into(),
+        (false, _) => format!(
+            "Your Impeccable extension hasn't checked in from Chrome lately{}, so the journey can't begin yet. Open Chrome, and check Impeccable is installed and on at chrome://extensions and signed in with this same account. Then it begins on its own. This waits five minutes.",
+            if seen.is_empty() { String::new() } else { format!(" ({seen})") }
+        ),
     })
 }
 
-/// Whether no Impeccable extension has ever checked in for this account: not
-/// connected and never seen (the service keeps when it was last seen), or,
-/// from an older service, not signed in.
+/// Whether no Impeccable extension is signed in for this account: not
+/// connected and either never seen (the service keeps when it was last seen)
+/// or sent `install` (the service's word that none is signed in now, as
+/// after a sign-out), or, from an older service, not signed in.
 pub(super) fn no_extension(v: &Value) -> bool {
     match v.get("chrome").filter(|c| c.is_object()) {
-        Some(c) => c["connected"] == false && !c["seenAt"].is_string(),
+        Some(c) => c["connected"] == false && (!c["seenAt"].is_string() || v["install"].is_string()),
         None => v.get("extension").is_some_and(|e| e.is_object() && e["signedIn"] != true),
     }
 }
@@ -576,7 +616,7 @@ pub(super) fn no_extension(v: &Value) -> bool {
 pub(super) fn why_line(why: &str) -> Option<String> {
     Some(match why {
         "no-extension" => super::NO_EXTENSION,
-        "extension-offline" => super::CHROME_CLOSED,
+        "extension-offline" => super::EXTENSION_QUIET,
         // An extension that asks about the site in Chrome: one too old for a journey asked for from here.
         "site-not-allowed" => super::OLD_EXTENSION,
         "not-picked-up" => HAD_IT,
@@ -595,8 +635,8 @@ pub(super) fn gave_up_line(v: &Value) -> Option<String> {
     Some(match (chrome["connected"] == true, chrome["grants"] == false) {
         (true, true) => super::OLD_EXTENSION,
         (true, false) => HAD_IT,
-        (false, _) if chrome["seenAt"].is_string() => super::CHROME_CLOSED,
-        (false, _) => super::NO_EXTENSION,
+        (false, _) if no_extension(v) => super::NO_EXTENSION,
+        (false, _) => super::EXTENSION_QUIET,
     }.into())
 }
 
@@ -625,7 +665,7 @@ fn ago(iso: &str) -> Option<String> {
 }
 
 /// Seconds since 1970 for `YYYY-MM-DDTHH:MM:SS[.fff]Z`.
-fn unix(iso: &str) -> Option<i64> {
+pub(super) fn unix(iso: &str) -> Option<i64> {
     let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
     if !iso.ends_with('Z') || iso.get(4..5)? != "-" || iso.get(10..11)? != "T" {
         return None;
@@ -712,6 +752,23 @@ mod tests {
         let plan_q = Need::Plan { steps: vec![], q: Some("q2".into()), ends: None };
         assert_eq!(reply(&named, "n"), Some(json!({ "answer": "no", "q": "q1" })));
         assert_eq!(reply(&plan_q, "y"), Some(json!({ "answer": "yes", "q": "q2" })));
+    }
+
+    #[test]
+    fn a_risky_question_is_said_once_and_as_its_plan_step_says_it() {
+        // Catches: the service's question wrapped in a second verb ("wants to press “Submit "Pay"”"), and the
+        // question and the plan saying different things for the same step.
+        let say = Say { json: false, color: false, steps: false, ask: true };
+        for kind in ["delete", "pay", "send"] {
+            let line = question_line(Some("Mira"), "Submit \"Pay\"", Some(4), kind);
+            let plan = plan_lines(&[PlanStep { text: "Pay".into(), risky: true, kind: Some(kind.into()) }], &say).concat();
+            let undone = undone(Some(kind)).unwrap();
+            assert_eq!(line.matches("Submit \"Pay\"").count(), 1, "{line}");
+            assert!(!line.contains('“') && !line.contains("press"), "{line}");
+            assert!(line.to_lowercase().contains(&undone) && plan.contains(&undone), "{line} / {plan}");
+        }
+        // Going to another site undoes nothing, so nothing is said about it.
+        assert!(!question_line(None, "Continue on https://shop.example", None, "go").contains("undone"));
     }
 
     #[test]

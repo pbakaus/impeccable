@@ -124,7 +124,7 @@ const MADE = { name: 'Rosa', role: 'A night-shift nurse who books her shifts on 
 /** Three of the person's own, then the six. */
 const FULL = [MADE, { ...MADE, name: 'Theo', slug: 'theo', role: 'A shift lead, checks the rota between calls' }, { ...MADE, name: 'June', slug: 'june', role: 'A ward clerk, books cover for the night' }, ...PERSONAS];
 const DESCRIBED = 'Rosa, a night-shift nurse who books her shifts on her phone: tired, in a hurry, one hand free.';
-const PLAN = { id: 'p-1', risky: true, steps: [{ text: 'Open tidy.example', risky: false }, { text: 'Add a to-do', risky: false }, { text: 'Rename it', risky: false }, { text: 'Delete it', risky: true }] };
+const PLAN = { id: 'p-1', risky: true, steps: [{ text: 'Open tidy.example', risky: false }, { text: 'Add a to-do', risky: false }, { text: 'Rename it', risky: false }, { text: 'Delete it', risky: true, kind: 'delete' }] };
 const TASK = HANDOFF.errand.goal;
 /** Journeys started from the extension, newest first, aged from when the stand-in loads. `outcome`: issues, done, stopped or failed. */
 const HOUR = 3_600_000;
