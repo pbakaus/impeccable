@@ -4280,7 +4280,10 @@ journey or `--save`) may come back with a plan: `plan.steps`, each `{text,
 risky, kind?}` (`kind`: delete, pay or send). A plan with no risky step is
 printed ("Mira will:") and the journey goes on at once. A risky plan comes
 back as `{state: "needs_confirm", plan: {id, steps, risky}}`, with no
-journey id: nothing started. The steps are printed, the risky ones marked
+journey id: nothing started. The id is the service's signed token,
+base64url and dots (`<body>.<signature>`, a few thousand characters at
+most). An id of any other shape is `outdated` when the service sends it
+and bad usage when `--plan` gives it. The steps are printed, the risky ones marked
 as unable to be undone. Someone at the terminal is asked "Start it? [y/n]"
 (anything typed before the plan showed is dropped):
 yes sends the same start again with `plan: <id>`; anything else, Ctrl-D
