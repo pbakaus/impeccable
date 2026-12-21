@@ -424,6 +424,8 @@ function shutWrites() {
   if (walk) walk.writesOpen = false;
   restoring = heldMayChange();
 }
+/** A press the person said Yes to was not made (control.js): the writes its Yes opened close with it. */
+export const closeWrites = () => shutWrites();
 /** The person said Yes to a deed, asked when the closes stood at `asked`: its writes go out until the server closes them, or the walk stops walking. */
 export function letWrite(asked) {
   if (walk && asked === writesShut) walk.writesOpen = true;
@@ -2390,9 +2392,39 @@ function submitsAt(at, enter, start) {
 }
 
 /**
+ * The words of the row the control under a press sits in, from the node Chrome hit: its table row, list item or
+ * article, else the nearest box around it that says more than the control does. A box that holds another control with
+ * the same words spans rows, so which row is meant can't be told: ''. Runs in the walk's own world.
+ */
+function rowAt(start) {
+  const control = 'a, button, [role="button"], [role="link"], [role="menuitem"], [role="option"], input:not([type="hidden"]), select, textarea, summary, label, [onclick]';
+  const tag = (e) => String(e?.localName ?? e?.tagName ?? '').toLowerCase();
+  const up = (e) => e?.parentElement ?? e?.getRootNode?.()?.host ?? null;
+  // Each piece of text apart: innerText runs "Pothos" and a "Delete" button beside it together into one word.
+  const text = (e) => {
+    if (!e?.childNodes) return String(e?.innerText || e?.textContent || '').replace(/\s+/g, ' ').trim();
+    const parts = [];
+    const take = (n) => { if (parts.length > 400) return; if (n.nodeType === 3) parts.push(n.nodeValue); else if (!['script', 'style', 'template'].includes(tag(n))) for (const c of n.childNodes) take(c); };
+    take(e);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  };
+  let own = start && start.nodeType !== 1 ? up(start) : start;
+  for (let e = own; e; e = up(e)) if (e.closest?.(control) === e) { own = e; break; }
+  const said = text(own);
+  for (let e = up(own), n = 0; e && n < 12 && !['body', 'html'].includes(tag(e)); e = up(e), n++) {
+    const row = text(e);
+    if (row === said) continue;
+    if (['tr', 'li', 'article'].includes(tag(e)) || ['row', 'listitem', 'article'].includes(e.getAttribute?.('role'))) return row.slice(0, 2000);
+    const twins = said ? [...(e.querySelectorAll?.(control) ?? [])].filter((c) => c !== own && text(c) === said) : [];
+    return twins.length ? '' : row.slice(0, 2000);
+  }
+  return '';
+}
+
+/**
  * What a free walk asks the person before: the control a click, Enter or Space, or a typed new line would
- * press that sends something, unless the server marked it or has opened writes for a deed its plan approved. Its name, or null.
- * `around` runs the look (the badge hides for it).
+ * press that sends something, unless the server marked it or has opened writes for a deed its plan approved: its name
+ * and its row (`pressedNow`), or null. `around` runs the look (the badge hides for it).
  */
 export async function submitIn(name, req, around = (look) => look()) {
   const tab = walk;
@@ -2401,23 +2433,40 @@ export async function submitIn(name, req, around = (look) => look()) {
   const keys = name === 'keyboard' && ((req.action === 'press' && ['Enter', ' ', 'Space'].includes(req.key)) || (req.action === 'type' && /[\r\n]/.test(String(req.text ?? ''))));
   if (!clicks && !keys) return null;
   const at = clicks ? (req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }) : null;
-  const enter = keys && req.key !== ' ' && req.key !== 'Space';
-  // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
-  // One it can't reach from there (in a frame) is asked about.
-  const found = await around(() => (clicks ? clickedControl(tab, at) : inLookout(`(${submitsAt})(null, ${enter})`))).catch(() => null);
-  // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
-  if (!found || found.value === '\u0000unread') return UNREADABLE;
-  return typeof found.value === 'string' && found.value ? found.value : null;
+  const press = await pressIn(tab, at, keys && req.key !== ' ' && req.key !== 'Space', around);
+  return press.said === null ? null : press;
 }
 
-/** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it. */
+/**
+ * What a click (`click`, or `down` where the pointer is) would press now, whether or not it sends, read as `submitIn`
+ * reads it: `{ said, row }`, `said` its name, null when it sends nothing, or UNREADABLE. Read when a press is asked
+ * about and again right before a Yes presses it (control.js): a row that changed meanwhile is not pressed. Null for
+ * anything but a click.
+ */
+export async function pressedNow(req, around = (look) => look()) {
+  const tab = walk;
+  if (!tab || (req?.action !== 'click' && req?.action !== 'down')) return null;
+  return pressIn(tab, req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }, false, around);
+}
+
+/** A press at `at`, or a key's at the focus (`at` null), read: `{ said, row }`. */
+async function pressIn(tab, at, enter, around) {
+  // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
+  // One it can't reach from there (in a frame) is asked about.
+  const found = await around(() => (at ? clickedControl(tab, at) : inLookout(`(${submitsAt})(null, ${enter})`))).catch(() => null);
+  // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
+  if (!found || found.value === '\u0000unread') return { said: UNREADABLE, row: '' };
+  return { said: typeof found.value === 'string' && found.value ? found.value : null, row: typeof found.row === 'string' ? found.row : '' };
+}
+
+/** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it, with its row (`rowAt`). */
 async function clickedControl(tab, at) {
   const hit = await nodeAt(at.x, at.y);
   await inLookout('0');
   const { object } = await cmd('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: tab.lookout.context });
   try {
-    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function () { return (${submitsAt})({ x: 0, y: 0 }, false, this); }`, returnByValue: true });
-    return exceptionDetails ? null : { value: result?.value };
+    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function () { return { said: (${submitsAt})({ x: 0, y: 0 }, false, this), row: (() => { try { return (${rowAt})(this); } catch { return ''; } })() }; }`, returnByValue: true });
+    return exceptionDetails ? null : { value: result?.value?.said, row: result?.value?.row };
   } finally {
     await cmd('Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
   }

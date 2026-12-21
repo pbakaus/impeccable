@@ -3670,12 +3670,14 @@ describe('walk worker', () => {
     const shadowed = (inner, host) => Object.assign(inner, { parentElement: null, getRootNode: () => ({ host }) });
     const payButton = node('button', 'Pay now', {}, post);
     const icon = node('my-icon', '', {}, payButton, false);
-    const deleteButton = node('button', 'Delete', { type: 'button' });
+    // A list with a Delete on every row: Calathea's at 11, Pothos's at 16.
+    const deleteButton = node('button', 'Delete', { type: 'button' }, node('li', 'Calathea\n$12\nDelete', {}, null, false));
+    const pothosDelete = node('button', 'Delete', { type: 'button' }, node('li', 'Pothos\n$9\nDelete', {}, null, false));
     const field = node('x-field', '', {}, post, false);
     const darkMode = node('x-switch', '', { role: 'switch', 'aria-label': 'Dark mode' }, null, false);
     const at = { 13: shadowed(node('button', '', { type: 'button' }), darkMode), 10: shadowed(node('svg', '', {}, null, false), icon), 11: { nodeType: 3, parentElement: deleteButton }, 12: shadowed(node('button', 'Go', { type: 'submit' }), field),
       1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false),
-      14: node('button', 'Pay', { 'aria-label': `pay ${'and confirm '.repeat(40)}` }, post), 15: node('button', 'Place\norder', { title: 'Place\norder\tnow' }, post) };
+      16: pothosDelete, 14: node('button', 'Pay', { 'aria-label': `pay ${'and confirm '.repeat(40)}` }, post), 15: node('button', 'Place\norder', { title: 'Place\norder\tnow' }, post) };
     const dom = vm.createContext({ document: { elementFromPoint: (x) => (x === 7 ? node('div', '', {}, null, false) : at[x] ?? null), activeElement: null } });
     const was = answers['Runtime.evaluate'];
     answers['Runtime.evaluate'] = (params) => (/submitsAt/.test(params.expression) ? { result: { value: vm.runInContext(params.expression, dom) } } : was(params));
@@ -3778,8 +3780,30 @@ describe('walk worker', () => {
         assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1, ...(item ? { item } : {}) })).told, [['send', true, true]], question);
         assert.equal(shown, question);
       }
-      assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1, item: `Delete\u2028${'the fern '.repeat(40)}` })).asked, ['send', true], 'a long item');
-      assert.ok(shown.startsWith('Submit "delete" (Delete the fern') && shown.endsWith('…)') && shown.length <= 200 && !/[\u0000-\u001f\u2028\u2029]/.test(shown), shown);
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1, item: `Delete\u2028${'the Calathea '.repeat(40)}` })).asked, ['send', true], 'a long item');
+      assert.ok(shown.startsWith('Submit "delete" (Delete the Calathea') && shown.endsWith('…)') && shown.length <= 200 && !/[\u0000-\u001f\u2028\u2029]/.test(shown), shown);
+      // The item is held up against the row the press lands in: another row's Delete is never asked about, nor pressed.
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, item: 'Delete next to Calathea' }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'another row’s Delete');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 11, y: 1, item: 'Delete next to Calathea' }, 'yes'), { asked: ['send', true], told: [['send', true, true]], done: true, pressed: true }, 'its own row, Yes');
+      await ops.writes({ open: false });
+      // Read again right before a Yes presses: a list that moved while the person decided puts another row under the
+      // press, which is held, and the writes the Yes opened close with it, so the next submit is asked again.
+      // So for a click the server armed.
+      for (const [label, req] of [['the extension’s question', { item: 'Delete next to Calathea' }], ['the server’s question', { ask: { kind: 'delete', what: 'Submit "delete"' } }]]) {
+        const from = sent.length;
+        const deed = ops.mouse({ action: 'click', x: 11, y: 1, ...req }).then(() => true, (err) => err.name);
+        await settle(20);
+        assert.ok(current().ask, label);
+        const calathea = at[11];
+        at[11] = pothosDelete;
+        try {
+          await command('yes');
+          assert.deepEqual({ done: await deed, pressed: pressed(from) > 0 }, { done: 'NotAllowed', pressed: false }, label);
+        } finally {
+          at[11] = calathea;
+        }
+        assert.deepEqual((await tried('mouse', { action: 'click', x: 1, y: 1 })).asked, ['send', true], `${label}: asked again`);
+      }
       assert.deepEqual((await tried('mouse', { action: 'click', x: 12, y: 1 })).asked, ['send', true], 'a submit in a component, in a form that posts');
       // A plain button inside a component that is a switch presses the switch (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 13, y: 1 })).asked?.[0], 'send', 'a button inside a switch component');

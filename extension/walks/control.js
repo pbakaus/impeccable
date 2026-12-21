@@ -4,7 +4,7 @@
 // (the walk protocol, panel control).
 import { unseen, whenPressed, withoutBadge } from './badge.js';
 import { resultLink } from './handoff.js';
-import { AGENT, askId, asWebp, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, isAskId, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, redactWalkReply, redactWalkText, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
+import { AGENT, askId, asWebp, closeWrites, drivenBy, endWalk, fail, fence, fenced, fresh, guardReady, hold, hooks, isAskId, letPast, letWrite, lookOnly, note, onAsk, onSignIn, ops, passwordIn, personHas, pressedNow, redactWalkReply, redactWalkText, regain, samePage, say, seal, sealed, signInNow, signInStill, stopOpening, submitIn, UNREADABLE, unhold, unnote, walk, writesNow } from './driver.js';
 import { current, dispatch, onView, ready } from './store.js';
 import { ASK_SHOWN, ON_TAB, detachAction, isLive } from './view.js';
 
@@ -237,6 +237,22 @@ function submitAsk(label, item) {
   return `Submit "${cut(line, ASK_SHOWN - 11)}…"`;
 }
 
+/** Words that only point at an item ("next to", "the row for") or say what a press does: they tell no row from another. */
+const POINTING = /^(?:a|an|the|this|that|these|those|my|your|its|their|next|to|beside|by|near|for|of|on|in|at|with|from|under|over|above|below|and|or|row|item|entry|line|card|button|link|icon|called|named|labelled|labeled|click|press|tap|select|choose|approve|reject|decline|deny|submit|save|delete|remove|send|pay|confirm|publish|archive|revoke|withdraw|transfer|cancel|add|buy|order|checkout|book|post|like|follow|subscribe)$/;
+const wordsOf = (s) => String(s ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/**
+ * The `item` the server says the persona clicked for, held up against the row the press lands in (driver.js `rowAt`):
+ * the item when every word that tells it from other rows is in that row, undefined when it has no such word (or none
+ * came), false when the row lacks one or can't be told (another row's Delete): that press is held, never asked about.
+ */
+function itemIn(item, said, row) {
+  const own = new Set(wordsOf(said));
+  const tells = wordsOf(typeof item === 'string' ? item : '').filter((w) => !own.has(w) && !POINTING.test(w));
+  if (tells.length === 0) return undefined;
+  const there = new Set(wordsOf(row));
+  return tells.every((w) => there.has(w)) ? item : false;
+}
+
 /** A click or key the server marked (`ask`: delete, pay or send, and its `q`) is done only once the person says yes to it. */
 const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what, ...(isAskId(req.ask.q) ? { q: req.ask.q } : {}) } : null);
 
@@ -278,19 +294,28 @@ for (const [name, run] of Object.entries(ops)) {
     // A free walk holds no write: a submit the server did not mark is asked here first, once the walk may act. The
     // person's own agent is trusted at the agent, as their own hands are (REN-2053): it is asked nothing.
     let checked = ask !== null || !ACTS.has(name) || walk?.agent === true;
+    // The click as it was asked about, its control and row: a Yes presses only that (`pressedNow`).
+    let askedPress = null;
     for (;;) {
       const at = fenced();
       if (!(await clear(name)) && at === fenced()) {
         if (!checked) {
           checked = true;
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
-          const control = await submitIn(name, req, withoutBadge);
-          if (control) [ask, agreed] = [{ kind: 'send', what: control === UNREADABLE ? 'Press something it can’t read' : submitAsk(control, req?.item), q: askId() }, false];
+          const press = await submitIn(name, req, withoutBadge);
+          if (press) {
+            const item = press.said === UNREADABLE ? undefined : itemIn(req?.item, press.said, press.row);
+            if (item === false) throw fail('NotAllowed', 'that button is in another row than the item; look again');
+            [ask, agreed] = [{ kind: 'send', what: press.said === UNREADABLE ? 'Press something it can’t read' : submitAsk(press.said, item), q: askId() }, false];
+            if (name === 'mouse') askedPress = press;
+          }
           continue;
         }
         if (!agreed) {
           // Another site the person let the walk go to is only looked at: no deed is asked for there.
           if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
+          // A click the server asks about is read as it is asked, as one asked here was.
+          if (name === 'mouse' && !askedPress) askedPress = await pressedNow(req, withoutBadge);
           // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
           // the question as the person sees it, so an answer given where the journey was started matches it.
           if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what, q: ask.q });
@@ -305,6 +330,16 @@ for (const [name, run] of Object.entries(ops)) {
           agreed = true;
           saidYes = true;
           continue;
+        }
+        // Read again right before the press a Yes let through: another control, or the same in a row that changed
+        // meanwhile (a list re-sorted, a row gone), is not what the person said Yes to. Held, and its writes close.
+        if (saidYes && askedPress) {
+          const now = await pressedNow(req, withoutBadge);
+          if (at !== fenced()) throw overtaken();
+          if (now?.said !== askedPress.said || now?.row !== askedPress.row) {
+            closeWrites();
+            throw fail('NotAllowed', 'the row there changed after the Yes; not pressed, look again');
+          }
         }
         let out;
         let failed = null;
