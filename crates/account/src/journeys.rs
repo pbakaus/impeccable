@@ -2289,7 +2289,7 @@ mod tests {
             ("partway", "Mira got partway"),
             ("said-no", "you said No at step 2"),
             ("out-of-time", "Mira ran out of time"),
-            ("stopped", "You stopped Mira's journey"),
+            ("stopped", "Mira's journey stopped after 2 steps"),
             ("not-started", "Mira's journey didn't start"),
             ("failed", "Mira's journey stopped early"),
         ] {

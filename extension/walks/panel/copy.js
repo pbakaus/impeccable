@@ -434,7 +434,7 @@ export const COPY = {
       partway: (name) => `${name} got partway`,
       'out-of-time': (name) => `${name} ran out of time`,
       'said-no': (name) => `You said No, so ${name} got partway`,
-      stopped: (name) => `You stopped ${name}`,
+      stopped: (name) => `${name}’s journey stopped`,
       'not-started': (name) => `${name} didn’t start`,
       failed: (name) => `${name} stopped early`,
     },

@@ -4205,7 +4205,8 @@ sends one, else by whether the outcome has issues. A service that sends
 `said-no`, `stopped`, `not-started`, `failed`: the one list it sends on every
 door) decides the first line instead: got through, with friction, got
 partway, got partway with the step the person said No at, ran out of time,
-"You stopped Mira's journey", "didn't start" or "stopped early". A value this
+"Mira's journey stopped after 3 steps" (whoever stopped it), "didn't
+start" or "stopped early". A value this
 version doesn't know reads as no `ending`. Steps
 print as they land only while a journey is followed: `status` on a journey
 that has already ended prints none. `--steps` prints every step with what the

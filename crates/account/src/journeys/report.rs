@@ -220,7 +220,8 @@ pub(super) fn headline(
         Some("partway") => ended(who, "Got partway", &format!("{on}: {took}.")),
         Some("said-no") => ended(who, "Got partway", &format!("{on}: you said No{no}. {took}.")),
         Some("out-of-time") => ended(who, "Ran out of time", &format!("{on}: {took}.")),
-        Some("stopped") => format!("You stopped {}{on} after {steps}.", who.map_or("the journey".into(), |n| format!("{n}'s journey"))),
+        // Stopped by the person, their agent, or journeys switched off: said without naming who.
+        Some("stopped") => format!("{}{on} stopped after {steps}.", journey_of(who)),
         Some("not-started") => format!("{}{on} didn't start.", journey_of(who)),
         Some(_) => format!("{}{on} stopped early: {took}.", journey_of(who)),
         // An older service: its verdict and the journey's state, as before.
