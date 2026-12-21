@@ -265,7 +265,7 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
   });
 
   it('answers --version and -v from its own package.json without touching a binary', async () => {
-    const expected = JSON.parse(fs.readFileSync(PKG_PATH, 'utf-8')).version;
+    const expected = `impeccable ${JSON.parse(fs.readFileSync(PKG_PATH, 'utf-8')).version} (engine ${VERSION})`;
     for (const args of [['--version'], ['-v'], ['--version', 'extra']]) {
       const flag = args.join(' ');
       const res = await runShim(args);
