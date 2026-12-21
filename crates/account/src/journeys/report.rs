@@ -57,34 +57,17 @@ pub(super) fn step_read(say: &Say, io: &mut Io, step: &Step, read: &Value) {
 /// page and `step` the last step taken. `None` leaves the code to the lines
 /// for Impeccable's own failures and Chrome's.
 pub(super) fn stopped_line(code: &str, who: Option<&str>, page: Option<&str>, step: Option<u64>) -> Option<String> {
-    let see = |words: &str| page.map_or(String::new(), |p| format!(" {words}: {p}"));
-    Some(match code {
-        "left-site" => format!(
-            "Partway through, your page sent the journey to another website, so it stopped there.{}",
-            see("See where")
-        ),
-        "tab-closed" => "The journey's tab was closed, so it stopped. Leave the tab open, then run this again.".into(),
-        "held-too-long" => {
-            "The journey waited on you for over ten minutes, so it ended. No credit was used. Run this again when you're ready.".into()
-        }
-        "unanswered" => format!(
-            "No answer within five minutes, so {} stopped. No credit was used.{}",
-            who.unwrap_or("the persona"),
-            see("See the steps so far")
-        ),
-        "walk-paused" => {
-            "The journey paused in Chrome before it could read the page, so it ended. No credit was used. Run this again.".into()
-        }
-        "sign-in" | "sign-in-wall" => format!(
-            "The first page asked to sign in, and {} had no working sign-in for it. 1. Add or check the app's sign-in in Impeccable. 2. Run this again.",
-            who.unwrap_or("the persona")
-        ),
-        "off-plan" => format!(
-            "{} the page tried a change the plan didn't include, so the journey stopped there. Nothing was sent.",
-            step.map_or("Partway through,".to_string(), |n| format!("At step {n}"))
-        ),
-        _ => return None,
-    })
+    if !["left-site", "tab-closed", "held-too-long", "unanswered", "walk-paused", "sign-in", "sign-in-wall", "off-plan"].contains(&code) {
+        return None;
+    }
+    let step = step.map(|n| n.to_string());
+    let key = match (code, page, &step) {
+        ("left-site" | "unanswered", None, _) => "cli-no-page",
+        ("off-plan", _, None) => "cli-no-step",
+        _ => "cli",
+    };
+    let vars = [("persona", who.unwrap_or_default()), ("page", page.unwrap_or_default()), ("step", step.as_deref().unwrap_or_default())];
+    super::lines::line("ended", code, key, &vars)
 }
 
 /// The object `--json` prints for a journey that has ended: the outcome's
