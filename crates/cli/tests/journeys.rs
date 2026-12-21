@@ -226,6 +226,30 @@ fn a_refused_pull_request_start_names_the_pull_request_and_each_code_has_its_own
 }
 
 #[test]
+fn a_refused_plan_says_which_case_it_was() {
+    // Catches: a refused --plan listing every reason it might have been when the service said which one, and a service
+    // from before `why` (or a `why` this version doesn't know) losing the code's own line.
+    let (fake, env) = signed_in("journeys-why");
+    let refused = |body: Value| {
+        answer(&fake, "POST", START, 409, body);
+        let args = ["journeys", "buy the grey jacket", "--url", "https://shop.example/", "--repo", "acme/storefront", "--json", "--plan", "plan-1"];
+        let out = impeccable(&env, &args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        (stdout_json(&out), String::from_utf8_lossy(&out.stderr).trim().to_string())
+    };
+    let (json, plain) = refused(json!({ "error": "bad-plan" }));
+    assert_eq!(json, json!({ "error": "bad-plan" }));
+    assert!(plain.contains("without --plan"), "{plain}");
+    for (why, says) in [("expired", "more than 30 minutes old"), ("other-journey", "made for another goal"), ("used", "started a journey already")] {
+        let (json, line) = refused(json!({ "error": "bad-plan", "why": why }));
+        assert_eq!(json, json!({ "error": "bad-plan", "why": why }));
+        assert!(line.contains(says) && line.contains("without --plan"), "{why}: {line}");
+        assert_ne!(line, plain, "{why}");
+    }
+    assert_eq!(refused(json!({ "error": "bad-plan", "why": "a-new-why" })), (json!({ "error": "bad-plan" }), plain));
+}
+
+#[test]
 fn nothing_is_asked_of_the_service_signed_out_or_on_bad_usage() {
     // Catches: a signed-out run (an agent's) opening a sign-in or exiting like a refusal, and a malformed command reaching the service.
     let fake = Fake::start();
