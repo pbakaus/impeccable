@@ -11,10 +11,13 @@ use std::time::Duration;
 pub enum ApiError {
     /// The service answered with a status; `code` is its `error` field and
     /// `field` is its optional `field` identifier when each is a plain token.
+    /// `apps` is the app keys a journeys `no-app` refusal lists, each a
+    /// plain token; empty for every other answer.
     Status {
         status: u16,
         code: Option<String>,
         field: Option<String>,
+        apps: Vec<String>,
     },
     /// No answer (DNS, connect, TLS, timeout), or an answer we could not read.
     Network(String),
@@ -53,21 +56,25 @@ impl std::fmt::Display for ApiError {
                 status,
                 code: Some(code),
                 field: Some(field),
+                ..
             } => write!(f, "{code}: {field} (HTTP {status})"),
             ApiError::Status {
                 status,
                 code: Some(code),
                 field: None,
+                ..
             } => write!(f, "{code} (HTTP {status})"),
             ApiError::Status {
                 status,
                 code: None,
                 field: Some(field),
+                ..
             } => write!(f, "field {field} (HTTP {status})"),
             ApiError::Status {
                 status,
                 code: None,
                 field: None,
+                ..
             } => write!(f, "HTTP {status}"),
             ApiError::Network(e) => f.write_str(e),
         }
@@ -383,10 +390,24 @@ fn classify(e: ureq::Error) -> ApiError {
                             b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
                         })
                 });
+            let apps = parsed
+                .as_ref()
+                .and_then(|v| v.get("apps").and_then(|a| a.as_array()))
+                .into_iter()
+                .flatten()
+                .take(50)
+                .filter_map(|a| a.get("key").and_then(|k| k.as_str()))
+                .filter(|k| {
+                    (1..=80).contains(&k.len())
+                        && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                })
+                .map(str::to_string)
+                .collect();
             ApiError::Status {
                 status,
                 code,
                 field,
+                apps,
             }
         }
         // Never the transport's own text: ureq quotes a rejected header
