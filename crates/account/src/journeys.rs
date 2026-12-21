@@ -18,6 +18,7 @@ use impeccable_common::Io;
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 mod approve;
@@ -39,7 +40,13 @@ const STATES: [&str; 6] = [
     "cancelled",
 ];
 const ENDED: [&str; 3] = ["done", "failed", "cancelled"];
-const DEVICES: [&str; 3] = ["desktop", "mobile", "tablet"];
+/// A persona's options (`devices`, `sees`, `disabilities`) as the service
+/// names them, and the everyday words taken for some (`phone` for `mobile`).
+/// The extension reads the same file, so every surface offers the same ones.
+static OPTIONS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../extension/walks/persona-options.json"))
+        .expect("persona-options.json is JSON")
+});
 /// In place of a persona's slug: the service picks one of the app's personas.
 const ANYONE: &str = "auto";
 
@@ -649,16 +656,20 @@ fn id_in_link(link: &str) -> Option<String> {
         .filter(|id| id_shape(id))
 }
 
+/// The service's name for one of a persona's `options` (OPTIONS), given by
+/// that name or by its everyday word; `None` when it is none of them.
+fn option_named(options: &str, given: &str) -> Option<&'static str> {
+    let all: &'static Value = &OPTIONS;
+    let name = all["aliases"][given].as_str().unwrap_or(given);
+    all[options].as_array()?.iter().filter_map(Value::as_str).find(|o| *o == name)
+}
+
 /// The devices `--device` names, in the order given, each once; `None` when
 /// one is no device. `phone` is `mobile` by its everyday name.
 fn parse_devices(given: &[String]) -> Option<Vec<String>> {
     let mut devices: Vec<String> = Vec::new();
     for name in given.iter().flat_map(|g| g.split(',')) {
-        let name = name.trim().to_ascii_lowercase();
-        let device = if name == "phone" { "mobile" } else { &name };
-        if !DEVICES.contains(&device) {
-            return None;
-        }
+        let device = option_named("devices", &name.trim().to_ascii_lowercase())?;
         if !devices.iter().any(|d| d == device) {
             devices.push(device.to_string());
         }
@@ -668,7 +679,7 @@ fn parse_devices(given: &[String]) -> Option<Vec<String>> {
 
 fn device_of(v: &Value) -> Option<String> {
     v.as_str()
-        .filter(|d| DEVICES.contains(d))
+        .and_then(|d| option_named("devices", d))
         .map(str::to_string)
 }
 
@@ -2175,6 +2186,11 @@ mod tests {
         );
         assert_eq!(given(&["watch"]), None);
         assert_eq!(given(&[]), Some(vec![]));
+        // Catches: the CLI and the extension offering different devices, or `phone` no longer taken once the list moved.
+        let shared: Vec<String> = OPTIONS["devices"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect();
+        assert_eq!(given(&["desktop,tablet,mobile"]), Some(shared));
+        assert_eq!(given(&["phone"]), Some(vec!["mobile".to_string()]));
+        assert_eq!(given(&["older"]), None, "an everyday word for a sight is no device");
     }
 
     #[test]
