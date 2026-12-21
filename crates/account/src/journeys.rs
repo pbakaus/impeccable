@@ -205,6 +205,15 @@ struct Ctx {
     detail: bool,
     /// Whether this journey is one of several devices run one after another.
     series: bool,
+    /// How this run spells itself in the commands its lines name.
+    cli: Option<String>,
+}
+
+impl Ctx {
+    /// `<self> <subcommand>`: [`crate::next_step::command`] for this run.
+    fn command(&self, subcommand: &str) -> String {
+        format!("{} {subcommand}", self.cli.as_deref().unwrap_or(crate::next_step::NPX))
+    }
 }
 
 /// Why the command stopped short.
@@ -250,11 +259,6 @@ fn shown_url(c: &Ctx) -> String {
     }
 }
 
-/// The `npx impeccable` command a line tells the person to run.
-fn npx(args: &str) -> String {
-    format!("npx impeccable {args}").trim_end().to_string()
-}
-
 /// One line for each refusal code the service's contract lists, from the
 /// table every door reads ([`lines`]).
 fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
@@ -265,12 +269,14 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "needs-plan" => c.url.clone().unwrap_or_else(|| format!("the preview of pull request #{pr}")),
         _ => shown_url(c),
     };
-    let personas = npx(&format!(
+    let personas = c.command(&format!(
         "journeys personas{}{}",
         if repo.is_empty() { String::new() } else { format!(" --repo {repo}") },
         if app == "main" { String::new() } else { format!(" --app {app}") }
     ));
     let persona = c.persona.as_deref().map(|p| p.strip_prefix("default:").unwrap_or(p)).unwrap_or_default();
+    let setup = c.command("");
+    let setup = setup.trim_end();
     let vars = [
         ("repo", repo),
         ("repo-name", repo.split('/').nth(1).unwrap_or("")),
@@ -281,10 +287,10 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         ("save", c.save.as_deref().unwrap_or_default()),
         ("url", &url),
         ("pr", &pr),
-        ("login", &npx("login")),
-        ("setup", &npx("")),
+        ("login", &c.command("login")),
+        ("setup", setup),
         ("personas", &personas),
-        ("saved", &npx("journeys saved")),
+        ("saved", &c.command("journeys saved")),
         ("plan-page", PLAN_PAGE),
     ];
     // A --pr start has no address of its own to name: the refusal is of the pull request's preview.
@@ -1895,6 +1901,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         url: a.url.clone(),
         persona: a.persona.clone(),
         save: a.save.clone(),
+        cli: Some(crate::next_step::cli_prefix(&io.env)),
         ..Ctx::default()
     };
     match go(&a, sub, &mut ctx, &say, io) {
@@ -2186,6 +2193,19 @@ mod tests {
     }
 
     #[test]
+    fn refusals_spell_their_commands_as_this_run_was_started() {
+        // Catches: a refusal naming plain `npx impeccable`, which can run an older
+        // copy than the one that printed it, or ignoring the launcher this run used.
+        let mut ctx = Ctx { repo: "acme/web".into(), app: "main".into(), workflow: Some("checkout".into()), ..Ctx::default() };
+        assert!(refusal_line("no-errand", &ctx).unwrap().contains("`npx impeccable@latest journeys saved`"));
+        ctx.cli = Some("/p/impeccable".into());
+        assert!(refusal_line("no-errand", &ctx).unwrap().contains("`/p/impeccable journeys saved`"));
+        assert!(refusal_line("no-persona", &ctx).unwrap().contains("`/p/impeccable journeys personas --repo acme/web`"));
+        assert!(refusal_line("no-github", &ctx).unwrap().contains("`/p/impeccable login`"));
+        assert!(refusal_line("bad-request", &ctx).unwrap().contains("`npx impeccable@latest`"));
+    }
+
+    #[test]
     fn a_journey_that_stopped_for_a_reason_outside_impeccable_is_not_blamed_on_impeccable() {
         // Catches: a site that was down, a page that left the site, a closed tab or Chrome, an old extension or a
         // removed persona reading as Impeccable's fault, and a line dropping the address, the page, the persona, the
@@ -2244,7 +2264,7 @@ mod tests {
         let mut ctx = Ctx::default();
         ctx.repo = "acme/web".into();
         let line = refusal_line("no-repo", &ctx).expect("no-repo refusal line");
-        assert!(line.contains("`npx impeccable`"), "{line}");
+        assert!(line.contains("`npx impeccable@latest`"), "{line}");
         assert!(!line.contains("@impeccable/reviews"), "{line}");
     }
 

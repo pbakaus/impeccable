@@ -44,7 +44,7 @@ const LINE_MAX: usize = 1024 * 1024;
 const NEXT_WAIT_SECS: u64 = 90;
 
 /// How this binary is spelled in the commands it prints: the launcher's IMPECCABLE_SELF (the npm
-/// shim's `npx impeccable`, or `npx impeccable@beta` for the beta), else plain `impeccable`.
+/// shim's `npx impeccable@latest`), else plain `impeccable`.
 fn me() -> String {
     std::env::var("IMPECCABLE_SELF")
         .ok()
