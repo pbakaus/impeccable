@@ -576,9 +576,13 @@ fn at_a_terminal_a_risky_plan_is_asked_about() {
         .unwrap();
     // A lost answer must fail the test, not hang it: end this exact child after 30 s.
     let pid = child.id().to_string();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = done.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(30));
-        let _ = Command::new("/bin/kill").args(["-9", &pid]).status();
+        if !flag.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = Command::new("/bin/kill").args(["-9", &pid]).status();
+        }
     });
     // Typed once the question is on screen: a reply typed earlier is dropped.
     let (mut stdout, mut stdin) = (child.stdout.take().unwrap(), child.stdin.take());
@@ -598,6 +602,7 @@ fn at_a_terminal_a_risky_plan_is_asked_about() {
     }
     drop(stdin);
     child.wait().unwrap();
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
     let said = String::from_utf8_lossy(&seen);
     assert!(said.contains("Pay for the mug") && said.contains("Start it? [y/n]") && said.contains("OK, nothing ran."), "{said}");
     assert!(!said.contains("out of date"), "{said}");

@@ -297,7 +297,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         // Refused at the start, it is the service that has no way to Chrome just now: never the person's extension.
         "no-browser" | "not-built" => UNREADY.into(),
         // The service says which of these it was to an agent, not yet to a terminal.
-        "bad-plan" => "That plan can't start this journey: it was made for another goal, address, persona or device, it's more than 30 minutes old, or it started a journey already. Run the same command without --plan for a new plan.".into(),
+        "bad-plan" => "That plan can't start this journey: it was made for another goal, address, persona, device, repository or app, it's more than 30 minutes old, or it started a journey already. Run the same command without --plan for a new plan.".into(),
         "bad-url" => format!(
             "A journey can't open {}. It opens public websites, your previews and localhost. Check the address, then run this again.",
             shown_url(c)
