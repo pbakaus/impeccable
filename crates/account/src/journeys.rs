@@ -1305,6 +1305,9 @@ fn journey(
     if let Some(line) = approve::chrome_line(&started).filter(|_| chrome) {
         say.info(io, &line);
     }
+    if let Some(line) = approve::begin_line(&started, approve::now()) {
+        say.info(io, &line);
+    }
     if a.detach {
         let status_cmd = crate::next_step::command(&io.env, &format!("journeys status {id}"));
         let stop_cmd = crate::next_step::command(&io.env, &format!("journeys stop {id}"));
@@ -1320,7 +1323,7 @@ fn journey(
         if let Some(device) = &ctx.device {
             json["device"] = device.clone().into();
         }
-        for key in ["needs", "chrome"] {
+        for key in ["needs", "chrome", "chromeUntil"] {
             if let Some(v) = started.get(key) {
                 json[key] = v.clone();
             }
@@ -1814,7 +1817,7 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
     if let Some(page) = &ctx.page {
         json["page"] = page.clone().into();
     }
-    for key in ["needs", "chrome"] {
+    for key in ["needs", "chrome", "chromeUntil"] {
         if let Some(v) = status.raw.get(key) {
             json[key] = v.clone();
         }
@@ -1849,6 +1852,9 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
     say.out(io, &say.bold(&headline));
     // Said once: the waiting lines already send an extension that takes it only in Chrome there.
     if let Some(line) = approve::chrome_line(&status.raw).filter(|_| status.state != "walking" && !(chrome_only && need.is_some())) {
+        say.out(io, &line);
+    }
+    if let Some(line) = approve::begin_line(&status.raw, approve::now()) {
         say.out(io, &line);
     }
     for line in need.iter().flatten() {
