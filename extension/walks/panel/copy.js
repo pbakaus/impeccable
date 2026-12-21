@@ -419,6 +419,8 @@ export const COPY = {
     recent: 'Last 24 hours',
     earlier: 'Earlier',
     failed: 'Couldn’t load your journeys.',
+    /** Its review didn't finish, so its count is the walk's own: as the terminal and agents say it. */
+    reviewIncomplete: 'Review didn’t finish',
     /** How a journey ended, as its end screen says it. */
     ended: {
       issues: (name, n) => `${name} found ${issues(n)}`,

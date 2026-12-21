@@ -1762,8 +1762,34 @@ function ease(list, was) {
 
 /* ------------------------------ the end ------------------------------ */
 
-/** What the walk found: the server's issues once it finished (never why it stopped), else the issues its steps showed. */
-const found = () => (view.outcome ? view.outcome.issues.length : view.steps.filter((step) => step.issue).length);
+/**
+ * What the walk found: once its review settled, the count every door says (`pre.settled`); else the server's issues once
+ * it finished (never why it stopped); else the issues its steps showed.
+ */
+const found = () => (view.outcome ? pre.settled?.issues ?? view.outcome.issues.length : view.steps.filter((step) => step.issue).length);
+
+/**
+ * The server says nothing to the panel after `finish`, and the review that may change the count lands after it. So the
+ * journey's one History row (by its id) is read again, less often as it goes, until it no longer says it is on the way,
+ * for about as long as a review may take; then the end says that count and ending. Never on a stand-in.
+ */
+const SETTLE_AFTER_S = [3, 10, 20, 30, 60, 60, 60, 60, 60, 60];
+let settling = null;
+async function settleEnd() {
+  if (stubbed || view.state !== 'done' || !view.outcome) return;
+  const id = (await chrome.storage.session.get('handoff').catch(() => ({}))).handoff?.outing;
+  if (typeof id !== 'string' || settling === id) return;
+  settling = id;
+  const still = () => settling === id && view.state === 'done' && !ended;
+  for (const wait of SETTLE_AFTER_S) {
+    await new Promise((done) => { setTimeout(done, wait * 1000); });
+    if (!still()) return;
+    const answer = await chrome.runtime.sendMessage({ account: 'journeys', id }).catch(() => null);
+    const row = answer?.ok ? answer.journeys.find((one) => one.id === id) : null;
+    if (!still()) return;
+    if (row && row.outcome !== 'running') { pre.settled = { issues: row.issues, ending: row.ending }; render(); return; }
+  }
+}
 const resultsUrl = () => view.outcome?.replayUrl ?? walkUrl;
 
 /**
@@ -1785,6 +1811,7 @@ const ENDED = { through: 'through', friction: 'friction', partway: 'partway', 's
  * partway (out of time, where its time limit ended it); null with no verdict.
  */
 function verdict() {
+  if (ENDED[pre.settled?.ending]) return ENDED[pre.settled.ending];
   if (ENDED[view.outcome?.ending]) return ENDED[view.outcome.ending];
   const finished = view.outcome?.finished;
   if (typeof finished !== 'boolean') return null;
@@ -1892,6 +1919,7 @@ function history() {
       el('span', { class: 'hist-foot' },
         el('span', { class: 'hist-end', text: (one.ending ? COPY.history.ending[one.ending] : COPY.history.ended[one.outcome])(one.persona.name, one.issues) }),
         one.repo ? el('span', { class: 'hist-repo', text: one.repo }) : null,
+        one.reviewIncomplete ? el('span', { class: 'hist-note', 'data-review': 'incomplete', text: COPY.history.reviewIncomplete }) : null,
         el('span', { class: 'hist-when', text: COPY.history.when(one.at) }))),
     noApp ? null : icon('out')));
   const rows = items.map(row);
@@ -2468,9 +2496,11 @@ async function start() {
       // A standalone site-approval popup closes as soon as its question is answered or gone.
       if (sitePrompt && !view.ask) { globalThis.close?.(); return; }
       if (wasLive && !isLive(view)) void historyAfterWalk();
+      // The end's count as its review settles it: `finish` may come before or after the tab is let go.
+      void settleEnd();
       // A refusal is said only for the pause it was refused at: gone once the walk goes on or ends.
       if (view.state !== 'paused' && view.state !== 'takeover') pre.refused = null;
-      if (isLive(view)) ended = false;
+      if (isLive(view)) { ended = false; pre.settled = null; }
       render();
     });
     // Another address may be another app's: its personas, or the defaults.
@@ -2536,6 +2566,7 @@ async function start() {
     }
     if (kept?.v === 1) view = kept;
     if (sitePrompt && !view.ask) { globalThis.close?.(); return; }
+    void settleEnd();
     if (just === true) connect();
     if (!(await chrome.storage.local.get('firstRunSeen').catch(() => ({}))).firstRunSeen) pre.screen = 'before';
     // Asked again whenever the panel is looked at: a sign-in in the popup shows here.

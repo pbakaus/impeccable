@@ -585,15 +585,16 @@ fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
     }
     let listed = json!({ "journeys": [{ "id": "j1", "persona": "Mira", "task": "Buy the blue mug", "state": "done",
         "verdict": { "outcome": "partway", "words": "Got partway" }, "ending": { "outcome": "said-no", "words": "You said No" },
-        "issueCount": 3, "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
+        "issueCount": 3, "reviewIncomplete": true, "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
     answer(&fake, "GET", START, 200, listed.clone());
     let out = run(&["journeys", "list"]);
     let said = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(said.contains("j1") && said.contains("Buy the blue mug") && said.contains("Mira"), "{said}");
     // How it ended is the service's `ending` when it sends one, over its verdict.
     assert!(said.contains("You said No") && !said.contains("Got partway"), "{said}");
-    // Its issues by the service's one count, the same the status and the extension's History say.
-    assert!(said.contains("3 issues"), "{said}");
+    // Its issues by the service's one count, the same the status and the extension's History say, and that its review
+    // didn't finish where the service says so.
+    assert!(said.contains("3 issues · review didn't finish"), "{said}");
     assert_eq!(stdout_json(&run(&["journeys", "list", "--json"])), listed);
     // With the list there, the same answer is a journey that isn't the person's.
     let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);
@@ -1029,7 +1030,9 @@ fn a_status_counts_issues_by_the_services_one_count() {
     let (fake, env) = signed_in("journeys-one-count");
     let mut read = reviewed(&fake);
     read["issueCount"] = json!(3);
+    read["reviewIncomplete"] = json!(true);
     answer(&fake, "GET", ONE, 200, read);
     let said = String::from_utf8_lossy(&impeccable(&env, &["journeys", "status", "j1"]).output().unwrap().stdout).to_string();
-    assert!(said.contains("3 issues") && !said.contains("2 issues"), "{said}");
+    // A review that didn't finish: the walk's own count, said so as every door says it.
+    assert!(said.contains("3 issues") && !said.contains("2 issues") && said.contains("review didn't finish"), "{said}");
 }
