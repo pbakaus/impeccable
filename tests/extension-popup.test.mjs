@@ -614,10 +614,17 @@ test('the side panel’s home asks what the persona should get done, shows an ex
   assert.deepEqual([line().attributes['data-full'], more().attributes['aria-expanded'], folded()], [', a 19-year-old student', 'false', false], 'another persona: their role after a comma, and the line closed again');
 });
 
+test('a risky question mid-journey says what the step does, as the plan does; going to another site says nothing of the kind', async () => {
+  for (const [view, said] of [[STUBS.asking, 1], [STUBS['asking-go'], 0]]) {
+    const h = await sidePanel({ view, status: signedIn });
+    assert.deepEqual([h.app.querySelectorAll('.ask').length, h.app.querySelectorAll('.ask .undone').length], [1, said]);
+  }
+});
+
 test('the side panel plans before it walks: Send asks for a plan, a risky one asks to go ahead, Start walk sends its id, Edit brings the words back', async (t) => {
   // Alex, their own, has no face yet: the panel's waits for it run on these timers.
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const plan = { id: 'p-1', risky: true, steps: [{ text: 'Add a to-do', risky: false }, { text: 'Delete it', risky: true }] };
+  const plan = { id: 'p-1', risky: true, steps: [{ text: 'Add a to-do', risky: false }, { text: 'Delete it', risky: true, kind: 'delete' }] };
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: 'Studio manager', slug: 'mira', face: 'https://impeccable.reviews/m.jpg' }, { name: 'Alex', role: '', mine: true, slug: 'alex', sees: 'colour-blind' }, { name: 'Maya', role: '', slug: 'default:maya', default: true, device: 'mobile' }], plan: { ok: true, plan }, tab: 7 });
   assert.equal(h.body.dataset.screen, 'home');
   await h.press('pick-2');
@@ -630,6 +637,8 @@ test('the side panel plans before it walks: Send asks for a plan, a risky one as
   await h.press('send');
   assert.deepEqual(JSON.parse(JSON.stringify(h.sent.filter((m) => m.account === 'plan'))), [{ account: 'plan', persona: { mine: 'alex' }, task: 'Add a to-do, then delete it.', tabId: 7, device: 'desktop' }]);
   assert.deepEqual([h.body.dataset.screen, h.app.querySelectorAll('[data-risky]').length, h.app.querySelectorAll('[data-confirm]').length], ['plan', 1, 1]);
+  // The risky step says what it does, not only a mark.
+  assert.deepEqual([h.app.querySelector('[data-risky]').attributes['data-kind'], h.app.querySelectorAll('[data-risky] .undone').length], ['delete', 1]);
   await h.press('edit');
   assert.deepEqual([h.body.dataset.screen, h.app.querySelector('textarea').value], ['home', 'Add a to-do, then delete it.']);
   await h.press('sees-older');
