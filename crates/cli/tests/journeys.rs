@@ -125,7 +125,7 @@ fn an_agent_starts_one_detached_reads_where_it_stands_and_calls_it_off() {
 
 #[test]
 fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
-    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro told about Pro or its pricing before Pro is on sale, a page on another site being accepted, Impeccable's own missing piece blamed on the person's extension, a password in the address printed back, and a refusal losing the persona, address or command it names.
+    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro not told that journeys come with Pro and where its trial starts, another refusal naming Pro or pricing, a page on another site being accepted, Impeccable's own missing piece blamed on the person's extension, a password in the address printed back, and a refusal losing the persona, address or command it names.
     let (fake, env) = signed_in("journeys-refused");
     let run = || {
         impeccable(&env, &["journeys", "add a todo", "--url", "http://ana:hunter2@localhost:5173", "--repo", "acme/storefront", "--as", "mira", "--json"])
@@ -138,7 +138,7 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         (404, Value::Null, "not-enabled", 2, ""),
         (409, json!({ "error": "no-cast" }), "no-cast", 2, ""),
         (409, json!({ "error": "no-browser" }), "no-browser", 2, ""),
-        (403, json!({ "error": "not-pro" }), "not-pro", 2, ""),
+        (403, json!({ "error": "not-pro" }), "not-pro", 2, "/app/-/account?tab=plan"),
         (403, json!({ "error": "insufficient_scope" }), "not-signed-in", 4, "login"),
         (500, json!({}), "unreachable", 2, ""),
         (418, json!({}), "unknown", 2, ""),
@@ -165,8 +165,9 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
             assert_ne!(line, unknown, "{error}: read as a code this version doesn't know");
         }
         assert!(line.contains(carries), "{error}: {line}");
-        // Pro isn't on sale yet: no refusal names Pro or its pricing.
-        assert!(!line.contains("Pro") && !line.contains("pricing"), "{status}: {line}");
+        // Only an account without Pro hears of Pro: the line names it with its trial.
+        assert_eq!(line.contains("Pro") && line.contains("trial"), error == "not-pro", "{status}: {line}");
+        assert!(!line.contains("pricing"), "{status}: {line}");
         // A refused start is never the person's extension: that is checked once the journey waits for Chrome.
         assert!(!line.contains("chromewebstore.google.com"), "{status}: {line}");
         assert!(!line.contains("--cloud") && !line.contains("hunter2"), "{status}: {line}");

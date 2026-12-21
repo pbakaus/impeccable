@@ -649,6 +649,18 @@ test('the side panel plans before it walks: Send asks for a plan, a risky one as
   assert.deepEqual([expired.body.dataset.screen, expired.sent.find((m) => m.account === 'walk').sees], ['home', 'older'], 'a plan the server refuses goes back to the box');
 });
 
+// A journey refused for its page or for the account says what would work: localhost is one of the pages a journey
+// opens, and an account without Pro hears that journeys come with it and where its trial starts.
+test('a refused journey on localhost or without Pro says what would work', async () => {
+  for (const [why, says] of [['bad-url', ['localhost', 'public']], ['not-pro', ['Pro', 'trial', 'Plan']]]) {
+    const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], plan: { ok: false, why }, url: 'http://localhost:5173/' });
+    h.app.querySelector('textarea').value = 'Add a to-do.';
+    await h.press('send');
+    const note = h.app.querySelector('[role="alert"]')?.textContent ?? '';
+    assert.deepEqual([h.body.dataset.screen, says.filter((word) => !note.includes(word))], ['home', []], `${why}: ${note}`);
+  }
+});
+
 // + opens Make a persona: a description makes one, and Use them picks it; a refusal says why and keeps the words.
 for (const [label, create] of [['made', { ok: true, persona: { name: 'Rosa', role: 'A night-shift nurse', slug: 'rosa', mine: true } }], ['refused', { ok: false, why: 'limit', max: 3 }]]) {
   test(`the side panel makes a persona from a description: ${label}`, async (t) => {

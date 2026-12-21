@@ -312,8 +312,6 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "bad-device" => "Journeys run on a phone, a tablet or a desktop. Pick one or more of those with --device.".into(),
         "no-terms" => "This workspace hasn't accepted Impeccable's terms yet. Ask an owner to accept them in Impeccable, then run this again.".into(),
         "no-own-terms" => "You haven't accepted Impeccable's terms yet. Accept them in Impeccable, then run this again.".into(),
-        // Pro isn't on sale yet: an account without it hears nothing about it (docs/CLI-CONTRACT.md).
-        "not-pro" => "Journeys aren't on for this account.".into(),
         "not-team" => format!(
             "{}'s workspace doesn't include journeys. Ask an owner to add Team on its Plan page in Impeccable.",
             repo.split('/').next().unwrap_or("")
@@ -373,6 +371,13 @@ fn failure_line(code: &str, c: &Ctx, who: Option<&str>) -> String {
             None => "Something went wrong on Impeccable's side. Run it again.".into(),
         },
     }
+}
+
+/// An account without Impeccable Pro: journeys come with it, and its Plan page
+/// starts the trial. A test or local service has no app of its own to link.
+fn not_pro(env: &HashMap<String, String>) -> String {
+    let home = Account::from_env(env).ok().and_then(|a| a.home_url()).unwrap_or("https://app.impeccable.style/app");
+    format!("Journeys come with Impeccable Pro. Start your 14-day trial at {home}/-/account?tab=plan")
 }
 
 pub(crate) fn signed_out(env: &HashMap<String, String>) -> String {
@@ -453,6 +458,8 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
                 "Journeys need a fresh sign-in. {}",
                 crate::next_step::run_login(env)
             )),
+            // Its line links the Plan page of the service this CLI is signed in to.
+            Some("not-pro") => Stop::Said("not-pro", not_pro(env)),
             Some(code) if refusal_line(code, &Ctx::default()).is_some() => {
                 Stop::Refusal(code.into())
             }
@@ -2275,5 +2282,24 @@ mod tests {
         let line = refusal_line("no-repo", &ctx).expect("no-repo refusal line");
         assert!(line.contains("`npx impeccable`"), "{line}");
         assert!(!line.contains("@impeccable/reviews"), "{line}");
+    }
+
+    #[test]
+    fn an_account_without_pro_hears_where_to_start_the_trial() {
+        // Catches: a free account told only that journeys aren't on, with no word of Pro or its trial, and a staging sign-in sent to production's Plan page.
+        let refused = || SessionError::Api(ApiError::Status { status: 403, code: Some("not-pro".into()), field: None });
+        for (service, plan) in [
+            (None, "https://app.impeccable.style/app/-/account?tab=plan"),
+            (Some("https://api.impeccable-staging.style"), "https://app.impeccable-staging.style/app/-/account?tab=plan"),
+        ] {
+            let mut env = HashMap::from([("IMPECCABLE_HOME".to_string(), "/tmp/impeccable-not-pro".to_string())]);
+            if let Some(url) = service {
+                env.insert("IMPECCABLE_ACCOUNT_URL".into(), url.into());
+            }
+            let stop = stop_of(refused(), &env);
+            let line = stop.line(&Ctx::default());
+            assert_eq!(stop.code(), "not-pro");
+            assert!(line.contains("Pro") && line.contains("trial") && line.ends_with(plan), "{line}");
+        }
     }
 }
