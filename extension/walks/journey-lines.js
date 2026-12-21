@@ -208,7 +208,9 @@ export default {
       "facts": ["plan-life"],
       "cli": "That plan has run out or is for another journey (plans last {plan-life} and start one journey). Run the journey again without --plan for a new one.",
       "panel": "That plan has run out or is for another journey (plans last {plan-life} and start one journey). Send the task again.",
-      "mcp": "That plan has run out or is for another journey (plans last {plan-life} and start one journey). Call journey.start without plan for a new one."
+      "mcp": "That plan has run out or is for another journey (plans last {plan-life} and start one journey). Call journey.start without plan for a new one.",
+      "mcp-used": "That plan has already started a journey (plans last {plan-life} and start one journey). Call journey.start without plan for a new one.",
+      "note": "Only the agent's door can tell a plan already used from one that ran out."
     },
     "no-extension": {
       "cli": null,
