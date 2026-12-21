@@ -258,6 +258,21 @@ function itemIn(item, said, row) {
   return found === 0 && RISKY.test(said) ? false : undefined;
 }
 
+/** What a row says by itself as time goes by: a time ("3 min ago", "12:04", "yesterday") or a count ("5 likes", "(3)"). */
+const TICKS = /\b(?:a few|an?|\d+)\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|mo|mos|months?|y|yrs?|years?)\b(?:\s+ago)?|\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\b\.?)?|\b(?:just now|moments ago|now|today|yesterday)\b|\b\d[\d,.]*\s*[km]?\s*(?:likes?|views?|comments?|repl(?:y|ies)|reactions?|shares?|reposts?|votes?|points?|unread|new|notifications?|messages?|followers?|stars?|downloads?|online)\b|\(\d+\+?\)/gi;
+const steady = (row) => String(row ?? '').replace(TICKS, ' ').replace(/\s+/g, ' ').trim();
+/**
+ * Whether a press read right before a Yes presses it (`pressedNow`) is the one asked about: the same control in the same
+ * row. A row that can't be told is held to the very node asked about, as two like buttons in one box swap unseen. A row
+ * whose times or counts moved by themselves is the same row only on that very node: another row that differs only
+ * there is another item.
+ */
+function samePress(asked, now) {
+  if (now?.said !== asked.said) return false;
+  if (now.row === asked.row) return asked.row !== '' || now.node === asked.node;
+  return asked.row !== '' && now.node !== undefined && now.node === asked.node && steady(now.row) === steady(asked.row);
+}
+
 /** A click or key the server marked (`ask`: delete, pay or send, and its `q`) is done only once the person says yes to it. */
 const askOf = (name, req) => (ACTS.has(name) && req?.ask && typeof req.ask === 'object' && req.action !== 'up' && req.action !== 'move' ? { kind: req.ask.kind, what: req.ask.what, ...(isAskId(req.ask.q) ? { q: req.ask.q } : {}) } : null);
 
@@ -312,15 +327,15 @@ for (const [name, run] of Object.entries(ops)) {
             const item = press.said === UNREADABLE ? undefined : itemIn(req?.item, press.said, press.row);
             if (item === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
             [ask, agreed] = [{ kind: 'send', what: press.said === UNREADABLE ? 'Press something it can’t read' : submitAsk(press.said, item), q: askId() }, false];
-            if (name === 'mouse') askedPress = press;
+            askedPress = press;
           }
           continue;
         }
         if (!agreed) {
           // Another site the person let the walk go to is only looked at: no deed is asked for there.
           if (lookOnly()) throw fail('NotAllowed', 'on another site a journey only looks');
-          // A click the server asks about is read as it is asked, as one asked here was.
-          if (name === 'mouse' && !askedPress) askedPress = await pressedNow(req, withoutBadge);
+          // A click or key the server asks about is read as it is asked, as one asked here was.
+          if (!askedPress) askedPress = await pressedNow(name, req, withoutBadge);
           // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
           // the question as the person sees it, so an answer given where the journey was started matches it.
           if (!askOf(name, req)) say({ event: 'asking', kind: 'send', what: ask.what, q: ask.q });
@@ -339,10 +354,9 @@ for (const [name, run] of Object.entries(ops)) {
         // Read again right before the press a Yes let through: another control, or the same in a row that changed
         // meanwhile (a list re-sorted, a row gone), is not what the person said Yes to. Held, and its writes close.
         if (saidYes && askedPress) {
-          const now = await pressedNow(req, withoutBadge);
+          const now = await pressedNow(name, req, withoutBadge);
           if (at !== fenced()) throw overtaken();
-          // A row that can't be told is held to the very node asked about: two like buttons in one box swap unseen.
-          if (now?.said !== askedPress.said || now?.row !== askedPress.row || (askedPress.row === '' && now?.node !== askedPress.node)) {
+          if (!samePress(askedPress, now)) {
             closeWrites();
             throw fail('NotAllowed', 'the row there changed after the Yes; not pressed, look again');
           }

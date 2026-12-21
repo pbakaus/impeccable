@@ -3681,13 +3681,23 @@ describe('walk worker', () => {
       16: pothosDelete, 14: node('button', 'Pay', { 'aria-label': `pay ${'and confirm '.repeat(40)}` }, post), 15: node('button', 'Place\norder', { title: 'Place\norder\tnow' }, post) };
     const dom = vm.createContext({ document: { elementFromPoint: (x) => (x === 7 ? node('div', '', {}, null, false) : at[x] ?? null), activeElement: null } });
     const was = answers['Runtime.evaluate'];
-    answers['Runtime.evaluate'] = (params) => (/submitsAt/.test(params.expression) ? { result: { value: vm.runInContext(params.expression, dom) } } : was(params));
+    // A key is read from the deepest node focus is on (`focusedControl`), each node its own id.
+    const focusIds = new Map();
+    answers['Runtime.evaluate'] = (params) => {
+      if (params.returnByValue !== false || !/document\.activeElement/.test(params.expression)) return was(params);
+      const el = vm.runInContext(params.expression, dom);
+      if (!el) return { result: { type: 'object', subtype: 'null', value: null } };
+      if (!focusIds.has(el)) focusIds.set(el, 1000 + focusIds.size);
+      return { result: { objectId: `f${focusIds.get(el)}` } };
+    };
+    const focused = (objectId) => [...focusIds].find(([, id]) => `f${id}` === objectId)?.[0];
     // A click is read from the node Chrome hits (`clickedControl`): a hit Chrome can't answer (8) is asked about.
-    const kept = { hit: answers['DOM.getNodeForLocation'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'] };
+    const kept = { hit: answers['DOM.getNodeForLocation'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'], describe: answers['DOM.describeNode'] };
     answers['DOM.getNodeForLocation'] = ({ x }) => { if (x === 8) throw new Error('No node found'); return { backendNodeId: x, frameId: 'main' }; };
     answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `n${backendNodeId}` } });
+    answers['DOM.describeNode'] = ({ objectId }) => ({ node: { nodeName: 'BUTTON', backendNodeId: Number(String(objectId).slice(1)) || undefined } });
     answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration }) => {
-      dom.hit = at[Number(objectId.slice(1))];
+      dom.hit = objectId.startsWith('f') ? focused(objectId) : at[Number(objectId.slice(1))];
       return { result: { value: vm.runInContext(`(${functionDeclaration}).call(hit)`, dom) } };
     };
     const reopen = async (free) => {
@@ -3810,6 +3820,59 @@ describe('walk worker', () => {
         }
         assert.deepEqual((await tried('mouse', { action: 'click', x: 1, y: 1 })).asked, ['send', true], `${label}: asked again`);
       }
+      /** Starts the deed, lets `change` move the page once it is asked, says Yes: whether it was done, and pressed. */
+      const yesAfter = async (op, req, change) => {
+        const from = sent.length;
+        const deed = ops[op](req).then(() => true, (err) => err.name);
+        await settle(20);
+        assert.ok(current().ask, JSON.stringify(req));
+        const undo = change();
+        try {
+          await command('yes');
+          return { done: await deed, pressed: pressed(from) > 0 };
+        } finally {
+          undo?.();
+          await ops.writes({ open: false });
+        }
+      };
+      const HELD = { done: 'NotAllowed', pressed: false };
+      const DONE = { done: true, pressed: true };
+      // Enter or Space reads the row of the control focus is on, as a click reads the one it hits: the item is named, or
+      // another row's Delete held; and again right before the Yes presses, so focus moved meanwhile is held.
+      dom.document.activeElement = deleteButton;
+      assert.deepEqual((await tried('keyboard', { action: 'press', key: 'Space', item: 'Delete next to Calathea' })).told, [['send', true, true]], 'Space, its own row');
+      assert.equal(shown, 'Submit "delete" (Delete next to Calathea)');
+      assert.deepEqual(await tried('keyboard', { action: 'press', key: 'Enter', item: 'Delete next to Pothos' }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'Enter on another row’s Delete');
+      for (const [label, req] of [['the extension’s question', { item: 'Delete next to Calathea' }], ['the server’s question', { ask: { kind: 'delete', what: 'Submit "delete"' } }]]) {
+        dom.document.activeElement = deleteButton;
+        assert.deepEqual(await yesAfter('keyboard', { action: 'press', key: 'Space', ...req }, () => { dom.document.activeElement = pothosDelete; }), HELD, `focus moved to another row: ${label}`);
+        dom.document.activeElement = deleteButton;
+        assert.deepEqual(await yesAfter('keyboard', { action: 'press', key: 'Space', ...req }, () => undefined), DONE, `focus stayed: ${label}`);
+      }
+      // Enter in a form that posts, focus moved to a like field in another form: a row that can't be told is held to the node.
+      const email = () => node('input', '', { type: 'email', 'aria-label': 'Email' }, post);
+      dom.document.activeElement = email();
+      assert.deepEqual(await yesAfter('keyboard', { action: 'press', key: 'Enter' }, () => { dom.document.activeElement = email(); }), HELD, 'Enter, focus moved to another form');
+      assert.deepEqual(await yesAfter('keyboard', { action: 'type', text: 'a@b.c\n' }, () => undefined), DONE, 'a typed new line, focus stayed');
+      // Two like buttons in one box tell no row: a click is held to the very node it was asked about.
+      const box = node('div', 'Delete Delete', {}, null, false);
+      at[17] = node('button', 'Delete', { type: 'button' }, box);
+      at[18] = node('button', 'Delete', { type: 'button' }, box);
+      box.querySelectorAll = () => [at[17], at[18]];
+      const hits = answers['DOM.getNodeForLocation'];
+      const hitAs = (from, to) => () => { answers['DOM.getNodeForLocation'] = (p) => (p.x === from ? { backendNodeId: to, frameId: 'main' } : hits(p)); return () => { answers['DOM.getNodeForLocation'] = hits; }; };
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, hitAs(17, 18)), HELD, 'the other like button in a box');
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, () => undefined), DONE, 'the same button in a box');
+      // A row whose times and counts move by themselves is the same row on the same node; another node whose row differs
+      // only there is another item.
+      const fern = (when) => node('li', `Fern\nwatered ${when}\n5 likes (2)\nEdit Delete`, {}, null, false);
+      const fernRow = fern('3 min ago');
+      at[19] = node('button', 'Delete', { type: 'button' }, node('div', 'Edit Delete', {}, fernRow, false));
+      at[20] = node('button', 'Delete', { type: 'button' }, node('div', 'Edit Delete', {}, fern('12:04 PM'), false));
+      const tick = () => { Object.assign(fernRow, { innerText: 'Fern\nwatered 4 min ago\n6 likes (3)\nEdit Delete', textContent: 'Fern watered 4 min ago 6 likes (3) Edit Delete' }); };
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1, item: 'Delete next to Fern' }, tick), DONE, 'a time and a count ticked');
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1, item: 'Delete next to Fern' }, hitAs(19, 20)), HELD, 'another Fern, its time apart');
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1 }, () => { Object.assign(fernRow, { innerText: 'Fern\nwatered 4 min ago\nsold out\nEdit Delete', textContent: '' }); }), HELD, 'words changed, not a time');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 12, y: 1 })).asked, ['send', true], 'a submit in a component, in a form that posts');
       // A plain button inside a component that is a switch presses the switch (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 13, y: 1 })).asked?.[0], 'send', 'a button inside a switch component');
@@ -3825,7 +3888,7 @@ describe('walk worker', () => {
       assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), NOT_ASKED, 'an older server: held, never asked');
     } finally {
       answers['Runtime.evaluate'] = was;
-      Object.assign(answers, { 'DOM.getNodeForLocation': kept.hit, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call });
+      Object.assign(answers, { 'DOM.getNodeForLocation': kept.hit, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call, 'DOM.describeNode': kept.describe });
       await reopen(undefined);
     }
   });
