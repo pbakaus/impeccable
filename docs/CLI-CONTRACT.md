@@ -4430,7 +4430,7 @@ Requests, all on the account service with the CLI grant:
   [{slug, name, role, device?}]}`; `app` is required, and the refusals are
   those of `/cli/v1/workflows`.
 - `POST /cli/v1/personas` with `{description, requestId, device?,
-  disability?}` (scope `personas:write`) makes one of the person's own
+  disability?}` (scope `journeys:start`) makes one of the person's own
   personas and answers `{slug, persona: {name, role, situation?},
   taken?}`; `taken` is the name of theirs the words gave, when the new one
   goes by another. `POST /cli/v1/personas/<slug>/remove` answers
