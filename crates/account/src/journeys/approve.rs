@@ -388,7 +388,7 @@ pub(super) fn settle(
     match send(door, id, &body, left) {
         Ok(answer) => say.out(io, &taken(&answer, &body)),
         // Ended meanwhile: the result that follows says why.
-        Err(Stop::Said("nothing-needed", _)) if ended_meanwhile(door, id).is_some() => say.out(io, TOO_LATE),
+        Err(Stop::Said("nothing-needed", _)) if ended_meanwhile(door, id).is_some() => say.out(io, &too_late_line()),
         Err(Stop::Said("nothing-needed", _)) => say.out(io, "Already answered."),
         // Chrome moved on to another question: the one open now is asked at the next read.
         Err(Stop::Said("question-changed", _)) => say.out(io, "That question changed before the answer got there."),
@@ -439,8 +439,10 @@ pub(super) fn command(id: &str, body: Value, door: &mut Door, say: &Say, io: &mu
     Ok(0)
 }
 
-/// An answer that came after the journey ended.
-const TOO_LATE: &str = "Too late: the journey had already ended, so the answer wasn't used.";
+/// An answer that came after the journey ended: the table's `answer` row.
+fn too_late_line() -> String {
+    super::lines::line("answer", "ended", "cli-no-status", &[]).unwrap_or_default()
+}
 
 /// The journey, read again after an answer it had no use for, when it has
 /// ended: the service's refusal can't say whether it ended or moved on.
@@ -453,15 +455,18 @@ fn ended_meanwhile(door: &mut Door, id: &str) -> Option<Value> {
 /// `journeys answer` after the journey ended: that it ended, how, and
 /// where its result says the rest.
 fn too_late(now: &Value, id: &str, env: &HashMap<String, String>) -> String {
-    let ended = match (now["state"].as_str(), now["error"].as_str()) {
+    let status = crate::next_step::command(env, &format!("journeys status {id}"));
+    let how = match (now["state"].as_str(), now["error"].as_str()) {
         (Some("done"), _) => "finished",
         (Some("cancelled"), _) => "been stopped",
-        (_, Some("held-too-long")) => "ended after waiting on you for over ten minutes in all",
+        // The table's row names the wait, from its facts.
+        (_, Some("held-too-long")) => {
+            return super::lines::line("answer", "ended", "cli-held-too-long", &[("status", &status)]).unwrap_or_default();
+        }
         (_, Some("unanswered")) => "ended because a question went unanswered",
         _ => "ended",
     };
-    let status = crate::next_step::command(env, &format!("journeys status {id}"));
-    format!("Too late: the journey had already {ended}, so the answer wasn't used. See how it went with `{status}`.")
+    super::lines::line("answer", "ended", "cli", &[("how", how), ("status", &status)]).unwrap_or_default()
 }
 
 /// The question an answer from `journeys answer` is for.
