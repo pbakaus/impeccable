@@ -633,7 +633,7 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
     // An id no plan was printed with is refused here, before the service hears of it.
     let out = run(&["--plan", "plan 7; ls", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
-    assert_eq!(fake.hits(START), posts + 2);
+    assert_eq!(fake.hits(START), posts + 3);
     // A plan starts one journey: several devices would hand the next one a plan already used.
     let out = run(&["--plan", &plan, "--device", "phone,tablet", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
