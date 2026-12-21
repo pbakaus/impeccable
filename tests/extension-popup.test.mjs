@@ -993,7 +993,11 @@ for (const [label, marks, named] of [['said No at step 2', { 2: 'no', 3: 'no' },
 }
 
 // Catches (REN-2331): the delighted face on a walk whose persona didn't get through.
-for (const [label, outcome, mood, heading] of [['got through', { finished: true, issues: [] }, 'delighted', / got through\.$/], ['with friction', { finished: true, issues: [{ n: 1 }] }, 'confident', / got through, with friction\.$/], ['got partway', { finished: false, issues: [] }, 'confused', / got partway\.$/], ['ran out of time', { finished: false, issues: [], outOfTime: true }, 'confused', / ran out of time\.$/]]) {
+for (const [label, outcome, mood, heading] of [['got through', { finished: true, issues: [] }, 'delighted', / got through\.$/], ['with friction', { finished: true, issues: [{ n: 1 }] }, 'confident', / got through, with friction\.$/], ['got partway', { finished: false, issues: [] }, 'confused', / got partway\.$/], ['ran out of time', { finished: false, issues: [], outOfTime: true }, 'confused', / ran out of time\.$/],
+  // The server's ending wins over what the panel would work out; one it doesn't know is read as before.
+  ['ran out of time, by the server', { finished: false, issues: [], ending: { outcome: 'out-of-time' } }, 'confused', / ran out of time\.$/],
+  ['said No, by the server', { finished: true, issues: [], ending: { outcome: 'said-no' } }, 'confused', / got partway\.$/],
+  ['got through, by an ending it doesn\u2019t know', { finished: true, issues: [], ending: { outcome: 'stuck' } }, 'delighted', / got through\.$/]]) {
   test(`the side panel's ending shows ${mood} when the persona ${label}`, async () => {
     const { reduce } = await import('../extension/walks/view.js');
     const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome }].reduce(reduce, STUBS.waiting);
@@ -1301,6 +1305,16 @@ test('the side panel’s History opens from the top row, a row opens its journey
   late();
   for (let n = 0; n < 3; n += 1) await tick();
   assert.deepEqual([asked.app.querySelectorAll('button.hist-row').map((row) => row.attributes['data-outcome']), asked.sent.filter((m) => m.account === 'journeys').length], [HISTORY.map((j) => j.outcome), 2]);
+});
+
+// Catches History working out how a journey ended on its own when the server says it: a No read as its issues.
+test('History says how a journey ended by the server’s ending when it sends one', async () => {
+  const { HISTORY } = await import('../extension/walks/panel/stub.js');
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], journeys: { ok: true, journeys: [{ ...HISTORY[0], outcome: 'issues', issues: 1, ending: 'said-no' }, { ...HISTORY[0], outcome: 'issues', issues: 1, ending: null }] } });
+  await h.press('history');
+  for (let n = 0; n < 3; n += 1) await tick();
+  const said = h.app.querySelectorAll('span.hist-end').map((row) => row.textContent);
+  assert.ok(said[0].startsWith('You said No') && said[1].includes('found 1 issue'), said.join(' | '));
 });
 
 // Catches the plan outliving the account: it came back to the next sign-in, with no persona to draw it (Greptile, #1970).

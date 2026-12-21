@@ -846,11 +846,14 @@ fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
         assert!(!String::from_utf8_lossy(&out.stderr).contains("Update"), "{args:?}");
     }
     let listed = json!({ "journeys": [{ "id": "j1", "persona": "Mira", "task": "Buy the blue mug", "state": "done",
-        "verdict": { "outcome": "friction", "words": "With friction" }, "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
+        "verdict": { "outcome": "partway", "words": "Got partway" }, "ending": { "outcome": "said-no", "words": "You said No" },
+        "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
     answer(&fake, "GET", START, 200, listed.clone());
     let out = run(&["journeys", "list"]);
     let said = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(said.contains("j1") && said.contains("Buy the blue mug") && said.contains("Mira"), "{said}");
+    // How it ended is the service's `ending` when it sends one, over its verdict.
+    assert!(said.contains("You said No") && !said.contains("Got partway"), "{said}");
     assert_eq!(stdout_json(&run(&["journeys", "list", "--json"])), listed);
     // With the list there, the same answer is a journey that isn't the person's.
     let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);

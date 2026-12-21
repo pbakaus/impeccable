@@ -411,7 +411,7 @@ export const COPY = {
     failed: 'The journey ended.',
     found: (name, n) => `${name || 'Your persona'} found ${issues(n)}`,
     beforeStop: 'before you stopped the journey',
-    saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} didn’t get it done.`,
+    saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} got partway.`,
     /** What the persona typed in, said when it ended: it's the person's tab now, and the page may still save that text. */
     /** `more`: it may have typed in other fields too, so the list is never said as if it were whole. */
     leftTyped: (name, fields, more = false) => {
@@ -441,6 +441,17 @@ export const COPY = {
       stopped: (name) => `You stopped ${name}`,
       failed: (name) => `${name} didn’t finish`,
       running: (name) => `${name} is on the way`,
+    },
+    /** How a journey ended by the server's one list (`ending`), when it sends one: in the end screen's words. */
+    ending: {
+      through: (name) => `${name} got through`,
+      friction: (name, n) => (n ? `${name} got through, with ${issues(n)}` : `${name} got through, with friction`),
+      partway: (name) => `${name} got partway`,
+      'out-of-time': (name) => `${name} ran out of time`,
+      'said-no': (name) => `You said No, so ${name} got partway`,
+      stopped: (name) => `${name}’s journey stopped`,
+      'not-started': (name) => `${name} didn’t start`,
+      failed: (name) => `${name} stopped early`,
     },
     when: (at, now = Date.now()) => {
       const minutes = Math.floor((now - at) / 60_000);

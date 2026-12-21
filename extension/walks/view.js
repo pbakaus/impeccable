@@ -11,6 +11,8 @@ export const LIVE = ['waiting', 'walking', 'paused', 'takeover'];
 export const ON_TAB = ['walking', 'paused', 'takeover'];
 /** Why a walk failed, as the panel shows it. */
 export const FAILURES = ['tab-closed', 'connection', 'left-site', 'unguarded', 'switched-off', 'unanswered'];
+/** How a journey ended, from the one list the server sends on every door: the end screen and History say it by this. */
+export const ENDINGS = ['through', 'friction', 'partway', 'out-of-time', 'said-no', 'stopped', 'not-started', 'failed'];
 
 const STEPS_KEPT = 200;
 const NOTES_KEPT = 20;
@@ -174,6 +176,8 @@ function step(view, action) {
           replayUrl: typeof action.replayUrl === 'string' ? action.replayUrl : null,
           // The journey's time limit ended it before it got there.
           ...(outcome.outOfTime === true && outcome.finished !== true ? { outOfTime: true } : {}),
+          // How it ended, from the one list the server sends on every door.
+          ...(ENDINGS.includes(outcome.ending?.outcome) ? { ending: outcome.ending.outcome } : {}),
         },
       };
     }
