@@ -1550,7 +1550,8 @@ fn watch(
                 let after = limit.is_some() && last.is_none() && from == 0 && ENDED.contains(&status.state.as_str());
                 for step in status.steps.iter().filter(|s| s.n > from) {
                     if !say.json && (say.steps || !after) {
-                        report::step(say, io, step);
+                        let read = status.raw["steps"].as_array().and_then(|a| a.iter().find(|s| s["n"] == step.n));
+                        report::step_read(say, io, step, read.unwrap_or(&Value::Null));
                         printed = true;
                     }
                     shown = step.n;

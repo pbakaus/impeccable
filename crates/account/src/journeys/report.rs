@@ -20,12 +20,24 @@ use serde_json::{json, Map, Value};
 
 /// One line of the persona's words while watching or with `--steps`.
 pub(super) fn step(say: &Say, io: &mut Io, step: &Step) {
+    step_read(say, io, step, &Value::Null);
+}
+
+/// [`step`], with the step as the service sent it (`read`): with `--steps`,
+/// what the persona thought there and their mood, as `--json` has them.
+pub(super) fn step_read(say: &Say, io: &mut Io, step: &Step, read: &Value) {
     let n = say.dim(&format!("{:>2}", step.n));
     say.out(io, &format!("  {n}  {}", plain(&step.did)));
     if say.steps {
         let said = one_line(step.said.as_deref().unwrap_or(""), MAX_ANSWER);
         if !said.is_empty() {
             say.out(io, &format!("      “{said}”"));
+        }
+        for (label, key) in [("Thought:", "thought"), ("Mood:", "mood")] {
+            let text = one_line(read[key].as_str().unwrap_or(""), MAX_ANSWER);
+            if !text.is_empty() {
+                say.out(io, &format!("      {} {text}", say.dim(label)));
+            }
         }
         for (label, link) in [("Picture:", &step.still), ("After it:", &step.after_still)] {
             if let Some(link) = link {
@@ -391,7 +403,35 @@ fn debrief(raw: &Value, say: &Say, io: &mut Io) {
     let back = Some(one_line(raw["wouldReturn"].as_str().unwrap_or(""), MAX_ANSWER))
         .filter(|w| !w.is_empty())
         .map(|w| format!("Would come back: {w}"));
-    if recap.is_empty() && liked.is_empty() && friction.is_empty() && satisfaction.is_none() && back.is_none() {
+    // The rest `--json` has: the researcher's read (its own words lead it), the one change they asked for, what
+    // stood out and the questions they checked. `moments.worked` is left out: it repeats what they liked.
+    let judged = Some(one_line(d["judged"].as_str().unwrap_or(""), MAX_ANSWER)).filter(|j| !j.is_empty());
+    let who = raw["persona"]["name"].as_str().or(raw["persona"].as_str()).map_or("they".into(), plain);
+    let change = Some(one_line(raw["moments"]["wouldMove"].as_str().unwrap_or(""), MAX_ANSWER))
+        .filter(|m| !m.is_empty())
+        .map(|m| format!("One change {who} asked for: {m}"));
+    let stood: Vec<String> = raw["moments"]["items"].as_array().into_iter().flatten()
+        .filter_map(|m| {
+            let title = one_line(m["title"].as_str().unwrap_or(""), MAX_ANSWER);
+            (!title.is_empty()).then(|| match m["step"].as_u64() {
+                Some(n) => format!("  {}  {title}", say.dim(&format!("step {n}"))),
+                None => format!("  {title}"),
+            })
+        })
+        .collect();
+    let questions: Vec<String> = raw["outcome"]["questions"].as_array().or(raw["questions"].as_array()).into_iter().flatten()
+        .filter_map(|q| {
+            let text = one_line(q["text"].as_str().unwrap_or(""), MAX_ANSWER);
+            let mark = match q["answered"].as_bool() {
+                Some(true) => say.green("✓"),
+                Some(false) => say.red("✗"),
+                None => say.dim("?"),
+            };
+            (!text.is_empty()).then(|| format!("  {mark} {text}"))
+        })
+        .collect();
+    let rest = [satisfaction, back, judged, change];
+    if recap.is_empty() && liked.is_empty() && friction.is_empty() && rest.iter().all(Option::is_none) && stood.is_empty() && questions.is_empty() {
         return;
     }
     say.out(io, "");
@@ -407,8 +447,16 @@ fn debrief(raw: &Value, say: &Say, io: &mut Io) {
             say.out(io, &format!("  · {l}"));
         }
     }
-    for line in [satisfaction, back].into_iter().flatten() {
+    for line in rest.into_iter().flatten() {
         say.out(io, &line);
+    }
+    for (label, list) in [("What stood out:", stood), ("Questions they checked:", questions)] {
+        if !list.is_empty() {
+            say.out(io, &say.bold(label));
+            for l in list {
+                say.out(io, &l);
+            }
+        }
     }
 }
 
@@ -417,7 +465,16 @@ fn debrief(raw: &Value, say: &Say, io: &mut Io) {
 fn scores(raw: &Value) -> Option<String> {
     let parts: Vec<String> = ["success", "delight"]
         .iter()
-        .filter_map(|k| raw["scores"][k]["value"].as_f64().map(|v| format!("{k} {}", v.round())))
+        .filter_map(|k| match raw["scores"][k]["value"].as_f64() {
+            Some(v) => Some(format!("{k} {}", v.round())),
+            // No total yet: the parts it has, never a 0 for one it doesn't.
+            None => {
+                let has: Vec<String> = raw["scores"][k]["parts"].as_object().into_iter().flatten()
+                    .filter_map(|(part, v)| v.as_f64().map(|v| format!("{part} {}", v.round())))
+                    .collect();
+                (!has.is_empty()).then(|| format!("{k} ({})", has.join(", ")))
+            }
+        })
         .collect();
     (!parts.is_empty()).then(|| format!("Scores: {}", parts.join(", ")))
 }

@@ -4216,6 +4216,13 @@ links, only on the service's own host, and never fetched. `status` with
 `--steps` or `--json` reads `GET /cli/v1/journeys/<id>?detail=1`, which a
 service without it answers as without; the result of a followed start says
 to read it all with `journeys status <id> --steps`.
+With `--steps` each step also prints what the persona thought there and their
+mood (`thought`, `mood`), and after their recap come the researcher's read
+(`debrief.judged`), the one change they asked for (`moments.wouldMove`), what
+stood out (`moments.items`) and the questions they checked
+(`outcome.questions`: ✓ answered, ✗ not). The one exception to a null
+score not being printed: a score with no total (`value: null`) whose parts
+have numbers prints those parts, as `success (achievable 50)`.
 A failed journey whose code is the page's, the tab's, the person's or
 Chrome's (`left-site`, `tab-closed`, `browser-gone`, `hub-closed`,
 `no-browser`, `held-too-long`, `unanswered`, `walk-paused`, `sign-in`,
