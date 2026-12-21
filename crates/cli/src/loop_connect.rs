@@ -1271,14 +1271,22 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
             agents.push(json!({ "agent": harness, "label": label, "detected": true, "supported": false }));
             continue;
         }
-        let mcp = if manual_mcp(&agent).is_some() { "manual" } else { match read_entry(&agent) {
-            Entry::Exact => "registered",
-            Entry::Absent => "absent",
+        let entry = if manual_mcp(&agent).is_some() { None } else { Some(read_entry(&agent)) };
+        // The account service an entry of connect's own names, when it isn't Loop's: said by host,
+        // so a row reads as about another service rather than as broken.
+        let mcp_account = match &entry {
+            Some(Entry::Ours(found)) => entry_account(found).filter(|a| a != target().account),
+            _ => None,
+        };
+        let mcp = match entry {
+            None => "manual",
+            Some(Entry::Exact) => "registered",
+            Some(Entry::Absent) => "absent",
             // An earlier entry of connect's own (the web server, or another account's) still
             // needs a connect, so Loop shows the agent as not connected until it runs.
-            Entry::Ours(_) | Entry::Other(_) => "different",
-            Entry::Invalid { .. } => "invalid",
-        }};
+            Some(Entry::Ours(_) | Entry::Other(_)) => "different",
+            Some(Entry::Invalid { .. }) => "invalid",
+        };
         // Hooks count only when the engine installed them for this very config folder and
         // every resource is still as written: a journal alone says nothing once a hook was
         // removed by hand. A folder with no installation is answered without touching the
@@ -1312,7 +1320,7 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
             "agent": harness, "label": label, "detected": true, "supported": true,
             "update": update_step(d, loop_version.as_ref(), &io.env),
             "signIn": sign_in, "hooksRequired": hooks_required,
-            "mcp": mcp, "hooks": hooks, "instruction": instruction, "instructionRequired": harness == "claude" || (d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block),
+            "mcp": mcp, "mcpAccount": mcp_account, "hooks": hooks, "instruction": instruction, "instructionRequired": harness == "claude" || (d.writes_rule(&agent.root) && crate::switch_sync::source(io, harness, &agent.root) == crate::switch_sync::Source::Block),
             "manualMcp": manual_mcp(&agent),
             "connected": connected && (hooks_required || resources_ok),
         }));
@@ -1335,6 +1343,16 @@ pub(crate) fn status(io: &Io) -> Result<Value> {
         "staleBinaries": stale_binaries,
         "agents": agents,
     }))
+}
+
+/// The account service an entry of connect's own names: its web server's, or the
+/// `IMPECCABLE_ACCOUNT_URL` it pins (opencode keeps it under `environment`).
+fn entry_account(entry: &Value) -> Option<String> {
+    let raw = match entry["url"].as_str() {
+        Some(url) => url.strip_suffix("/mcp")?,
+        None => entry["env"][ACCOUNT_VAR].as_str().or_else(|| entry["environment"][ACCOUNT_VAR].as_str())?,
+    };
+    impeccable_account::config::normalize_origin(raw)
 }
 
 /// Whether Loop's record has this agent's config folder switched on.
@@ -1439,6 +1457,22 @@ pub(crate) fn status_text(v: &Value, env: &std::collections::HashMap<String, Str
         _ if v["loop"]["installed"] == true => "Loop: installed.\n".to_string(),
         _ => format!("Loop: not installed. Run {install_cmd}.\n"),
     };
+    // Rows are judged against Loop's service; `status` reads the CLI's. Say so when they differ,
+    // or a row reads as contradicting `status`.
+    let cli_account = match env.get(ACCOUNT_VAR).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(raw) => impeccable_account::config::normalize_origin(raw),
+        None => Some(ACCOUNTS[0].to_string()),
+    };
+    if let (Some(loop_account), Some(cli_account)) = (v["account"].as_str(), cli_account) {
+        if loop_account != cli_account {
+            out.push_str(&format!(
+                "Loop uses {}, so each agent below is checked against it. {} reads {}.\n",
+                host(loop_account),
+                impeccable_account::cli_command(env, "status"),
+                host(&cli_account),
+            ));
+        }
+    }
     for a in v["agents"].as_array().into_iter().flatten() {
         let label = a["label"].as_str().unwrap_or("Agent");
         if a["supported"] == false {
@@ -1459,9 +1493,12 @@ pub(crate) fn status_text(v: &Value, env: &std::collections::HashMap<String, Str
             } else {
                 instr_state.to_string()
             };
+            let mcp = match a["mcpAccount"].as_str() {
+                Some(other) => format!("for {}", host(other)),
+                None => a["mcp"].as_str().unwrap_or("absent").to_string(),
+            };
             out.push_str(&format!(
-                "{label}: not connected (MCP server {}, hooks {}, instruction {}). Run {connect_cmd}.\n",
-                a["mcp"].as_str().unwrap_or("absent"),
+                "{label}: not connected (MCP server {mcp}, hooks {}, instruction {}). Run {connect_cmd}.\n",
                 if a["hooks"] == true { "present" } else { "missing" },
                 instr_detail,
             ));
@@ -1484,6 +1521,11 @@ pub(crate) fn status_text(v: &Value, env: &std::collections::HashMap<String, Str
         }
     }
     out
+}
+
+/// An account service as people read it: its host.
+fn host(origin: &str) -> &str {
+    origin.split("://").nth(1).unwrap_or(origin)
 }
 
 /// The one sign-in step every agent's server needs, or None when the CLI is already signed in
@@ -5172,5 +5214,32 @@ mod account_tests {
         let text = status_text(&v, &std::collections::HashMap::new());
         assert!(text.contains("/Users/test/.local/bin/impeccable"), "{text}");
         assert!(text.contains("0.1.30"), "{text}");
+    }
+
+    #[test]
+    fn status_names_the_service_when_loop_and_the_cli_use_different_ones() {
+        // Catches: `loop status` calling an agent's server "different" while `status` lists the
+        // agent's tools as connected, when Loop is on staging and the CLI and that entry on production.
+        assert_eq!(entry_account(&json!({ "command": "/h/bin/mcp", "args": ["mcp"], "env": { ACCOUNT_VAR: ACCOUNTS[0] } })).as_deref(), Some(ACCOUNTS[0]));
+        assert_eq!(entry_account(&json!({ "type": "local", "command": ["/h/bin/mcp", "mcp"], "environment": { ACCOUNT_VAR: ACCOUNTS[1] } })).as_deref(), Some(ACCOUNTS[1]));
+        assert_eq!(entry_account(&json!({ "url": "https://api.impeccable-staging.style/mcp" })).as_deref(), Some(ACCOUNTS[1]));
+        assert_eq!(entry_account(&json!({ "command": "npx", "args": ["impeccable", "mcp"] })), None);
+        let agent = |mcp_account: Value| json!({
+            "agent": "claude", "label": "Claude Code", "detected": true, "supported": true, "connected": false,
+            "mcp": "different", "mcpAccount": mcp_account, "hooks": true, "instruction": true,
+        });
+        let v = |account: &str, mcp_account: Value| json!({
+            "loop": { "installed": true, "version": "0.2.9", "blocked": false },
+            "account": account, "agents": [agent(mcp_account)],
+        });
+        let no_env = std::collections::HashMap::new();
+        let text = status_text(&v(ACCOUNTS[1], json!(ACCOUNTS[0])), &no_env);
+        assert!(text.contains("Loop uses api.impeccable-staging.style, so each agent below is checked against it. npx impeccable status reads api.impeccable.style.\n"), "{text}");
+        assert!(text.contains("Claude Code: not connected (MCP server for api.impeccable.style, "), "{text}");
+        // One service for both: no extra line, and an entry of another kind still reads "different".
+        let text = status_text(&v(ACCOUNTS[0], Value::Null), &no_env);
+        assert!(!text.contains("Loop uses") && text.contains("(MCP server different, "), "{text}");
+        let staging = std::collections::HashMap::from([(ACCOUNT_VAR.to_string(), ACCOUNTS[1].to_string())]);
+        assert!(!status_text(&v(ACCOUNTS[1], Value::Null), &staging).contains("Loop uses"));
     }
 }
