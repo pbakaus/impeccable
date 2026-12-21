@@ -2303,6 +2303,28 @@ mod tests {
     }
 
     #[test]
+    fn a_journey_that_waited_on_the_person_says_its_whole_time() {
+        // Catches: "4 steps in 39s" for a journey that ran almost eleven minutes, the walk's own time leaving out the wait.
+        let at = |start: &str, end: &str| {
+            let mut v = json!({ "id": "j1", "state": "failed", "error": "held-too-long", "device": "desktop", "steps": [],
+                "outcome": { "finished": false, "steps": 4, "ms": 39374, "doneWhen": [], "issues": [], "replayUrl": null } });
+            if !start.is_empty() {
+                v["startedAt"] = json!(start);
+                v["finishedAt"] = json!(end);
+            }
+            let status = Status::read(&v, "j1", "https://api.impeccable.style").unwrap();
+            report::headline(&status, &status.outcome(), 1, None).0
+        };
+        let line = at("2026-12-14T10:00:10.023Z", "2026-12-14T10:10:57.022Z");
+        assert!(line.ends_with(": 4 steps in 10m 47s (39s of it walking)."), "{line}");
+        // No wait to speak of: the whole time alone. A service that sends no times: the walk's, as before.
+        let line = at("2026-12-14T10:00:00.000Z", "2026-12-14T10:00:52.000Z");
+        assert!(line.ends_with(": 4 steps in 52s."), "{line}");
+        let line = at("", "");
+        assert!(line.ends_with(": 4 steps in 39s."), "{line}");
+    }
+
+    #[test]
     fn no_repo_refusal_names_npx_impeccable() {
         let mut ctx = Ctx::default();
         ctx.repo = "acme/web".into();
