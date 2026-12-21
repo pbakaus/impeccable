@@ -21,8 +21,11 @@ fn table() -> &'static Value {
 
 /// The `key` line (`cli`, or a `cli-…` variant) of `code`'s row in
 /// `section` (`refused` or `ended`), with `vars` and the table's facts
-/// filled in. `None` when the row or the line isn't there.
+/// filled in. A code an older service sends reads the row its alias names
+/// for this door. `None` when the row or the line isn't there.
 pub(super) fn line(section: &str, code: &str, key: &str, vars: &[(&str, &str)]) -> Option<String> {
+    let door = key.split('-').next().unwrap_or(key);
+    let code = table()["aliases"][section][code][door].as_str().unwrap_or(code);
     let template = table()[section].get(code)?.get(key)?.as_str()?;
     Some(fill(template, vars))
 }
@@ -103,10 +106,12 @@ mod tests {
     // table or left without a terminal line, which would print nothing.
     #[test]
     fn every_row_the_engine_says_plainly_has_a_terminal_line() {
-        assert_eq!(table().as_object().unwrap().keys().filter(|k| *k != "facts").count(), SECTIONS.len());
+        assert_eq!(table().as_object().unwrap().keys().filter(|k| *k != "facts" && *k != "aliases").count(), SECTIONS.len());
         for (section, code) in [
             ("chrome", "no-extension"),
             ("chrome", "extension-offline"),
+            ("chrome", "extension-outdated"),
+            ("chrome", "site-unanswered"),
             ("chrome", "site-not-allowed"),
             ("chrome", "not-picked-up"),
             ("ended", "protocol"),
@@ -118,6 +123,20 @@ mod tests {
             ("answer", "not-built"),
         ] {
             assert!(!said(section, code).is_empty(), "{section}.{code}");
+        }
+    }
+
+    // Catches: an alias that names no row, or shadows a row of its own name
+    // (which would then never be read).
+    #[test]
+    fn every_alias_names_a_row_of_its_section() {
+        for (section, codes) in table()["aliases"].as_object().unwrap() {
+            for (code, doors) in codes.as_object().unwrap() {
+                assert!(table()[section].get(code).is_none(), "{section}.{code} is a row and an alias");
+                for (door, row) in doors.as_object().unwrap().iter().filter(|(door, _)| *door != "note") {
+                    assert!(table()[section].get(row.as_str().unwrap()).is_some(), "{section}.{code}.{door} names no row");
+                }
+            }
         }
     }
 

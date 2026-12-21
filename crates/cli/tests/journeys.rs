@@ -867,8 +867,11 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
     };
     let lost = failed(None);
     const STORE: &str = "chromewebstore.google.com/detail/impeccable/";
-    // A missing or too-old extension gives the store link; Chrome closed or busy doesn't.
-    let whys = [("no-extension", true), ("extension-offline", false), ("site-not-allowed", true), ("not-picked-up", false)].map(|(w, store)| (failed(Some(w)), store));
+    // A missing or too-old extension gives the store link; Chrome closed or busy, or a site question nobody answered, doesn't.
+    let whys = [("no-extension", true), ("extension-offline", false), ("extension-outdated", true), ("site-unanswered", false), ("not-picked-up", false)]
+        .map(|(w, store)| (failed(Some(w)), store));
+    // An older service's one code for both reads as the terminal always read it: the extension is too old.
+    assert_eq!(failed(Some("site-not-allowed")), whys[2].0);
     for (i, (said, store)) in whys.iter().enumerate() {
         assert_ne!(said, &lost, "{i}");
         assert!(whys.iter().filter(|(w, _)| w == said).count() == 1, "{i}");

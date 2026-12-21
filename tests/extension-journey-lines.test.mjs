@@ -42,5 +42,8 @@ test('the side panel says every panel line of the table, and the shared examples
     .flatMap(([section, codes]) => Object.entries(codes).filter(([, row]) => typeof row.panel === 'string').map(([code]) => `${section}.${code}`));
   assert.deepEqual(rows.sort(), Object.keys(PANEL).sort());
   for (const row of rows) assert.ok(!/[{}]/.test(PANEL[row]({})), `${row}: ${PANEL[row]({})}`);
-  for (const c of CASES.filter((c) => c.door === 'panel')) assert.equal(PANEL[`${c.section}.${c.code}`](c.vars), c.says);
+  for (const c of CASES.filter((c) => c.door === 'panel')) {
+    if (c.says === null) assert.equal(LINES[c.section][c.code].panel, null, `${c.section}.${c.code}`);
+    else assert.equal(PANEL[`${c.section}.${c.code}`](c.vars), c.says);
+  }
 });

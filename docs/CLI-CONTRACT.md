@@ -4348,7 +4348,11 @@ before anything opens. A journey that failed
 general line: `no-extension` the install steps with the link,
 `extension-offline` that the extension didn't check in, with the fix for
 Chrome closed, the extension off or removed, and another account,
-`site-not-allowed` the update link, `not-picked-up` that Chrome had it but didn't begin it. The service
+`extension-outdated` (Chrome asked about the site the start had already
+allowed) the update link, `site-unanswered` (Chrome asked about a site the
+start hadn't allowed, and nobody answered) to run it again and answer in
+Chrome, `not-picked-up` that Chrome had it but didn't begin it. An older
+service's `site-not-allowed` reads as `extension-outdated`. The service
 ends a journey a command started that Chrome hasn't taken within five
 minutes (`failed`, `no-browser`, with `why`, exit 1). The command's own
 wait is five and a half minutes, so that ending comes first; when its own

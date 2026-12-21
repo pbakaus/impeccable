@@ -6,7 +6,8 @@
 // the same door's line for when that value is missing or the start was by pull request, and `-held-too-long` for a
 // journey that ended that way; `mcp-repo`, `mcp-owner` and `mcp-apps` are the agent's line when it has that value to
 // name, and `cli-personas` and `cli-saved` the terminal's line when that list was refused, where nothing was being
-// started. `{name|fallback}` falls back when the door has no value for it.
+// started. `{name|fallback}` falls back when the door has no value for it. `aliases` names, per door, the row a code
+// an older service sends is read as.
 //
 // Read by the engine (crates/account/src/journeys/lines.rs), the extension (walks/panel/copy.js) and the service, which
 // keeps a copy. Everything after `export default` is plain JSON, so all three parse it the same way: keep it that way.
@@ -441,11 +442,18 @@ export default {
       "mcp": "The journey didn't begin in the person's Chrome within {chrome-wait}, so it ended. Ask the person to open Chrome, and check Impeccable is installed and on at chrome://extensions and signed in with this same account, then start it again.",
       "note": "The service can't tell Chrome closed from the extension turned off, removed, or signed in with another account, so the line names the fix for each."
     },
-    "site-not-allowed": {
+    "extension-outdated": {
+      "facts": ["store"],
       "cli": "Your Impeccable extension is too old for this journey. 1. Update it: {store} 2. Run this again.",
       "panel": null,
+      "mcp": "The person's Impeccable extension is too old for a journey started from chat: it asked about the site in Chrome instead of starting it, and nobody answered. Ask the person to: 1. Update it: {store} 2. Ask you again.",
+      "note": "Chrome asked about the site after the start had already allowed it, which only an extension from before that yes does."
+    },
+    "site-unanswered": {
+      "cli": "Your Impeccable extension asked about the site in Chrome and nobody answered, so the journey ended. Run this again and answer it in Chrome.",
+      "panel": null,
       "mcp": "Their extension asked them about the site in Chrome and nobody answered. Start it again with journey.start.",
-      "note": "The doors read it differently: to the terminal it is an extension too old for a journey asked for from there, to the agent's door a question about the site that nobody answered in Chrome."
+      "note": "Chrome asked about a site the start hadn't allowed, and no answer came."
     },
     "not-picked-up": {
       "facts": ["chrome-wait"],
@@ -498,6 +506,15 @@ export default {
       "panel": null,
       "mcp": null,
       "note": "The terminal's own, when the service has no answer route."
+    }
+  },
+  "aliases": {
+    "chrome": {
+      "site-not-allowed": {
+        "cli": "extension-outdated",
+        "mcp": "site-unanswered",
+        "note": "The one code older services sent for both, read by each door as it read it then."
+      }
     }
   }
 };

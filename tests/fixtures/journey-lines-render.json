@@ -41,6 +41,38 @@
     "says": "The person's Chrome doesn't have the Impeccable extension set up. Ask the person to: 1. Install it: https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf 2. Sign in to it with this same account. 3. Ask you again."
   },
   {
+    "section": "chrome", "code": "extension-outdated", "door": "cli", "vars": {},
+    "says": "Your Impeccable extension is too old for this journey. 1. Update it: https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf 2. Run this again."
+  },
+  {
+    "section": "chrome", "code": "extension-outdated", "door": "panel", "vars": {},
+    "says": null
+  },
+  {
+    "section": "chrome", "code": "extension-outdated", "door": "mcp", "vars": {},
+    "says": "The person's Impeccable extension is too old for a journey started from chat: it asked about the site in Chrome instead of starting it, and nobody answered. Ask the person to: 1. Update it: https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf 2. Ask you again."
+  },
+  {
+    "section": "chrome", "code": "site-unanswered", "door": "cli", "vars": {},
+    "says": "Your Impeccable extension asked about the site in Chrome and nobody answered, so the journey ended. Run this again and answer it in Chrome."
+  },
+  {
+    "section": "chrome", "code": "site-unanswered", "door": "panel", "vars": {},
+    "says": null
+  },
+  {
+    "section": "chrome", "code": "site-unanswered", "door": "mcp", "vars": {},
+    "says": "Their extension asked them about the site in Chrome and nobody answered. Start it again with journey.start."
+  },
+  {
+    "section": "chrome", "code": "site-not-allowed", "door": "cli", "vars": {},
+    "says": "Your Impeccable extension is too old for this journey. 1. Update it: https://chromewebstore.google.com/detail/impeccable/bdkgmiklpdmaojlpflclinlofgjfpabf 2. Run this again."
+  },
+  {
+    "section": "chrome", "code": "site-not-allowed", "door": "mcp", "vars": {},
+    "says": "Their extension asked them about the site in Chrome and nobody answered. Start it again with journey.start."
+  },
+  {
     "section": "answer", "code": "nothing-needed", "door": "cli", "vars": { "status": "npx impeccable journeys status j1" },
     "says": "That journey isn't waiting on you: it has started, ended, or was answered already. See where it stands with `npx impeccable journeys status j1`."
   },
