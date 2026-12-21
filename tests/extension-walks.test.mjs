@@ -2218,7 +2218,7 @@ describe('walk worker', () => {
       const { ops, command, current, COPY, walk } = await walked();
       const { continuesFrom } = await import('../extension/walks/control.js');
       const words = [];
-      if (remote) continuesFrom((open, seen) => new Promise((resolve) => { words.push({ open, seen, resolve }); }));
+      if (remote) continuesFrom((open, seen, heard) => new Promise((resolve) => { words.push({ open, seen, resolve, heard }); }));
       const { get } = chrome.tabs;
       chrome.tabs.get = async (id) => ({ ...(await get(id)), title: 'Sign in' });
       walk.signInPage = !older;
@@ -2256,6 +2256,9 @@ describe('walk worker', () => {
       try {
         if (remote) {
           const at = told.length;
+          // The time left to sign in, as the server says it; gone once it goes on.
+          words.at(-1).heard(240_000);
+          assert.equal(Math.abs(current().heldUntil - (Date.now() + 240_000)) < 5_000, true);
           words.at(-1).resolve('t1');
           for (let turn = 0; turn < 40 && words.length < 2; turn++) await settle(5);
           // Still paused, waiting for a word newer than the one it took.
@@ -2263,7 +2266,7 @@ describe('walk worker', () => {
           page.seen = {};
           words[1].resolve('t2');
           for (let turn = 0; turn < 40 && current().state !== 'walking'; turn++) await settle(5);
-          assert.deepEqual([words[1].open(), told.at(-1).event], [false, 'resumed']);
+          assert.deepEqual([words[1].open(), told.at(-1).event, current().heldUntil], [false, 'resumed', undefined]);
         } else {
           // Pressed in the panel, an empty password field still on the same page is the person's word it is done.
           if (sign !== 'a visible password field') page.seen = {};
@@ -3406,6 +3409,20 @@ describe('walk worker', () => {
     }
   });
 
+  // Catches the server's time left dropped on the way to the panel, or a deadline made up for a server that sent none.
+  it('shows a question with the time left the server sent, from this clock', async () => {
+    const { ops, current, command } = await walked();
+    page.seen = {};
+    for (const left of [180_000, undefined]) {
+      const deed = ops.mouse({ action: 'click', x: 1, y: 1, ask: { kind: 'send', what: 'Add the lamp', ...(left ? { left } : {}) } }).catch((err) => err.name);
+      for (let turn = 0; turn < 50 && !current().ask; turn++) await settle(2);
+      const { until } = current().ask;
+      assert.equal(left ? Math.abs(until - (Date.now() + left)) < 5_000 : until, left ? true : undefined);
+      await command('no');
+      await deed;
+    }
+  });
+
   // A write window opens only on a guarded tab with nothing being asked (cross-model read): never while the person decides.
   it('opens no write window while the person is answering a question', async () => {
     const { ops, current, command } = await walked();
@@ -3610,6 +3627,46 @@ describe('walk worker', () => {
     }
   });
 
+  // A journey the person's agent started opens a tab of its own, and nobody else closes it: one per journey piled up.
+  it('closes the tab a journey the person’s agent started opened for itself when it ends, and no other', async () => {
+    const { ops, rearm, dispatch } = await walked();
+    const driver = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const { remove, update } = chrome.tabs;
+    const removed = [];
+    const fronted = [];
+    Object.assign(chrome.tabs, { async remove(id) { removed.push(id); }, async update(id, how) { fronted.push([id, how]); } });
+    // `handled`: the person took the tab over or signed in on it, then gave it back (as a result arriving does) before the end.
+    const ends = async ({ agentJourney, handled = null, lost = false }) => {
+      await ops.close();
+      rearm();
+      driver.grant([SITE], { agentJourney });
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      if (handled) { driver.drivenBy(handled); driver.drivenBy(null); }
+      removed.length = 0;
+      await ops.close(lost ? { [driver.LOST]: true } : {});
+      return [...removed];
+    };
+    try {
+      for (const [label, how, left] of [
+        ['its own tab goes at the end', { agentJourney: true }, [11]],
+        ['a tab the person took over stays', { agentJourney: true, handled: 'takeover' }, []],
+        ['a tab the person signed in on stays', { agentJourney: true, handled: 'sign-in' }, []],
+        ['a tab whose line dropped stays', { agentJourney: true, lost: true }, []],
+        ['any other walk’s tab stays', { agentJourney: false }, []],
+      ]) assert.deepEqual(await ends(how), left, label);
+      assert.deepEqual(fronted, [], 'nothing is brought to the front');
+    } finally {
+      Object.assign(chrome.tabs, { remove, update });
+      driver.grant([]);
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', signInPage: true }).catch(() => undefined);
+    }
+  });
+
   it('keeps a journey the person’s agent started to its sites: no free writes, no other local port, no film', async () => {
     const { ops, rearm, dispatch } = await walked();
     const driver = await import('../extension/walks/driver.js');
@@ -3670,21 +3727,34 @@ describe('walk worker', () => {
     const shadowed = (inner, host) => Object.assign(inner, { parentElement: null, getRootNode: () => ({ host }) });
     const payButton = node('button', 'Pay now', {}, post);
     const icon = node('my-icon', '', {}, payButton, false);
-    const deleteButton = node('button', 'Delete', { type: 'button' });
+    // A list with an Edit and a Delete on every row: Calathea's Delete at 11, Pothos's at 16.
+    const actions = (item) => node('div', 'Edit Delete', {}, node('li', `${item}\nEdit Delete`, {}, null, false), false);
+    const deleteButton = node('button', 'Delete', { type: 'button' }, actions('Calathea\n$12'));
+    const pothosDelete = node('button', 'Delete', { type: 'button' }, actions('Pothos\n$9'));
     const field = node('x-field', '', {}, post, false);
     const darkMode = node('x-switch', '', { role: 'switch', 'aria-label': 'Dark mode' }, null, false);
     const at = { 13: shadowed(node('button', '', { type: 'button' }), darkMode), 10: shadowed(node('svg', '', {}, null, false), icon), 11: { nodeType: 3, parentElement: deleteButton }, 12: shadowed(node('button', 'Go', { type: 'submit' }), field),
       1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false),
-      14: node('button', 'Pay', { 'aria-label': `pay ${'and confirm '.repeat(40)}` }, post), 15: node('button', 'Place\norder', { title: 'Place\norder\tnow' }, post) };
+      16: pothosDelete, 14: node('button', 'Pay', { 'aria-label': `pay ${'and confirm '.repeat(40)}` }, post), 15: node('button', 'Place\norder', { title: 'Place\norder\tnow' }, post) };
     const dom = vm.createContext({ document: { elementFromPoint: (x) => (x === 7 ? node('div', '', {}, null, false) : at[x] ?? null), activeElement: null } });
     const was = answers['Runtime.evaluate'];
-    answers['Runtime.evaluate'] = (params) => (/submitsAt/.test(params.expression) ? { result: { value: vm.runInContext(params.expression, dom) } } : was(params));
+    // A key is read from the deepest node focus is on (`focusedControl`), each node its own id.
+    const focusIds = new Map();
+    answers['Runtime.evaluate'] = (params) => {
+      if (params.returnByValue !== false || !/document\.activeElement/.test(params.expression)) return was(params);
+      const el = vm.runInContext(params.expression, dom);
+      if (!el) return { result: { type: 'object', subtype: 'null', value: null } };
+      if (!focusIds.has(el)) focusIds.set(el, 1000 + focusIds.size);
+      return { result: { objectId: `f${focusIds.get(el)}` } };
+    };
+    const focused = (objectId) => [...focusIds].find(([, id]) => `f${id}` === objectId)?.[0];
     // A click is read from the node Chrome hits (`clickedControl`): a hit Chrome can't answer (8) is asked about.
-    const kept = { hit: answers['DOM.getNodeForLocation'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'] };
+    const kept = { hit: answers['DOM.getNodeForLocation'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'], describe: answers['DOM.describeNode'] };
     answers['DOM.getNodeForLocation'] = ({ x }) => { if (x === 8) throw new Error('No node found'); return { backendNodeId: x, frameId: 'main' }; };
     answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `n${backendNodeId}` } });
+    answers['DOM.describeNode'] = ({ objectId }) => ({ node: { nodeName: 'BUTTON', backendNodeId: Number(String(objectId).slice(1)) || undefined } });
     answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration }) => {
-      dom.hit = at[Number(objectId.slice(1))];
+      dom.hit = objectId.startsWith('f') ? focused(objectId) : at[Number(objectId.slice(1))];
       return { result: { value: vm.runInContext(`(${functionDeclaration}).call(hit)`, dom) } };
     };
     const reopen = async (free) => {
@@ -3772,6 +3842,107 @@ describe('walk worker', () => {
       // A press inside a shadow root is the press of the control around it, crossing to the host (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 10, y: 1 })).asked, ['send', true], 'an icon in a component, in a "Pay now"');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1 })).asked, ['send', true], 'the text of a "Delete"');
+      // The item the server says the persona clicked for follows the label, in the panel and in what the server is told;
+      // one that says no more than the label, or none, leaves today's question; a long one stays on one line, cut.
+      for (const [item, question] of [['Delete next to\nCalathea', 'Submit "delete" (Delete next to Calathea)'], ['DELETE', 'Submit "delete"'], [undefined, 'Submit "delete"']]) {
+        assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1, ...(item ? { item } : {}) })).told, [['send', true, true]], question);
+        assert.equal(shown, question);
+      }
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1, item: `Delete\u2028${'the Calathea '.repeat(40)}` })).asked, ['send', true], 'a long item');
+      assert.ok(shown.startsWith('Submit "delete" (Delete the Calathea') && shown.endsWith('…)') && shown.length <= 200 && !/[\u0000-\u001f\u2028\u2029]/.test(shown), shown);
+      // The item is held up against the row the press lands in: another row's Delete is never asked about, nor pressed.
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, item: 'Delete next to Calathea' }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'another row’s Delete');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 11, y: 1, item: 'Delete next to Calathea' }, 'yes'), { asked: ['send', true], told: [['send', true, true]], done: true, pressed: true }, 'its own row, Yes');
+      await ops.writes({ open: false });
+      // A target with words its row doesn't show is asked about by the button alone; one that only points is too.
+      for (const [x, item] of [[11, 'Delete the Calathea plant'], [5, 'Place order at the bottom of the page']]) {
+        assert.deepEqual((await tried('mouse', { action: 'click', x, y: 1, item })).told, [['send', true, true]], item);
+        assert.equal(shown, x === 11 ? 'Submit "delete"' : 'Submit "place order"', item);
+      }
+      // Read again right before a Yes presses: a list that moved while the person decided puts another row under the
+      // press, which is held, and the writes the Yes opened close with it, so the next submit is asked again.
+      // So for a click the server armed.
+      for (const [label, req] of [['the extension’s question', { item: 'Delete next to Calathea' }], ['the server’s question', { ask: { kind: 'delete', what: 'Submit "delete"' } }]]) {
+        const from = sent.length;
+        const deed = ops.mouse({ action: 'click', x: 11, y: 1, ...req }).then(() => true, (err) => err.name);
+        await settle(20);
+        assert.ok(current().ask, label);
+        const calathea = at[11];
+        at[11] = pothosDelete;
+        try {
+          await command('yes');
+          assert.deepEqual({ done: await deed, pressed: pressed(from) > 0 }, { done: 'NotAllowed', pressed: false }, label);
+        } finally {
+          at[11] = calathea;
+        }
+        assert.deepEqual((await tried('mouse', { action: 'click', x: 1, y: 1 })).asked, ['send', true], `${label}: asked again`);
+      }
+      // A click the server asks about is held up against its item too, before its question is put: another row's Delete
+      // is held, never asked about; its own row is asked and pressed; with no item (an older server) it is asked as
+      // before. A pay the server marked is held by its mark, though the button's own words say no pay.
+      const marked = (kind) => ({ ask: { kind, what: 'Remove Calathea' } });
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, item: 'Delete next to Calathea', ...marked('delete') }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'the server’s question, another row');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 11, y: 1, item: 'Delete next to Calathea', ...marked('delete') }, 'yes'), { asked: ['delete', false], told: [], done: true, pressed: true }, 'the server’s question, its own row');
+      await ops.writes({ open: false });
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, ...marked('delete') }), { asked: ['delete', false], told: [], done: 'Declined', pressed: false }, 'the server’s question, no item');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1, item: 'Add the Pothos to basket', ...marked('pay') }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'the server’s pay, by its mark');
+      /** Starts the deed, lets `change` move the page once it is asked, says Yes: whether it was done, and pressed. */
+      const yesAfter = async (op, req, change) => {
+        const from = sent.length;
+        const deed = ops[op](req).then(() => true, (err) => err.name);
+        await settle(20);
+        assert.ok(current().ask, JSON.stringify(req));
+        const undo = change();
+        try {
+          await command('yes');
+          return { done: await deed, pressed: pressed(from) > 0 };
+        } finally {
+          undo?.();
+          await ops.writes({ open: false });
+        }
+      };
+      const HELD = { done: 'NotAllowed', pressed: false };
+      const DONE = { done: true, pressed: true };
+      // Enter or Space reads the row of the control focus is on, as a click reads the one it hits: the item is named, or
+      // another row's Delete held; and again right before the Yes presses, so focus moved meanwhile is held.
+      dom.document.activeElement = deleteButton;
+      assert.deepEqual((await tried('keyboard', { action: 'press', key: 'Space', item: 'Delete next to Calathea' })).told, [['send', true, true]], 'Space, its own row');
+      assert.equal(shown, 'Submit "delete" (Delete next to Calathea)');
+      assert.deepEqual(await tried('keyboard', { action: 'press', key: 'Enter', item: 'Delete next to Pothos' }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'Enter on another row’s Delete');
+      for (const [label, req] of [['the extension’s question', { item: 'Delete next to Calathea' }], ['the server’s question', { ask: { kind: 'delete', what: 'Submit "delete"' } }]]) {
+        dom.document.activeElement = deleteButton;
+        assert.deepEqual(await yesAfter('keyboard', { action: 'press', key: 'Space', ...req }, () => { dom.document.activeElement = pothosDelete; }), HELD, `focus moved to another row: ${label}`);
+        dom.document.activeElement = deleteButton;
+        assert.deepEqual(await yesAfter('keyboard', { action: 'press', key: 'Space', ...req }, () => undefined), DONE, `focus stayed: ${label}`);
+      }
+      // Enter in a form that posts, focus moved to a like field in another form: a row that can't be told is held to the node.
+      const email = () => node('input', '', { type: 'email', 'aria-label': 'Email' }, post);
+      dom.document.activeElement = email();
+      assert.deepEqual(await yesAfter('keyboard', { action: 'press', key: 'Enter' }, () => { dom.document.activeElement = email(); }), HELD, 'Enter, focus moved to another form');
+      assert.deepEqual(await yesAfter('keyboard', { action: 'type', text: 'a@b.c\n' }, () => undefined), DONE, 'a typed new line, focus stayed');
+      // Two like buttons in one box tell no row: a click is held to the very node it was asked about.
+      const box = node('div', 'Delete Delete', {}, null, false);
+      at[17] = node('button', 'Delete', { type: 'button' }, box);
+      at[18] = node('button', 'Delete', { type: 'button' }, box);
+      box.querySelectorAll = () => [at[17], at[18]];
+      const hits = answers['DOM.getNodeForLocation'];
+      const hitAs = (from, to) => () => { answers['DOM.getNodeForLocation'] = (p) => (p.x === from ? { backendNodeId: to, frameId: 'main' } : hits(p)); return () => { answers['DOM.getNodeForLocation'] = hits; }; };
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, hitAs(17, 18)), HELD, 'the other like button in a box');
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, () => undefined), DONE, 'the same button in a box');
+      // A row whose relative times and counts move by themselves is the same row on the same node; another node whose row
+      // differs only there is another item, and so is the same node whose clock time, duration or bare number changed.
+      const fern = (when) => node('li', `Fern\nwatered ${when}\n5 likes\nEdit Delete`, {}, null, false);
+      const fernRow = fern('3 min ago');
+      at[19] = node('button', 'Delete', { type: 'button' }, node('div', 'Edit Delete', {}, fernRow, false));
+      at[20] = node('button', 'Delete', { type: 'button' }, node('div', 'Edit Delete', {}, fern('9 min ago'), false));
+      const says = (text) => () => { Object.assign(fernRow, { innerText: text, textContent: text }); };
+      const tick = says('Fern\nwatered 4 min ago\n6 likes\nEdit Delete');
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1, item: 'Delete next to Fern' }, tick), DONE, 'a time and a count ticked');
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1, item: 'Delete next to Fern' }, hitAs(19, 20)), HELD, 'another Fern, its time apart');
+      for (const [from, to] of [['watered 4 min ago', 'sold out'], ['10:30', '11:00'], ['3 days', '7 days'], ['report (1).pdf', 'report (2).pdf'], ['today', 'yesterday']]) {
+        says(`Fern\n${from}\nEdit Delete`)();
+        assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1 }, says(`Fern\n${to}\nEdit Delete`)), HELD, `${from} to ${to}`);
+      }
       assert.deepEqual((await tried('mouse', { action: 'click', x: 12, y: 1 })).asked, ['send', true], 'a submit in a component, in a form that posts');
       // A plain button inside a component that is a switch presses the switch (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 13, y: 1 })).asked?.[0], 'send', 'a button inside a switch component');
@@ -3787,7 +3958,7 @@ describe('walk worker', () => {
       assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), NOT_ASKED, 'an older server: held, never asked');
     } finally {
       answers['Runtime.evaluate'] = was;
-      Object.assign(answers, { 'DOM.getNodeForLocation': kept.hit, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call });
+      Object.assign(answers, { 'DOM.getNodeForLocation': kept.hit, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call, 'DOM.describeNode': kept.describe });
       await reopen(undefined);
     }
   });
@@ -4415,7 +4586,7 @@ describe('walk worker', () => {
         const [at, heard, b0] = [sent.length, told.length, badges.length];
         move(url);
         await settle(5);
-        assert.deepEqual([current().ask, fetched(at)], [{ kind: 'go', what: new URL(url).host }, []]);
+        assert.deepEqual([{ ...current().ask, until: undefined }, fetched(at)], [{ kind: 'go', what: new URL(url).host, until: undefined }, []]);
         assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }], 'badges the toolbar icon on go-ask');
         assert.equal(titles.at(-1), `Let ${current().who?.name || 'your persona'} go to ${new URL(url).host}?`);
         await command(answer);
@@ -4526,6 +4697,30 @@ describe('walk worker', () => {
       assert.deepEqual(await write(), [done], `${answer}${late ? ' after a close' : ''}`);
       await ops.writes({ open: false });
       assert.deepEqual(await write(), ['Fetch.fulfillRequest'], 'closed by the server');
+    }
+  });
+
+  // Catches the side panel showing no time left for a question the walk raised itself, or keeping its own guess once the
+  // poll for an answer said how long is left (any question it raises takes that; another site is asked on a walk of the
+  // person's own tab, whose poll the server doesn't answer, so there its own wait is what shows).
+  it('says the time left for another site it asks about, its own wait until the poll says otherwise', async () => {
+    const { ops, command, current } = await ownTab();
+    const { answersFrom } = await import('../extension/walks/control.js');
+    let heard;
+    answersFrom((ask, open, told) => { heard = told; return new Promise(() => {}); });
+    page.seen = {};
+    try {
+      await ops.mouse(click);
+      move('https://later.example.org/');
+      for (let turn = 0; turn < 40 && !heard; turn++) await settle(5);
+      const own = current().ask.until - Date.now();
+      heard(90_000);
+      const told = current().ask.until - Date.now();
+      assert.deepEqual([own > 5 * 60_000 - 5_000 && own <= 5 * 60_000, told > 85_000 && told <= 90_000], [true, true]);
+      await command('no');
+      await settle(5);
+    } finally {
+      answersFrom(null);
     }
   });
 

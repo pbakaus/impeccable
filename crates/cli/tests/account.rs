@@ -165,11 +165,16 @@ fn whoami_shows_what_the_plan_includes_and_falls_back_without_the_catalog() {
     // The account is named, and a non-production service shows its host.
     assert!(text.starts_with("Signed in to Impeccable (127.0.0.1:"), "{text}");
     assert!(!text.contains("impeccable.style/pricing"), "{text}");
-    // Pro isn't on sale yet: an account without it hears nothing about it (Paul, 17 Nov).
+    // Pro is on sale: an account without it hears where its trial starts, from whoami and from login,
+    // and nothing about pricing.
     fake.knobs.lock().unwrap().entitled = false;
     let out = impeccable(&env, &["whoami"]).output().unwrap();
     let free = String::from_utf8_lossy(&out.stdout);
-    assert!(!free.contains("Pro") && !free.contains("pricing"), "{free}");
+    let trial = "This account doesn't include Pro. Start your 14-day trial at https://app.impeccable.style/app/-/account?tab=plan\n";
+    assert!(free.ends_with(trial) && !free.contains("pricing"), "{free}");
+    let out = impeccable(&env, &["login", "--no-browser"]).output().unwrap();
+    let again = String::from_utf8_lossy(&out.stderr);
+    assert!(again.contains("Already signed in") && again.contains(trial), "{again}");
     fake.knobs.lock().unwrap().entitled = true;
 
     let catalog = serde_json::json!({
@@ -225,6 +230,28 @@ fn whoami_shows_what_the_plan_includes_and_falls_back_without_the_catalog() {
     let out = impeccable(&env, &["whoami"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("Plan: Free."), "{text}");
+
+    // Catches: a Team account told it is on Pro, with Pro's trial copy, because the entitlement names
+    // no plan. The setup read `status` draws from names the plan and the person for both.
+    fake.route("GET", "/cli/v1/entitlement", 200, vec![("content-type", "application/json".into())], r#"{"pro":true,"reason":"team"}"#);
+    let mut with_team = catalog.clone();
+    with_team["plans"].as_array_mut().unwrap().push(serde_json::json!(
+        { "id": "team", "name": "Team", "builds": "pro", "adds": [{ "text": "Critiques on every pull request" }] }
+    ));
+    fake.route("GET", "/v1/plans", 200, vec![("content-type", "application/json".into())], with_team.to_string());
+    fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], SETUP.replace(r#""tier": "free""#, r#""tier": "team""#));
+    let out = impeccable(&env, &["whoami"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("Signed in as @ada"), "{text}");
+    assert!(text.ends_with(").\nPlan: Team.\nEverything in Pro, plus:\n  - Critiques on every pull request\n"), "{text}");
+    let out = impeccable(&env, &["whoami", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["plan"]["id"], "team", "{v}");
+    // A named plan whose Pro answer says no reads as that plan, never also as a trial to start.
+    fake.route("GET", "/cli/v1/entitlement", 200, vec![("content-type", "application/json".into())], r#"{"pro":false,"reason":"not_entitled"}"#);
+    let out = impeccable(&env, &["whoami"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Plan: Team.\n") && !text.contains("trial"), "{text}");
 }
 
 /// Signs in with `login --no-browser` (stdin is not a terminal) from `cwd` and returns
@@ -289,7 +316,7 @@ fn login_offers_loop_connect_only_when_loop_is_installed_and_an_agent_is_not_con
     std::fs::write(macos.join("loop-hook"), "#!/bin/sh\nexit 0\n").unwrap();
     let (out, err) = login_output(&env, &home);
     assert!(
-        err.contains("Loop is installed. Connect Claude Code to it: npx impeccable loop connect\n"),
+        err.contains("Loop is installed. Connect Claude Code to it: npx impeccable@latest loop connect\n"),
         "{err}"
     );
     assert_eq!(out, "");
@@ -394,6 +421,15 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
         assert!(raw.status.success());
         let parsed: serde_json::Value = serde_json::from_slice(&raw.stdout).unwrap();
         assert_eq!(parsed["plan"], serde_json::from_str::<serde_json::Value>(plan_json).unwrap());
+        // Catches: whoami naming another plan than status (Pro for a Team account, whose entitlement
+        // names no plan) or not naming the person. Both lines come from the one setup read.
+        let who = impeccable(&env, &["whoami"]).current_dir(&repo).output().unwrap();
+        let who_text = String::from_utf8_lossy(&who.stdout);
+        let status_head = plain_text.lines().take(2).collect::<Vec<_>>().join("\n");
+        assert!(status_head.starts_with("Signed in as @ada") && who_text.starts_with(&status_head), "{who_text}");
+        let who_json = impeccable(&env, &["whoami", "--json"]).current_dir(&repo).output().unwrap();
+        let who_json: serde_json::Value = serde_json::from_slice(&who_json.stdout).unwrap();
+        assert_eq!(who_json["pro"], true, "{who_json}");
     }
 
     // Every read from the repository that named it used its one key, in the
@@ -2120,6 +2156,8 @@ fn login_auth_only_streams_single_url_and_skips_install_pro_mcp_and_followups() 
     assert!(!err.contains("Connected: Impeccable CLI."), "setup summary must be skipped: {err}");
     assert!(!err.contains("Loop is installed"), "Loop follow-up must be skipped: {err}");
 
+    // Before whoami, which reads the setup answer itself.
+    assert_eq!(fake.hits("/cli/v1/setup"), 0, "setup status read must be skipped");
     let who = impeccable(&env, &["whoami", "--json"])
         .current_dir(&home)
         .output()
@@ -2130,7 +2168,7 @@ fn login_auth_only_streams_single_url_and_skips_install_pro_mcp_and_followups() 
     assert!(!home.join(".claude/skills").exists(), "skill install must be skipped");
     assert!(!home.join(".impeccable/browser").exists(), "browser host setup must be skipped");
     assert_eq!(fake.hits("/cli/v1/manifest"), 0, "Pro manifest/download refresh must be skipped");
-    assert_eq!(fake.hits("/cli/v1/setup"), 0, "setup status read must be skipped");
+    let setup_reads = fake.hits("/cli/v1/setup");
 
     // 4. Non-CI `--force` with default home (where `loop_install::after_login`, `after_login_here`,
     //    and `pro::refresh` would all fire on a normal login) still skips every follow-up.
@@ -2143,7 +2181,7 @@ fn login_auth_only_streams_single_url_and_skips_install_pro_mcp_and_followups() 
     assert!(!err2.contains("Loop is installed"), "Loop follow-up must be skipped: {err2}");
     assert!(!home.join(".claude/skills").exists());
     assert_eq!(fake.hits("/cli/v1/manifest"), 0);
-    assert_eq!(fake.hits("/cli/v1/setup"), 0);
+    assert_eq!(fake.hits("/cli/v1/setup"), setup_reads);
     assert_eq!(fake.hits("/cli/v1/sharing"), 0);
     assert_eq!(fake.hits("/cli/v1/setup/report"), 0);
 
@@ -2163,7 +2201,7 @@ fn login_auth_only_streams_single_url_and_skips_install_pro_mcp_and_followups() 
     );
     assert!(!err3.contains("Pro rules:"), "{err3}");
     assert_eq!(fake.hits("/cli/v1/manifest"), 0);
-    assert_eq!(fake.hits("/cli/v1/setup"), 0);
+    assert_eq!(fake.hits("/cli/v1/setup"), setup_reads);
 }
 
 #[test]
