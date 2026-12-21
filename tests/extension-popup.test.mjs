@@ -476,6 +476,22 @@ test('the side panel shows a finished walk on its own tab alone, with one button
   assert.deepEqual([back.body.dataset.screen, back.opened], ['home', []], 'Back in the top row goes home and opens nothing');
 });
 
+// Catches the panel counting why a journey stopped partway as one of its issues, where the terminal counts only the rest.
+test('the side panel counts a journey that stopped partway by its issues, never the reason it stopped', async () => {
+  const { reduce } = await import('../extension/walks/view.js');
+  const fix = [{ step: 1, page: '/', what: 'No price' }, { step: 2, page: '/', what: 'No delivery date' }];
+  const left = { step: 3, page: '/signup', what: 'Left: It wanted an account.' };
+  for (const outcome of [{ finished: false, issues: [left, ...fix] }, { finished: false, issues: fix, stop: left }, { finished: false, issues: [{ ...left, stop: true }, ...fix] }]) {
+    const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome, replayUrl: 'https://impeccable.reviews/app/tidy/outings/o-1' }].reduce(reduce, STUBS.waiting);
+    assert.deepEqual([ended.outcome.issues.map((one) => one.what), ended.outcome.stop?.what], [fix.map((one) => one.what), left.what]);
+    const h = await sidePanel({ view: ended, status: signedIn, tab: 7 });
+    assert.equal(h.app.querySelector('[data-act="results"]').attributes['data-issues'], '2');
+  }
+  // A journey that got there keeps every issue: only an unfinished one's first can be why it stopped.
+  const through = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome: { finished: true, issues: [left, ...fix] } }].reduce(reduce, STUBS.waiting);
+  assert.deepEqual([through.outcome.issues.length, through.outcome.stop], [3, null]);
+});
+
 // The store reviewer has no app page to open (no app session, by design): a finished journey's issues are listed in the
 // panel instead of a button to a page that asks it to sign in, and History's rows open nothing.
 test('the side panel lists a finished journey’s issues and opens no app page for an account with no app', async () => {
@@ -646,10 +662,17 @@ test('the side panel’s home asks what the persona should get done, shows an ex
   assert.deepEqual([line().attributes['data-full'], more().attributes['aria-expanded'], folded()], [', a 19-year-old student', 'false', false], 'another persona: their role after a comma, and the line closed again');
 });
 
+test('a risky question mid-journey says what the step does, as the plan does; going to another site says nothing of the kind', async () => {
+  for (const [view, said] of [[STUBS.asking, 1], [STUBS['asking-go'], 0]]) {
+    const h = await sidePanel({ view, status: signedIn });
+    assert.deepEqual([h.app.querySelectorAll('.ask').length, h.app.querySelectorAll('.ask .undone').length], [1, said]);
+  }
+});
+
 test('the side panel plans before it walks: Send asks for a plan, a risky one asks to go ahead, Start walk sends its id, Edit brings the words back', async (t) => {
   // Alex, their own, has no face yet: the panel's waits for it run on these timers.
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const plan = { id: 'p-1', risky: true, steps: [{ text: 'Add a to-do', risky: false }, { text: 'Delete it', risky: true }] };
+  const plan = { id: 'p-1', risky: true, steps: [{ text: 'Add a to-do', risky: false }, { text: 'Delete it', risky: true, kind: 'delete' }] };
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: 'Studio manager', slug: 'mira', face: 'https://impeccable.reviews/m.jpg' }, { name: 'Alex', role: '', mine: true, slug: 'alex', sees: 'colour-blind' }, { name: 'Maya', role: '', slug: 'default:maya', default: true, device: 'mobile' }], plan: { ok: true, plan }, tab: 7 });
   assert.equal(h.body.dataset.screen, 'home');
   await h.press('pick-2');
@@ -662,6 +685,8 @@ test('the side panel plans before it walks: Send asks for a plan, a risky one as
   await h.press('send');
   assert.deepEqual(JSON.parse(JSON.stringify(h.sent.filter((m) => m.account === 'plan'))), [{ account: 'plan', persona: { mine: 'alex' }, task: 'Add a to-do, then delete it.', tabId: 7, device: 'desktop' }]);
   assert.deepEqual([h.body.dataset.screen, h.app.querySelectorAll('[data-risky]').length, h.app.querySelectorAll('[data-confirm]').length], ['plan', 1, 1]);
+  // The risky step says what it does, not only a mark.
+  assert.deepEqual([h.app.querySelector('[data-risky]').attributes['data-kind'], h.app.querySelectorAll('[data-risky] .undone').length], ['delete', 1]);
   await h.press('edit');
   assert.deepEqual([h.body.dataset.screen, h.app.querySelector('textarea').value], ['home', 'Add a to-do, then delete it.']);
   await h.press('sees-older');
@@ -695,6 +720,9 @@ for (const [label, create] of [['made', { ok: true, persona: { name: 'Rosa', rol
     const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Maya', role: '', slug: 'default:maya', default: true }], create });
     await h.press('make-persona');
     assert.deepEqual([h.body.dataset.screen, Boolean(h.app.querySelector('.intro'))], ['make', true]);
+    // Every disability the server takes, from the list the CLI reads too, and None.
+    const { default: options } = await import('../extension/walks/persona-options.json', { with: { type: 'json' } });
+    assert.deepEqual(h.acts().filter((act) => act.startsWith('need-')), ['none', ...options.disabilities].map((key) => `need-${key}`));
     // A phone, and one disability, each pressed straight away: the one chosen, picked again, goes back to none.
     await h.press('device-phone');
     for (const key of ['low-vision', 'low-vision', 'blind', 'low-vision']) await h.press(`need-${key}`);

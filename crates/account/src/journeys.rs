@@ -18,6 +18,7 @@ use impeccable_common::Io;
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 mod approve;
@@ -39,7 +40,13 @@ const STATES: [&str; 6] = [
     "cancelled",
 ];
 const ENDED: [&str; 3] = ["done", "failed", "cancelled"];
-const DEVICES: [&str; 3] = ["desktop", "mobile", "tablet"];
+/// A persona's options (`devices`, `sees`, `disabilities`) as the service
+/// names them, and the everyday words taken for some (`phone` for `mobile`).
+/// The extension reads the same file, so every surface offers the same ones.
+static OPTIONS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../extension/walks/persona-options.json"))
+        .expect("persona-options.json is JSON")
+});
 /// In place of a persona's slug: the service picks one of the app's personas.
 const ANYONE: &str = "auto";
 
@@ -628,10 +635,11 @@ fn time_shape(t: &str) -> bool {
     (1..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit() || b"-:.TZ".contains(&b))
 }
 
-/// The id of a run on a pull request (`i181003016-…`), as the check's
-/// links carry it, which reads the journey it walked under that journey's id.
+/// The id of a journey's run (`i181003016-…` in a workspace, `p42-…` in a
+/// person's own space), as the check's and the replay's links carry it,
+/// which reads the journey it walked under that journey's id.
 fn run_shape(v: &str) -> bool {
-    v.strip_prefix('i')
+    v.strip_prefix(['i', 'p'])
         .and_then(|rest| rest.split_once('-'))
         .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -649,16 +657,20 @@ fn id_in_link(link: &str) -> Option<String> {
         .filter(|id| id_shape(id))
 }
 
+/// The service's name for one of a persona's `options` (OPTIONS), given by
+/// that name or by its everyday word; `None` when it is none of them.
+fn option_named(options: &str, given: &str) -> Option<&'static str> {
+    let all: &'static Value = &OPTIONS;
+    let name = all["aliases"][given].as_str().unwrap_or(given);
+    all[options].as_array()?.iter().filter_map(Value::as_str).find(|o| *o == name)
+}
+
 /// The devices `--device` names, in the order given, each once; `None` when
 /// one is no device. `phone` is `mobile` by its everyday name.
 fn parse_devices(given: &[String]) -> Option<Vec<String>> {
     let mut devices: Vec<String> = Vec::new();
     for name in given.iter().flat_map(|g| g.split(',')) {
-        let name = name.trim().to_ascii_lowercase();
-        let device = if name == "phone" { "mobile" } else { &name };
-        if !DEVICES.contains(&device) {
-            return None;
-        }
+        let device = option_named("devices", &name.trim().to_ascii_lowercase())?;
         if !devices.iter().any(|d| d == device) {
             devices.push(device.to_string());
         }
@@ -668,7 +680,7 @@ fn parse_devices(given: &[String]) -> Option<Vec<String>> {
 
 fn device_of(v: &Value) -> Option<String> {
     v.as_str()
-        .filter(|d| DEVICES.contains(d))
+        .and_then(|d| option_named("devices", d))
         .map(str::to_string)
 }
 
@@ -1554,7 +1566,8 @@ fn watch(
                 let after = limit.is_some() && last.is_none() && from == 0 && ENDED.contains(&status.state.as_str());
                 for step in status.steps.iter().filter(|s| s.n > from) {
                     if !say.json && (say.steps || !after) {
-                        report::step(say, io, step);
+                        let read = status.raw["steps"].as_array().and_then(|a| a.iter().find(|s| s["n"] == step.n));
+                        report::step_read(say, io, step, read.unwrap_or(&Value::Null));
                         printed = true;
                     }
                     shown = step.n;
@@ -2021,7 +2034,7 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             let id = match (id, link) {
                 (Some(id), _) => id,
                 (None, link) => match find::lookup(&mut door, link.map_or("", String::as_str))? {
-                    find::Found::Shared(read) => return Ok(find::shared(&read, say, io)),
+                    find::Found::Shared(read) => return Ok(report::shared(&read, &door.account.issuer, say, io)),
                     find::Found::Id(id) => id,
                 },
             };
@@ -2183,6 +2196,11 @@ mod tests {
         );
         assert_eq!(given(&["watch"]), None);
         assert_eq!(given(&[]), Some(vec![]));
+        // Catches: the CLI and the extension offering different devices, or `phone` no longer taken once the list moved.
+        let shared: Vec<String> = OPTIONS["devices"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect();
+        assert_eq!(given(&["desktop,tablet,mobile"]), Some(shared));
+        assert_eq!(given(&["phone"]), Some(vec!["mobile".to_string()]));
+        assert_eq!(given(&["older"]), None, "an everyday word for a sight is no device");
     }
 
     #[test]
@@ -2274,6 +2292,28 @@ mod tests {
             v[key] = bad;
             assert!(read(&v).is_none(), "{key}");
         }
+    }
+
+    #[test]
+    fn a_journey_that_waited_on_the_person_says_its_whole_time() {
+        // Catches: "4 steps in 39s" for a journey that ran almost eleven minutes, the walk's own time leaving out the wait.
+        let at = |start: &str, end: &str| {
+            let mut v = json!({ "id": "j1", "state": "failed", "error": "held-too-long", "device": "desktop", "steps": [],
+                "outcome": { "finished": false, "steps": 4, "ms": 39374, "doneWhen": [], "issues": [], "replayUrl": null } });
+            if !start.is_empty() {
+                v["startedAt"] = json!(start);
+                v["finishedAt"] = json!(end);
+            }
+            let status = Status::read(&v, "j1", "https://api.impeccable.style").unwrap();
+            report::headline(&status, &status.outcome(), 1, None).0
+        };
+        let line = at("2026-12-14T10:00:10.023Z", "2026-12-14T10:10:57.022Z");
+        assert!(line.ends_with(": 4 steps in 10m 47s (39s of it walking)."), "{line}");
+        // No wait to speak of: the whole time alone. A service that sends no times: the walk's, as before.
+        let line = at("2026-12-14T10:00:00.000Z", "2026-12-14T10:00:52.000Z");
+        assert!(line.ends_with(": 4 steps in 52s."), "{line}");
+        let line = at("", "");
+        assert!(line.ends_with(": 4 steps in 39s."), "{line}");
     }
 
     #[test]
