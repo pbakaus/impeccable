@@ -4405,8 +4405,7 @@ person said no to the plan), `bad-plan`. A refusal the service says more
 about also carries its `why`: `bad-plan` with `expired` (the plan is more
 than 30 minutes old), `other-journey` (made for another goal, address,
 persona, device, repository or app) or `used` (it started a journey
-already), and `bad-url` with `site-down` (the start site's home page isn't
-there). Each prints its own line. With no `why`, or one this version has no
+already). Each prints its own line. With no `why`, or one this version has no
 line for, the code's own line is printed and `--json` carries no `why`.
 
 Sign-in is `impeccable login`. It requests `journeys:start` only when the

@@ -345,7 +345,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
 
 /// The line for a refusal whose service said which of its code's cases it
 /// was (`why`). A `why` this version has no line for keeps the code's own.
-fn because_line(code: &str, why: &str, c: &Ctx) -> Option<String> {
+fn because_line(code: &str, why: &str) -> Option<String> {
     const AGAIN: &str = "Run the same command without --plan for a new plan.";
     Some(match (code, why) {
         ("bad-plan", "expired") => format!("That plan is more than 30 minutes old. {AGAIN}"),
@@ -353,10 +353,6 @@ fn because_line(code: &str, why: &str, c: &Ctx) -> Option<String> {
             format!("That plan was made for another goal, address, persona, device, repository or app. {AGAIN}")
         }
         ("bad-plan", "used") => format!("That plan started a journey already. {AGAIN}"),
-        ("bad-url", "site-down") => format!(
-            "{} didn't load, so nothing started. Check the site is up and the address is right, then run this again.",
-            shown_url(c)
-        ),
         _ => return None,
     })
 }
@@ -446,7 +442,7 @@ impl Stop {
             Stop::Outdated | Stop::Unknown => OUTDATED.into(),
             Stop::NoRepo => "Run this in a checkout of your GitHub repository, or name it with --repo owner/name.".into(),
             Stop::Usage(line) | Stop::SignIn(line) | Stop::Said(_, line) => line.clone(),
-            Stop::Because(code, why) => because_line(code, why, c).unwrap_or_else(|| Stop::Refusal(code.clone()).line(c)),
+            Stop::Because(code, why) => because_line(code, why).unwrap_or_else(|| Stop::Refusal(code.clone()).line(c)),
         }
     }
 
@@ -466,7 +462,7 @@ impl Stop {
 fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
     // A refusal the service said which case of it was, with a line for that case.
     if let SessionError::Api(ApiError::Status { code: Some(code), why: Some(why), .. }) = &e {
-        if because_line(code, why, &Ctx::default()).is_some() {
+        if because_line(code, why).is_some() {
             return Stop::Because(code.clone(), why.clone());
         }
     }
