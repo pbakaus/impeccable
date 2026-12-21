@@ -4283,9 +4283,9 @@ trying the page. A cancelled journey with no replay names its page.
   page; `--revoke` with any other journeys command is bad usage. Refusals,
   each with its own line, exit 2: 404 `no-outing`, 403 `no-access` (GitHub
   doesn't let the person write to the journey's repository now), 409
-  `not-ended`, 409 `own-space` (a journey in the person's own space, which
-  has no share link on its page either) and 409 `not-shareable`. A bare 404
-  where the journey itself reads is `not-built`.
+  `not-ended` and 409 `not-shareable`. A journey in the person's own space
+  shares the same way. A bare 404 where the journey itself reads is
+  `not-built`.
 
 The plan. A Chrome start with `--url` and a goal (not `--pr`, a saved
 journey or `--save`) may come back with a plan: `plan.steps`, each `{text,

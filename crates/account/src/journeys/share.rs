@@ -59,7 +59,6 @@ fn refused(code: &str, id: &str, door: &Door) -> Option<Stop> {
             let share_cmd = crate::next_step::command(&door.env, &format!("journeys share {id}"));
             Stop::Said("not-ended", format!("That journey hasn't ended yet. Share it once it has, with `{share_cmd}`."))
         }
-        "own-space" => Stop::Said("own-space", "Journeys in your own space have no share link. Only journeys in a workspace can be shared.".into()),
         "not-shareable" => Stop::Said("not-shareable", "Impeccable can't make or turn off a link for that journey right now. Use Share on its page in Impeccable.".into()),
         _ => return None,
     })

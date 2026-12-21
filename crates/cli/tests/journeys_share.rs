@@ -69,7 +69,6 @@ fn a_share_link_is_made_printed_and_turned_off() {
         (404, "no-outing", "No journey of yours has that id"),
         (403, "no-access", "GitHub doesn't let you write"),
         (409, "not-ended", "hasn't ended yet"),
-        (409, "own-space", "Journeys in your own space have no share link"),
         (409, "not-shareable", "Use Share on its page"),
     ] {
         answer(&fake, status, json!({ "error": code }));
