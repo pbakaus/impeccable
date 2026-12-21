@@ -770,6 +770,13 @@ fn what_a_journey_waits_on_is_answered_from_the_terminal() {
         let said = String::from_utf8_lossy(&out.stderr).to_string();
         assert!(!said.contains("Update") && !said.contains("personas"), "{code}: {said}");
     }
+    // An answer after the journey ended says it ended and why, as `ended`, never that it was answered already.
+    answer(&fake, "GET", ONE, 200, json!({ "id": "j1", "state": "failed", "error": "held-too-long", "device": "mobile", "outcome": null, "steps": [] }));
+    answer(&fake, "POST", ANSWER, 409, json!({ "error": "nothing-needed" }));
+    let out = run(&["journeys", "answer", "j1", "yes", "--json"]);
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("ended")), "{said}");
+    assert!(said.contains("ten minutes") && !said.contains("Already answered"), "{said}");
     // A yes or no names the question it answers by the `q` the read carried; a continue, or a need from an older
     // service with no `q`, is sent as before.
     let question = |q: Option<&str>| {

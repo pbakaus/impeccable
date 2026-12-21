@@ -202,9 +202,13 @@ pub(super) fn headline(
     let who = status.persona.as_ref().map(|(name, _)| name.as_str());
     let on = on_device(device);
     let steps = plural(outcome.get("steps").and_then(Value::as_u64).unwrap_or(0), "step");
-    let took = match outcome.get("ms").and_then(Value::as_u64) {
-        Some(ms) => format!("{steps} in {}", duration(ms)),
-        None => steps.clone(),
+    // The journey's own time, start to end, when the service sends both; the walk's alone counts no time spent waiting on
+    // the person, so a journey that waited says how much of it was walking.
+    let walked = outcome.get("ms").and_then(Value::as_u64);
+    let took = match (wall_ms(&status.raw), walked) {
+        (Some(all), Some(ms)) if all >= ms + 60_000 => format!("{steps} in {} ({} of it walking)", duration(all), duration(ms)),
+        (Some(ms), _) | (None, Some(ms)) => format!("{steps} in {}", duration(ms)),
+        (None, None) => steps.clone(),
     };
     // The first step the person said No to, as the journey's page names it.
     let said_no = status.steps.iter().find(|s| s.said_no).map(|s| s.n);
@@ -225,6 +229,12 @@ pub(super) fn headline(
         _ => format!("{}{on} stopped partway: {took}.", journey_of(who)),
     };
     (line, code == 0 && clean)
+}
+
+/// Start to end in ms, from the service's `startedAt` and `finishedAt`.
+fn wall_ms(raw: &Value) -> Option<u64> {
+    let at = |k: &str| raw[k].as_str().and_then(super::approve::unix);
+    u64::try_from(at("finishedAt")? - at("startedAt")?).ok().map(|s| s * 1000)
 }
 
 /// How a journey ended, as the result reads it.
