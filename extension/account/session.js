@@ -105,9 +105,11 @@ const WAITING_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const OUTCOMES = ['issues', 'done', 'stopped', 'failed', 'running'];
 /** A plan's id: a signed string the server reads back, bound to the persona, task and site it was made for. */
 export const PLAN_ID = /^[A-Za-z0-9._~+/=-]{1,4096}$/;
-/** A plan as the server answers it: `{ id, steps: [{ text, risky }], risky }`, or null. */
+/** What a step that can't be undone does, as the server says it: kept only when it is one of these. */
+const KINDS = ['delete', 'pay', 'send'];
+/** A plan as the server answers it: `{ id, steps: [{ text, risky, kind? }], risky }`, or null. */
 function planOf(plan) {
-  const steps = Array.isArray(plan?.steps) ? plan.steps.filter((s) => typeof s?.text === 'string' && s.text.trim()).slice(0, 12).map((s) => ({ text: s.text.slice(0, 200), risky: s.risky === true })) : [];
+  const steps = Array.isArray(plan?.steps) ? plan.steps.filter((s) => typeof s?.text === 'string' && s.text.trim()).slice(0, 12).map((s) => ({ text: s.text.slice(0, 200), risky: s.risky === true, ...(KINDS.includes(s.kind) ? { kind: s.kind } : {}) })) : [];
   if (typeof plan?.id !== 'string' || !PLAN_ID.test(plan.id) || steps.length === 0) return null;
   return { id: plan.id, steps, risky: plan.risky === true || steps.some((s) => s.risky) };
 }
