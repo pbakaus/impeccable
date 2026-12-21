@@ -1052,8 +1052,10 @@ describe('agent session', () => {
     try {
       assert.deepEqual(await link.startAgentJourney(block, undefined, () => true), { ok: false, why: 'url' });
       assert.deepEqual(await link.startAgentJourney(block, undefined, () => true, 'https://other.example'), { ok: false, why: 'url' });
-      assert.deepEqual(await link.startAgentJourney(block, undefined, () => true, SITE), { ok: true });
+      // The server's name for how the persona sees (`older-eyes`, persona-options.json) is taken, never dropped as unknown.
+      assert.deepEqual(await link.startAgentJourney(block, 'older-eyes', () => true, SITE), { ok: true });
       assert.equal(current().state, 'waiting');
+      assert.equal((await chrome.storage.session.get('handoff')).handoff?.sees, 'older');
       await chrome.storage.local.set({ agentSites: ['https://linear.app'] });
       for (const listener of listeners['storage-changed']) listener({ agentSites: { oldValue: [], newValue: ['https://linear.app'] } }, 'local');
       await turn();
