@@ -3874,6 +3874,15 @@ describe('walk worker', () => {
         }
         assert.deepEqual((await tried('mouse', { action: 'click', x: 1, y: 1 })).asked, ['send', true], `${label}: asked again`);
       }
+      // A click the server asks about is held up against its item too, before its question is put: another row's Delete
+      // is held, never asked about; its own row is asked and pressed; with no item (an older server) it is asked as
+      // before. A pay the server marked is held by its mark, though the button's own words say no pay.
+      const marked = (kind) => ({ ask: { kind, what: 'Remove Calathea' } });
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, item: 'Delete next to Calathea', ...marked('delete') }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'the server’s question, another row');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 11, y: 1, item: 'Delete next to Calathea', ...marked('delete') }, 'yes'), { asked: ['delete', false], told: [], done: true, pressed: true }, 'the server’s question, its own row');
+      await ops.writes({ open: false });
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, ...marked('delete') }), { asked: ['delete', false], told: [], done: 'Declined', pressed: false }, 'the server’s question, no item');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1, item: 'Add the Pothos to basket', ...marked('pay') }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'the server’s pay, by its mark');
       /** Starts the deed, lets `change` move the page once it is asked, says Yes: whether it was done, and pressed. */
       const yesAfter = async (op, req, change) => {
         const from = sent.length;
