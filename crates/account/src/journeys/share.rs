@@ -60,6 +60,11 @@ fn refused(code: &str, id: &str, door: &Door) -> Option<Stop> {
             Stop::Said("not-ended", format!("That journey hasn't ended yet. Share it once it has, with `{share_cmd}`."))
         }
         "not-shareable" => Stop::Said("not-shareable", "Impeccable can't make or turn off a link for that journey right now. Use Share on its page in Impeccable.".into()),
+        // Making a link is its own permission, off unless ticked at sign-in; turning one off never needs it.
+        "insufficient_scope" => {
+            let login_cmd = crate::next_step::command(&door.env, "login --force");
+            Stop::Said("insufficient_scope", format!("This sign-in isn't allowed to make share links. Run `{login_cmd}`, tick Share journeys publicly, then try again."))
+        }
         _ => return None,
     })
 }
