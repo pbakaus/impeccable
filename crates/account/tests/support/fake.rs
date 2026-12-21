@@ -128,6 +128,8 @@ pub struct Record {
     pub world_rolls: Vec<(String, Option<String>, Option<String>, bool)>,
     /// Each JSON body sent to an extra route ([`Fake::route`]), with its path.
     pub bodies: Vec<(String, serde_json::Value)>,
+    /// Each request to an extra route ([`Fake::route`]): its path and its query.
+    pub routed: Vec<(String, String)>,
     codes: HashMap<String, (String, String, String)>,
     grant_scopes: HashMap<u64, String>,
     live_refresh: HashSet<String>,
@@ -428,6 +430,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         if path.starts_with("/cli/") && !authorized {
             (401, vec![], vec![])
         } else {
+            record.lock().unwrap().routed.push((path.to_string(), query.to_string()));
             if let Ok(sent) = serde_json::from_slice(&body) {
                 record.lock().unwrap().bodies.push((path.to_string(), sent));
             }

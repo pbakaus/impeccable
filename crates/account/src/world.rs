@@ -897,7 +897,7 @@ mod tests {
             let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
             assert_eq!(
                 out,
-                format!("{rel} already exists, so nothing was written. To merge this world into it, run npx impeccable world kinpaku --print and fold its DESIGN.md into yours. If running unattended with no question tool to confirm replacing {rel}, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.\n"),
+                format!("{rel} already exists, so nothing was written. To merge this world into it, run npx impeccable@latest world kinpaku --print and fold its DESIGN.md into yours. If running unattended with no question tool to confirm replacing {rel}, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.\n"),
                 "{rel}"
             );
             assert!(root.join("DESIGN.md").symlink_metadata().is_err(), "{rel}");

@@ -102,6 +102,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
     }
+    crate::engine_cleanup::note_engine_change(io, verb);
     crate::engine_cleanup::consolidate_once(io, verb, rest);
     if verb == "context" {
         if let Err(message) = impeccable_context::taste::explicit_focus(rest) {
@@ -143,12 +144,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             0
         }
         "--version" | "-v" => {
-            // The installed skill's version, the number `npx impeccable update` moves;
-            // the npm shim answers --version itself, so this reaches direct runs only.
-            let cwd = io.cwd.to_string_lossy().into_owned();
-            let version = impeccable_context::context_cli::installed_skill_version(&io.env, &cwd)
-                .unwrap_or_else(|| format!("{VERSION}+engine"));
-            io.out(&format!("{version}\n"));
+            // The same line the npm shim prints: the release, then this engine. The
+            // release is the shim's, else the installed skill's; without either it
+            // is left out rather than guessed.
+            let release = crate::loop_connect::cli_version(io).map(|v| format!(" {v}")).unwrap_or_default();
+            io.out(&format!("impeccable{release} (engine {VERSION})\n"));
             0
         }
         // Launcher handshake: a cheap discriminator so the launchers can tell
