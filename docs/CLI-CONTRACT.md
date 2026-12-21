@@ -4226,6 +4226,13 @@ outcome with `stoppedEarly` adds a line that the persona stopped before
 trying the page. A cancelled journey with no replay names its page.
 
 - `journeys personas` lists the app's personas by slug, name and role.
+- `journeys personas create "<who they are>" [--device <size>]
+  [--disability <kind>]` makes one of the person's own personas from their
+  words, and `journeys personas remove <slug>` deletes one. Neither reads a
+  repository. When the name the words give is already one of theirs, the
+  service names the persona by another, and the command says which name was
+  taken. A one-word goal of `create` or `remove` is refused with the persona
+  command, never started as a journey.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
   lists the person's own journeys, newest first: id, when it started, who
@@ -4422,6 +4429,13 @@ Requests, all on the account service with the CLI grant:
 - `GET /cli/v1/personas?repo=<owner/name>&app=<key>` answers `{personas:
   [{slug, name, role, device?}]}`; `app` is required, and the refusals are
   those of `/cli/v1/workflows`.
+- `POST /cli/v1/personas` with `{description, requestId, device?,
+  disability?}` (scope `personas:write`) makes one of the person's own
+  personas and answers `{slug, persona: {name, role, situation?},
+  taken?}`; `taken` is the name of theirs the words gave, when the new one
+  goes by another. `POST /cli/v1/personas/<slug>/remove` answers
+  `{removed}`. Their refusals are `invalid`, `not-found`, `limit`, `quota`,
+  `not-pro`, `no-own-terms` and `not-enabled`; a failed draft is a 502.
 - `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
   device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
   `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.

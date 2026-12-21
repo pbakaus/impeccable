@@ -997,3 +997,37 @@ fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
         assert!(!said.contains("3 issues") && !said.contains("1 issue\n"), "{said}");
     }
 }
+
+#[test]
+fn personas_of_your_own_are_made_and_removed_outside_any_repository() {
+    // Catches: no way to make or remove a persona from the terminal, a create that sends anything but the person's
+    // words and choices, a name already taken changed with no word, and `journeys create` read as a goal called create.
+    let (fake, env) = signed_in("journeys-own-personas");
+    answer(&fake, "POST", "/cli/v1/personas", 200, json!({ "slug": "ruth", "persona": { "name": "Ruth", "role": "Retired teacher" }, "taken": "Gloria" }));
+    let out = impeccable(&env, &["journeys", "personas", "create", "Gloria again, a retired teacher", "--device", "phone", "--disability", "low-vision"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("already have a persona called Gloria, so this one is called Ruth") && said.contains("--as ruth"), "{said}");
+    let (path, sent) = fake.record.lock().unwrap().bodies.last().cloned().unwrap();
+    assert_eq!(path, "/cli/v1/personas");
+    assert_eq!([&sent["description"], &sent["device"], &sent["disability"]], [&json!("Gloria again, a retired teacher"), &json!("mobile"), &json!("low-vision")]);
+    assert!(sent["requestId"].as_str().is_some_and(|id| id.len() >= 8), "{sent}");
+
+    answer(&fake, "POST", "/cli/v1/personas/gloria/remove", 200, json!({ "removed": "gloria" }));
+    let out = impeccable(&env, &["journeys", "personas", "remove", "gloria", "--json"]).output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string()), (Some(0), json!({ "removed": "gloria" }).to_string()));
+    answer(&fake, "POST", "/cli/v1/personas/maya/remove", 404, json!({ "error": "not-found", "yours": ["ruth"] }));
+    let out = impeccable(&env, &["journeys", "personas", "remove", "maya"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.code() == Some(2) && said.contains("None of your own personas") && !said.contains("Update"), "{said}");
+
+    // Usage refusals send nothing: too short, two devices, an unknown disability, and `journeys create`.
+    let before = fake.hits("/cli/v1/personas");
+    for args in [&["journeys", "personas", "create", "Gloria"][..], &["journeys", "personas", "create", "Gloria, a teacher", "--device", "phone,tablet"], &["journeys", "personas", "create", "Gloria, a teacher", "--disability", "tired"], &["journeys", "create", "--url", "http://localhost:5173/"]] {
+        let out = impeccable(&env, args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    let out = impeccable(&env, &["journeys", "create", "--url", "http://localhost:5173/"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("journeys personas create"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!((fake.hits("/cli/v1/personas"), fake.hits(START)), (before, 0));
+}

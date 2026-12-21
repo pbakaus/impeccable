@@ -131,6 +131,11 @@ const USAGE: &str = "Usage:
   impeccable journeys answer <id> yes|no|continue [--json]
       answer what a journey is waiting on: its plan, a Yes or No, or
       continue once you have signed in yourself
+  impeccable journeys personas create \"who they are\" [--device <size>] [--disability <kind>] [--json]
+      make a persona of your own from a sentence or two: Impeccable writes
+      their card, and they take journeys on any site with --as <slug>
+  impeccable journeys personas remove <slug> [--json]
+      delete one of your own personas for good
 
 Options:
   --url <address>      where the journey starts, such as http://localhost:5173/todos
@@ -139,7 +144,9 @@ Options:
   --new                they arrive as someone new (default: someone who has been before)
   --device <size>      phone, tablet or desktop (default: the persona's own
                        device); several, such as phone,tablet, run one after
-                       another
+                       another. personas create takes one
+  --disability <kind>  personas create: low-vision, blind, colour-blind,
+                       motor, hearing, cognitive or dyslexia
   --plan <id>          start the plan an earlier run printed, steps that
                        can't be undone included (within 30 minutes)
   --no-wait-preview    with --pr, stop at once if the preview isn't ready
@@ -943,6 +950,8 @@ struct Args {
     plan: Option<String>,
     limit: Option<String>,
     before: Option<String>,
+    /// `--disability`: how a persona `personas create` makes lives with one.
+    disability: Option<String>,
     new: bool,
     no_wait_preview: bool,
     /// `--cloud`, kept so scripts that pass it still run; not in --help.
@@ -997,6 +1006,7 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--limit" => a.limit = Some(value),
             "--before" => a.before = Some(value),
             "--plan" => a.plan = Some(value),
+            "--disability" => a.disability = Some(value),
             _ => return None,
         }
     }
@@ -1847,6 +1857,95 @@ fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, S
     Ok(0)
 }
 
+/// The disabilities `personas create --disability` takes, as the service names them.
+const DISABILITIES: [&str; 7] = ["low-vision", "blind", "colour-blind", "motor", "hearing", "cognitive", "dyslexia"];
+
+/// `journeys personas create "<who they are>"` and `journeys personas remove
+/// <slug>`: one of the person's own personas, made or deleted. They are the
+/// person's, not an app's, so no repository is read.
+fn own_persona(a: &Args, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    let usage = |line: String| Stop::Usage(format!("{line}\n\n{USAGE}"));
+    let other = a.url.is_some() || a.pr.is_some() || a.persona.is_some() || a.save.is_some() || a.wait.is_some()
+        || a.repo.is_some() || a.app.is_some() || a.plan.is_some() || a.limit.is_some() || a.before.is_some()
+        || a.new || a.no_wait_preview || a.cloud || a.detach || a.steps;
+    let cmd = |sub: &str| crate::next_step::command(&io.env, sub);
+    match (a.words[1].as_str(), &a.words[2..]) {
+        ("create", words) if !words.is_empty() && !other => {
+            let description = words.join(" ").trim().to_string();
+            if !(8..=1500).contains(&description.chars().count()) || description.chars().any(char::is_control) {
+                return Err(usage("Describe them in 8 to 1500 characters of plain text, such as \"Gloria, a retired teacher who shops on a tablet\".".into()));
+            }
+            let device = match parse_devices(&a.devices) {
+                Some(d) if d.len() <= 1 => d.into_iter().next(),
+                _ => return Err(usage("--device takes one of phone, tablet or desktop.".into())),
+            };
+            if a.disability.as_deref().is_some_and(|d| !DISABILITIES.contains(&d)) {
+                return Err(usage(format!("--disability takes one of {}.", DISABILITIES.join(", "))));
+            }
+            let mut body = json!({ "description": description, "requestId": crate::oauth::random_b64(16) });
+            if let Some(device) = device {
+                body["device"] = device.into();
+            }
+            if let Some(disability) = &a.disability {
+                body["disability"] = disability.clone().into();
+            }
+            let mut door = Door::open(io)?;
+            // Impeccable writes the card with a model, which can take most of half a minute.
+            door.within(Duration::from_secs(60));
+            let answer = door.post(PERSONAS, body).map_err(|stop| own_refused(stop, true, &io.env))?;
+            let (Some(slug), Some(name)) = (answer["slug"].as_str(), answer["persona"]["name"].as_str()) else {
+                return Err(Stop::Outdated);
+            };
+            if say.json {
+                say.out(io, &answer.to_string());
+                return Ok(0);
+            }
+            if let Some(taken) = answer["taken"].as_str() {
+                let (taken, name) = (plain(taken), plain(name));
+                let remove = cmd("journeys personas remove <slug>");
+                say.out(io, &format!("You already have a persona called {taken}, so this one is called {name}. To use the name {taken}, remove the other one with `{remove}` first."));
+            }
+            let role = answer["persona"]["role"].as_str().filter(|r| !r.is_empty()).map_or(String::new(), |r| format!(", {}", plain(r)));
+            say.out(io, &format!("Made {}{role}.", plain(name)));
+            say.out(io, &say.dim(&format!("Send them on a journey with --as {}.", plain(slug))));
+            Ok(0)
+        }
+        ("remove", [slug]) if !other && a.devices.is_empty() && a.disability.is_none() => {
+            if !is_slug(slug) {
+                return Err(usage(format!("Name the persona by its slug, as `{}` lists it.", cmd("journeys personas"))));
+            }
+            let mut door = Door::open(io)?;
+            let answer = door.post(&format!("{PERSONAS}/{slug}/remove"), json!({})).map_err(|stop| own_refused(stop, false, &io.env))?;
+            if say.json {
+                say.out(io, &answer.to_string());
+            } else {
+                say.out(io, &format!("Removed {slug}."));
+            }
+            Ok(0)
+        }
+        ("create", _) => Err(usage(format!("Say who they are in quotes, such as `{}`. It takes only --device, --disability and --json.", cmd("journeys personas create \"Gloria, a retired teacher who shops on a tablet\"")))),
+        ("remove", _) => Err(usage(format!("Name one persona of your own by its slug, such as `{}`. It takes only --json.", cmd("journeys personas remove gloria")))),
+        _ => Err(Stop::Usage(USAGE.into())),
+    }
+}
+
+/// A refusal of `personas create` or `remove`, in its own words: the service's
+/// code for the persona, never a journey's line for it.
+fn own_refused(stop: Stop, create: bool, env: &HashMap<String, String>) -> Stop {
+    let Stop::Refusal(code) = &stop else { return stop };
+    let cmd = |sub: &str| crate::next_step::command(env, sub);
+    let (code, line): (&'static str, String) = match code.as_str() {
+        "invalid" if create => ("invalid", "Describe them in 8 to 1500 characters of plain text.".into()),
+        "invalid" => ("invalid", "Only your own personas can be removed, not Impeccable's.".into()),
+        "not-found" => ("not-found", format!("None of your own personas has that slug. See them with `{}`.", cmd("journeys personas"))),
+        "limit" => ("limit", format!("You have as many personas of your own as there can be. Remove one with `{}` first.", cmd("journeys personas remove <slug>"))),
+        "quota" => ("quota", "That's a lot of personas for now. Try again later.".into()),
+        "not-pro" | "no-access" => ("not-pro", "Personas of your own aren't on for this account.".into()),
+        _ => return stop,
+    };
+    Stop::Said(code, line)
+}
+
 /// `journeys saved`: the app's saved journeys.
 fn saved(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     let query: String = url::form_urlencoded::Serializer::new(String::new())
@@ -1958,7 +2057,8 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         || a.new
         || a.plan.is_some()
         || a.no_wait_preview
-        || a.cloud;
+        || a.cloud
+        || a.disability.is_some();
     if (a.limit.is_some() || a.before.is_some()) && sub != Some("list") {
         return Err(usage("--limit and --before go with `journeys list`.".into()));
     }
@@ -2063,6 +2163,7 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             let page = find::Page { repo: repo.as_deref(), pr, limit, before: a.before.as_deref() };
             return find::list(&mut door, page, say, io);
         }
+        Some("personas") if a.words.len() > 1 => return own_persona(a, say, io),
         Some(_) => {
             if a.words.len() != 1 || starts || a.wait.is_some() {
                 return Err(Stop::Usage(USAGE.into()));
@@ -2076,6 +2177,12 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             };
             let line = if target.is_empty() {
                 Some("Name a saved journey, or say what to try in quotes.".to_string())
+            } else if matches!(target.as_str(), "create" | "remove") {
+                // Never a journey called "create": the person meant a persona.
+                let cmd = crate::next_step::command(&io.env, &format!("journeys personas {target}"));
+                Some(format!("To {target} a persona, run `{cmd}`."))
+            } else if a.disability.is_some() {
+                Some("--disability goes with `journeys personas create`.".into())
             } else if a.url.is_some() == a.pr.is_some() {
                 Some("Give exactly one of --url <address> or --pr <number>.".into())
             } else if pr == Some(None) {
