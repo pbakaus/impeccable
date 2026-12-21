@@ -238,6 +238,9 @@ pub(super) fn headline(
             // Called off or failed is the run's ending, not the persona's: the web keeps those apart from its four words,
             // so these name who took it and say what happened to the run.
             (_, "cancelled", _) => format!("{}{on} was cancelled after {steps}.", journey_of(who)),
+            (_, "failed", _) if status.steps.is_empty() && super::never_began(&status.raw) => {
+                format!("{}{on} didn't start.", journey_of(who))
+            }
             _ => format!("{}{on} stopped partway: {took}.", journey_of(who)),
         },
     };

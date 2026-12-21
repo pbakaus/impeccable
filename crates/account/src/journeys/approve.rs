@@ -518,8 +518,10 @@ fn send(door: &mut Door, id: &str, body: &Value, left: Duration) -> Result<Value
 
 /// One line on whether the person's Chrome is there, from `chrome` (or the
 /// start answer's older `extension`); `None` when the service sent neither.
-/// Not connected and never seen is no extension set up; seen before, Chrome
-/// is closed.
+/// Not connected with no extension signed in is no extension set up; signed
+/// in and seen before, the extension hasn't checked in lately, which may be
+/// Chrome closed, the extension off or removed, or signed in with another
+/// account.
 pub(super) fn chrome_line(v: &Value) -> Option<String> {
     let (connected, seen, grants) = match v.get("chrome").filter(|c| c.is_object()) {
         Some(c) => (c["connected"].as_bool()?, c["seenAt"].as_str(), c["grants"].as_bool()),
@@ -535,16 +537,20 @@ pub(super) fn chrome_line(v: &Value) -> Option<String> {
         (true, _) if seen.is_empty() => "Chrome is connected.".into(),
         (true, _) => format!("Chrome is connected, {seen}."),
         (false, _) if missing => super::NO_EXTENSION.into(),
-        (false, _) => "Your Chrome isn't open, so the journey can't begin. Open Chrome and it begins on its own. This waits five minutes.".into(),
+        (false, _) => format!(
+            "Your Impeccable extension hasn't checked in from Chrome lately{}, so the journey can't begin yet. Open Chrome, and check Impeccable is installed and on at chrome://extensions and signed in with this same account. Then it begins on its own. This waits five minutes.",
+            if seen.is_empty() { String::new() } else { format!(" ({seen})") }
+        ),
     })
 }
 
-/// Whether no Impeccable extension has ever checked in for this account: not
-/// connected and never seen (the service keeps when it was last seen), or,
-/// from an older service, not signed in.
+/// Whether no Impeccable extension is signed in for this account: not
+/// connected and either never seen (the service keeps when it was last seen)
+/// or sent `install` (the service's word that none is signed in now, as
+/// after a sign-out), or, from an older service, not signed in.
 pub(super) fn no_extension(v: &Value) -> bool {
     match v.get("chrome").filter(|c| c.is_object()) {
-        Some(c) => c["connected"] == false && !c["seenAt"].is_string(),
+        Some(c) => c["connected"] == false && (!c["seenAt"].is_string() || v["install"].is_string()),
         None => v.get("extension").is_some_and(|e| e.is_object() && e["signedIn"] != true),
     }
 }
@@ -553,7 +559,7 @@ pub(super) fn no_extension(v: &Value) -> bool {
 pub(super) fn why_line(why: &str) -> Option<String> {
     Some(match why {
         "no-extension" => super::NO_EXTENSION,
-        "extension-offline" => super::CHROME_CLOSED,
+        "extension-offline" => super::EXTENSION_QUIET,
         // An extension that asks about the site in Chrome: one too old for a journey asked for from here.
         "site-not-allowed" => super::OLD_EXTENSION,
         "not-picked-up" => HAD_IT,
@@ -572,8 +578,8 @@ pub(super) fn gave_up_line(v: &Value) -> Option<String> {
     Some(match (chrome["connected"] == true, chrome["grants"] == false) {
         (true, true) => super::OLD_EXTENSION,
         (true, false) => HAD_IT,
-        (false, _) if chrome["seenAt"].is_string() => super::CHROME_CLOSED,
-        (false, _) => super::NO_EXTENSION,
+        (false, _) if no_extension(v) => super::NO_EXTENSION,
+        (false, _) => super::EXTENSION_QUIET,
     }.into())
 }
 
