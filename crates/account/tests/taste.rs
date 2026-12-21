@@ -211,7 +211,7 @@ fn notes_hash_stably_report_outcomes_and_validate_before_sending() {
     fake.route("POST", "/cli/v1/taste/calls", 403, vec![], "{}");
     let (mut io, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
     assert_eq!(taste::run(&base, &mut io), 1);
-    assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("impeccable login"));
+    assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("npx impeccable@latest login"));
     let mut long = base.clone(); long[2] = "x".repeat(201);
     let before = fake.record.lock().unwrap().taste_calls.len();
     let (mut io, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
@@ -221,7 +221,7 @@ fn notes_hash_stably_report_outcomes_and_validate_before_sending() {
     impeccable_account::logout(&io.env).unwrap();
     let (mut io, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
     assert_eq!(taste::run(&base, &mut io), 1);
-    assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("impeccable login"));
+    assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("npx impeccable@latest login"));
 }
 
 
@@ -290,7 +290,7 @@ fn foreground_reads_revalidate_print_rules_say_and_rev_and_report_unchanged() {
     impeccable_account::logout(&io.env).unwrap();
     let (mut read_io, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
     assert_eq!(taste::run(&[], &mut read_io), 1);
-    assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("impeccable login"));
+    assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("npx impeccable@latest login"));
     let (mut read_io, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
     assert_eq!(taste::run(&["--focus=bad".into()], &mut read_io), 1);
     assert!(String::from_utf8_lossy(&cap.stderr.borrow()).contains("web, slides or motion"));

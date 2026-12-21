@@ -301,6 +301,18 @@ describe('account session', () => {
     assert.notEqual(keys[2], keys[0], 'a second request reused the first one\'s key');
   });
 
+  // Catches the server's time left dropped on the way in, or one taken that no deadline could be.
+  it('reads the time left the server sends with a waiting journey and with the answer it polls, only as a count of ms', async () => {
+    const { session, server, open } = harness({ grant: kept() });
+    const row = (id, left) => ({ id, page: `https://app.impeccable.style/app/acme/outings/${id}`, persona: 'Dana', site: 'shop.example.com', task: 'Buy a mug.', url: 'https://shop.example.com/', left });
+    server[`${ISSUER}/extension/v1/waiting?auto=1&grants=1&q=1`] = () => json(200, { journeys: [row('o7', 240_000), row('o8', -5), row('o9', '240000')] });
+    const answers = [json(200, { answer: null, left: 180_000 }), json(200, { answer: null, left: 'soon' })];
+    server[`${ISSUER}/extension/v1/journeys/o7/answer`] = () => answers.shift();
+    const ask = async (call) => { const answer = call(); for (let i = 0; i < 4; i++) { await settle(); open(); } return answer; };
+    const listed = await ask(() => session.waiting({ auto: true }));
+    assert.deepEqual([listed.map((j) => j.left ?? null), await ask(() => session.answer('o7')), await ask(() => session.answer('o7'))], [[240_000, null, null], { ok: true, answer: null, left: 180_000 }, { ok: true, answer: null }]);
+  });
+
   // Remote approvals: the person's grant on a waiting journey, and their Yes/No, given where the journey was started.
   it('reads a waiting journey’s grant only as once or always for a site, and the Yes or No given where it was started', async () => {
     const { session, server, open } = harness({ grant: kept() });
@@ -1011,6 +1023,20 @@ describe('account worker', () => {
     }
   });
 
+  // Catches the side panel losing what a step that can't be undone does: it could then show only a mark.
+  it('keeps what a risky plan step does, and only a kind it knows', async () => {
+    await loaded;
+    const served = globalThis.fetch;
+    const steps = [{ text: 'Pay for it', risky: true, kind: 'pay' }, { text: 'Delete it', risky: true, kind: 'drop-tables' }, { text: 'Look', risky: false }];
+    globalThis.fetch = async (url, init = {}) => (String(url).startsWith(`${ISSUER}/extension/v1/walks/plan`) ? json(200, { plan: { id: 'plan_0123456789abcdef', risky: true, steps } }) : served(url, init));
+    try {
+      const planned = await ask({ account: 'plan', persona: { preset: 'ines' }, task: 'Buy the cheapest one.', tabId: 7 }, fromPanel);
+      assert.deepEqual(planned.plan.steps.map((s) => s.kind), ['pay', undefined, undefined], JSON.stringify(planned));
+    } finally {
+      globalThis.fetch = served;
+    }
+  });
+
   // Making a persona: each answer the server gives, as the popup (or the side panel's empty home) hears it.
   const PERSONA = { name: 'Rosa', role: 'A night-shift nurse', slug: 'rosa', mine: true };
   const create = (description, sender = fromPopup) => ask({ account: 'create', description }, sender);
@@ -1381,7 +1407,7 @@ describe('agent journeys that start on their own', async () => {
       session, chrome, issuer,
       auto: auto ? {
         busy: async () => h.busy, sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, start: async (j, still, once) => { starts.push([j.id, typeof still]); onces.push(once ?? null); return start; },
-        ask: (origin) => new Promise((answer) => { panel.push({ origin, answer }); }), withdraw: () => { h.withdrawn += 1; for (const asked of panel) asked.answer('void'); },
+        ask: (origin, left) => new Promise((answer) => { panel.push({ origin, answer, ...(left ? { left } : {}) }); }), withdraw: () => { h.withdrawn += 1; for (const asked of panel) asked.answer('void'); },
       } : null,
     });
     return Object.assign(h, { agent, tabs, starts, onces, asks, declines, allowed, waitedWith, panel, listed });
@@ -1406,6 +1432,14 @@ describe('agent journeys that start on their own', async () => {
     h.listed.splice(0, 1, { ...journey('http://localhost:3000/menu'), id: NEXT });
     await h.agent.checkIn();
     assert.deepEqual([h.starts.map(([id]) => id), h.panel.length], [[ID, NEXT], 1]);
+  });
+
+  // Catches the side panel's question about a waiting journey showing no time left when the server sent one.
+  it('asks about a waiting journey’s site with the time Chrome has left to begin it', async () => {
+    const h = harness();
+    h.listed.splice(0, 1, { ...h.listed[0], left: 120_000 });
+    await h.agent.checkIn();
+    assert.deepEqual(h.panel.map((p) => p.left), [120_000]);
   });
 
   // Allowed since it was shown (Always allow on the agent's own question, say): it starts at the next check-in.
@@ -1630,6 +1664,19 @@ describe('agent journeys that start on their own', async () => {
       assert.ok(waits.every((ms) => ms === ANSWER_EVERY_MS));
     });
   }
+
+  // Catches the time left the server says while a question or a sign-in stands never reaching the side panel.
+  it('passes on the time left the server says while it polls for an answer or a continue', async () => {
+    const { answersFor, continuesFor } = await import('../extension/account/waiting.js');
+    const replies = [{ ok: true, answer: null, left: 200_000 }, { ok: true, answer: null }, given('yes'), { ok: true, answer: null, left: 400_000 }, carried('t2')];
+    const session = { answer: async () => replies.shift() };
+    const chrome = { storage: { session: { get: async (key) => ({ [key]: PAGE_START }) } } };
+    const heard = [];
+    const at = { session, chrome, issuer: () => 'https://api.impeccable.style', wait: async () => {} };
+    const said = await answersFor(at)(ASK, () => true, (ms) => heard.push(ms));
+    const carriedOn = await continuesFor(at)(() => true, null, (ms) => heard.push(ms));
+    assert.deepEqual([said, carriedOn, heard], ['yes', 't2', [200_000, 400_000]]);
+  });
 
   it('checks in not at all in a build that can neither start nor ask about one', async () => {
     const h = harness({ auto: false, sites: ['http://localhost:3000'] });

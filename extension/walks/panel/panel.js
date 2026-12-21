@@ -13,6 +13,7 @@ import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
 import { BARS, listen, meter, speechCtor } from './voice.js';
 import { isLoopback } from '../guard.js';
+import OPTIONS from '../persona-options.json' with { type: 'json' };
 
 const params = new URLSearchParams(location.search);
 const sitePrompt = params.get('prompt') === 'site';
@@ -56,7 +57,7 @@ Object.assign(pre, { apps: undefined, modal: false, app: null, appsOpen: false, 
 /** Make a persona's own device and disability (`none`, or one of COPY.make.disabilities). */
 Object.assign(pre, { device: 'desktop', disability: 'none' });
 /** Each disability's icon. */
-const NEEDS = { none: 'person', 'low-vision': 'glasses', blind: 'blind', 'colour-blind': 'palette' };
+const NEEDS = { none: 'person', 'low-vision': 'glasses', blind: 'blind', 'colour-blind': 'palette', motor: 'hand', hearing: 'ear', cognitive: 'steps', dyslexia: 'text' };
 /** The widths a journey may run at (driver.js `DEVICES`, desktop the tab as it is); the last one picked is kept (`walkWidth`). */
 const WIDTHS = ['desktop', 'tablet', 'phone'];
 /** How the persona may see the page (../sight.js), each with its icon; a persona's card names its own (`sees`). */
@@ -151,6 +152,10 @@ const ICONS = {
   palette: ['M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H16a5 5 0 0 0 5-5c0-4-4-7.2-9-7.2z', 'M7.5 11.5v.1M10 7.5v.1M14.5 7.5v.1M17 11v.1'],
   blind: ['M3 3l18 18', 'M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.6 3.5', 'M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7c1.9 0 3.6-.6 5-1.5', 'M9.9 9.9a3 3 0 0 0 4.2 4.2'],
   person: ['M12 5.5a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2z', 'M5 8l7 1.5L19 8', 'M12 9.5V14l-3 7M12 14l3 7'],
+  hand: ['M8 13V5.5a1.5 1.5 0 0 1 3 0V11', 'M11 10V4.5a1.5 1.5 0 0 1 3 0V11', 'M14 10.5V6a1.5 1.5 0 0 1 3 0v7.5c0 4-2.5 7-6.5 7-2.6 0-4.3-1.4-5.6-3.6L3.6 13.5a1.5 1.5 0 0 1 2.6-1.5L8 14'],
+  ear: ['M7 9a5 5 0 0 1 10 0c0 3-2.5 4-3 6.5-.4 2.2-1.6 4-3.8 4-1.7 0-2.9-1.2-3.2-2.7', 'M10 9a2 2 0 0 1 4 0c0 1.2-1 1.8-1.5 2.6'],
+  steps: ['M5 6h3M5 12h3M5 18h3', 'M11 6h8M11 12h8M11 18h8'],
+  text: ['M3 19l4.5-13h1L13 19', 'M4.8 14h6.4', 'M15 12.5a2.5 2.5 0 0 1 5 0V19', 'M20 15.5c-3.5 0-5.5.8-5.5 2s1 1.6 2 1.6c2 0 3.5-1.2 3.5-3.1'],
   plus: ['M12 5v14M5 12h14'],
   left: ['M15 5l-7 7 7 7'],
   close: ['M6 6l12 12M18 6L6 18'],
@@ -1235,7 +1240,7 @@ function devices() {
 }
 function needs() {
   const chosen = pre.disability;
-  return el('div', { class: 'chips', role: 'group', 'aria-labelledby': 'needs-h' }, Object.entries(COPY.make.disabilities).map(([key, [name, line]]) => el('button', {
+  return el('div', { class: 'chips', role: 'group', 'aria-labelledby': 'needs-h' }, ['none', ...OPTIONS.disabilities].map((key) => [key, ...COPY.make.disabilities[key]]).map(([key, name, line]) => el('button', {
     type: 'button', 'data-act': `need-${key}`, 'aria-pressed': key === chosen ? 'true' : 'false', title: line || undefined, 'aria-describedby': line ? `need-${key}-line` : undefined, disabled: pre.making,
     onclick: () => { pre.disability = key === chosen ? 'none' : key; render(); },
     // What it means, read out after the name, and shown under the chips while it has keyboard focus: hidden from the
@@ -1655,7 +1660,7 @@ function planned() {
     el('q', { class: 'task', text: pre.task }),
     COPY.plan.at[pre.width] ? el('p', { class: 'task at', 'data-width': pre.runAt ?? pre.width }, icon(pre.runAt ?? pre.width), pre.runAt === 'desktop' ? COPY.plan.atDesktop : COPY.plan.at[pre.width]) : null,
     pre.sees !== 'normal' ? el('p', { class: 'task at', 'data-sees': pre.sees }, icon(SIGHTS[pre.sees]), COPY.home.sees[pre.sees]) : null,
-    el('ul', { class: 'plan' }, pre.plan.steps.map((line) => el('li', { class: line.risky ? 'risky' : '', 'data-risky': line.risky ? 'yes' : undefined }, el('i', { text: line.risky ? '!' : '' }), el('span', { text: line.text })))),
+    el('ul', { class: 'plan' }, pre.plan.steps.map((line) => el('li', { class: line.risky ? 'risky' : '', 'data-risky': line.risky ? 'yes' : undefined, 'data-kind': line.risky ? line.kind : undefined }, el('i', { text: line.risky ? '!' : '' }), el('span', {}, line.text, line.risky ? el('small', { class: 'undone', text: COPY.plan.undone(line.kind) }) : null)))),
     el('span', { class: 'grow' }),
     pre.note ? el('p', { class: 'err', role: 'alert', text: pre.note }) : null,
     pre.plan.risky ? el('p', { class: 'confirm', 'data-confirm': true }, el('i', { text: '!' }), COPY.plan.risky) : null,
@@ -1674,14 +1679,21 @@ function question() {
     return el('div', { class: 'ask', role: 'alertdialog', 'aria-label': COPY.ask.site(name(), view.ask.what), 'data-kind': 'site' },
       el('p', { class: 'ask-what', text: COPY.ask.site(name(), view.ask.what) }),
       el('div', { class: 'pair' }, button('once', COPY.ask.once), button('always', COPY.ask.always, 'gold')),
-      button('no', COPY.ask.notNow, 'ghost'));
+      button('no', COPY.ask.notNow, 'ghost'), timeLeft(view.ask.until));
   }
   const line = view.ask.kind === 'go' ? COPY.ask.go(name(), view.ask.what) : view.ask.what;
   return el('div', { class: 'ask', role: 'alertdialog', 'aria-label': COPY.ask.title, 'data-kind': view.ask.kind },
     el('p', { class: 'ask-what', text: line }),
+    view.ask.kind === 'go' ? null : el('p', { class: 'undone', text: COPY.plan.undone(view.ask.kind) }),
     el('div', { class: 'pair' }, button('no', COPY.ask.no), button('yes', COPY.ask.yes, 'gold')),
+    timeLeft(view.ask.until),
   );
 }
+/** The time left until `until`, from the deadline the server or the walk set; nothing without one, or once it's past. */
+const timeLeft = (until) => (Number.isFinite(until) && until > Date.now() ? el('p', { class: 'ask-left', 'data-act': 'ask-left', text: COPY.ask.left(until - Date.now()) }) : null);
+/** While a question or a sign-in with a deadline stands, the panel draws again every so often so its time left counts down. */
+let askTick = null;
+const tickAsk = () => { if (askTick === null && (Number.isFinite(view.ask?.until) || Number.isFinite(view.heldUntil))) askTick = setTimeout(() => { askTick = null; render(); }, 15_000); };
 
 /** A walk that paused itself (a sign-in) or was held goes on only by the person's word. */
 function held() {
@@ -1691,7 +1703,7 @@ function held() {
     const go = view.held === 'sign-in' ? COPY.controls.signedIn : COPY.controls.resume;
     return el('div', { class: 'held' }, el('p', { class: 'status', role: 'status', text: view.held === 'sign-in' ? (view.pictured ? COPY.signInPictured : COPY.signIn) : COPY.paused.line(name()) }),
       view.withheld ? el('p', { class: 'status', role: 'status', 'data-hint': 'stop-and-restart', text: COPY.signInHeld }) : null,
-      why(go), button('resume', go, 'gold'));
+      why(go), button('resume', go, 'gold'), view.held === 'sign-in' ? timeLeft(view.heldUntil) : null);
   }
   if (view.state === 'takeover') return el('div', { class: 'held' }, el('p', { class: 'status', role: 'status', text: COPY.takeover.line(name()) }), why(COPY.controls.handback), button('handback', COPY.controls.handback, 'gold'));
   return null;
@@ -1762,7 +1774,7 @@ function ease(list, was) {
 
 /* ------------------------------ the end ------------------------------ */
 
-/** What the walk found: the server's count once it finished, else the issues its steps showed. */
+/** What the walk found: the server's issues once it finished (never why it stopped), else the issues its steps showed. */
 const found = () => (view.outcome ? view.outcome.issues.length : view.steps.filter((step) => step.issue).length);
 const resultsUrl = () => view.outcome?.replayUrl ?? walkUrl;
 
@@ -1791,8 +1803,10 @@ function end() {
   // here instead of a link to a page that would ask it to sign in.
   const noApp = account?.noApp === true;
   const link = noApp ? null : resultsUrl();
-  const listed = noApp && view.outcome?.issues?.length
-    ? el('ol', { class: 'end-issues', 'aria-label': COPY.end.issues(name()) }, view.outcome.issues.map((issue) => el('li', {}, el('b', { text: issue.what }), issue.said ? el('span', { text: ` ${issue.said}` }) : null)))
+  // Why it stopped leads the list, as it was said; it is never counted among the issues.
+  const ranInto = view.outcome ? [view.outcome.stop, ...view.outcome.issues].filter(Boolean) : [];
+  const listed = noApp && ranInto.length
+    ? el('ol', { class: 'end-issues', 'aria-label': COPY.end.issues(name()) }, ranInto.map((issue) => el('li', {}, el('b', { text: issue.what }), issue.said ? el('span', { text: ` ${issue.said}` }) : null)))
     : null;
   const reason = state === 'failed' ? view.failure?.reason ?? 'connection' : null;
   const why = reason ? (typeof COPY.failed[reason] === 'function' ? COPY.failed[reason](view.site, name()) : COPY.failed[reason]) : null;
@@ -2306,6 +2320,7 @@ function render() {
   // The moment's time runs from when it is first drawn; a stand-in holds it.
   // Back to no Pro (a Scan walk over) within Get Pro's ten minutes: asked again, as before.
   if (shown === 'not-pro' && !proTimer && Date.now() < proUntil) proAgain();
+  tickAsk();
   if (shown === 'connected' && !connectedFor && !stubbed) connectedFor = setTimeout(() => { pre.connected = false; connectedFor = null; render(); }, CONNECTED_MS);
   const focused = document.activeElement?.getAttribute?.('data-act');
   // The task box keeps its caret across a redraw, as anything else focused keeps its focus.
