@@ -2013,7 +2013,7 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             let id = match (id, link) {
                 (Some(id), _) => id,
                 (None, link) => match find::lookup(&mut door, link.map_or("", String::as_str))? {
-                    find::Found::Shared(read) => return Ok(find::shared(&read, say, io)),
+                    find::Found::Shared(read) => return Ok(report::shared(&read, &door.account.issuer, say, io)),
                     find::Found::Id(id) => id,
                 },
             };

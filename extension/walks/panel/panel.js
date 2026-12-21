@@ -1762,7 +1762,7 @@ function ease(list, was) {
 
 /* ------------------------------ the end ------------------------------ */
 
-/** What the walk found: the server's count once it finished, else the issues its steps showed. */
+/** What the walk found: the server's issues once it finished (never why it stopped), else the issues its steps showed. */
 const found = () => (view.outcome ? view.outcome.issues.length : view.steps.filter((step) => step.issue).length);
 const resultsUrl = () => view.outcome?.replayUrl ?? walkUrl;
 
@@ -1798,8 +1798,10 @@ function end() {
   // here instead of a link to a page that would ask it to sign in.
   const noApp = account?.noApp === true;
   const link = noApp ? null : resultsUrl();
-  const listed = noApp && view.outcome?.issues?.length
-    ? el('ol', { class: 'end-issues', 'aria-label': COPY.end.issues(name()) }, view.outcome.issues.map((issue) => el('li', {}, el('b', { text: issue.what }), issue.said ? el('span', { text: ` ${issue.said}` }) : null)))
+  // Why it stopped leads the list, as it was said; it is never counted among the issues.
+  const ranInto = view.outcome ? [view.outcome.stop, ...view.outcome.issues].filter(Boolean) : [];
+  const listed = noApp && ranInto.length
+    ? el('ol', { class: 'end-issues', 'aria-label': COPY.end.issues(name()) }, ranInto.map((issue) => el('li', {}, el('b', { text: issue.what }), issue.said ? el('span', { text: ` ${issue.said}` }) : null)))
     : null;
   const reason = state === 'failed' ? view.failure?.reason ?? 'connection' : null;
   const why = reason ? (typeof COPY.failed[reason] === 'function' ? COPY.failed[reason](view.site, name()) : COPY.failed[reason]) : null;
