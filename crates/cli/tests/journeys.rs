@@ -997,3 +997,27 @@ fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
         assert!(!said.contains("3 issues") && !said.contains("1 issue\n"), "{said}");
     }
 }
+
+#[test]
+fn a_steps_picture_is_saved_with_the_login_and_a_missing_one_is_named() {
+    // Catches: the picture fetched without the login (the fake answers a /cli/ route only to a signed request), the
+    // file not written where it says, or a journey with no such step read as journeys being off.
+    let (fake, env) = signed_in("journeys-still");
+    fake.route("GET", "/cli/v1/journeys/j1/stills/2", 200, vec![("content-type", "image/webp".into())], b"RIFF-webp".to_vec());
+    let out = impeccable(&env, &["journeys", "still", "j1", "2", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let v = stdout_json(&out);
+    let file = v["file"].as_str().unwrap();
+    assert_eq!((&v["id"], &v["step"], file.ends_with("impeccable-journey-j1-step-2.webp")), (&json!("j1"), &json!(2), true));
+    assert_eq!(std::fs::read(file).unwrap(), b"RIFF-webp");
+    let _ = std::fs::remove_file(file);
+
+    answer(&fake, "GET", "/cli/v1/journeys/j1/stills/9", 404, json!({ "error": "no-outing" }));
+    let out = impeccable(&env, &["journeys", "still", "j1", "9", "--json"]).output().unwrap();
+    assert_eq!((out.status.code(), stdout_json(&out)), (Some(2), json!({ "error": "no-still", "id": "j1" })));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no picture for step 9"));
+
+    let out = impeccable(&env, &["journeys", "still", "j1"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(fake.hits("/cli/v1/journeys/j1/stills/9"), 1);
+}

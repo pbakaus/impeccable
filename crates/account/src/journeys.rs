@@ -48,6 +48,8 @@ const MAX_GOAL: usize = 2000;
 const MAX_URL: usize = 2048;
 /// Characters of a persona's answer the result prints.
 const MAX_ANSWER: usize = 600;
+/// The largest still `journeys still` takes.
+const MAX_STILL: u64 = 5 * 1024 * 1024;
 
 const POLL: Duration = Duration::from_secs(1);
 /// How long a journey is watched before the command stops watching.
@@ -131,6 +133,9 @@ const USAGE: &str = "Usage:
   impeccable journeys answer <id> yes|no|continue [--json]
       answer what a journey is waiting on: its plan, a Yes or No, or
       continue once you have signed in yourself
+  impeccable journeys still <id> <step> [--json]
+      save a step's picture to a file and print where; its link on the
+      journey's page needs a web sign-in, this uses your login
 
 Options:
   --url <address>      where the journey starts, such as http://localhost:5173/todos
@@ -873,6 +878,14 @@ impl Door {
             SessionError::Busy(_) | SessionError::Local(_) if Instant::now() >= by => Stop::Unreachable,
             e => stop_of(e, &self.env),
         })
+    }
+
+    /// A picture: its bytes, at most `max`, and its content type.
+    fn bytes(&mut self, path: &str, max: u64) -> Result<(Vec<u8>, Option<String>), Stop> {
+        let url = format!("{}{path}", self.account.issuer);
+        self.session
+            .call(|client, token| client.get_bytes(&url, token, Some("content-type"), max))
+            .map_err(|e| stop_of(e, &self.env))
     }
 
     fn post(&mut self, path: &str, body: Value) -> Result<Value, Stop> {
@@ -1816,6 +1829,35 @@ fn stop(id: &str, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> 
     Ok(0)
 }
 
+/// `journeys still`: one step's picture, read with this login and saved where
+/// an agent can open it. A still's link on the journey's page needs a web
+/// sign-in, which an agent in a terminal does not have.
+fn still(id: &str, step: u32, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    let (bytes, kind) = door.bytes(&format!("{JOURNEYS}/{id}/stills/{step}"), MAX_STILL).map_err(|stop| match stop {
+        // A journey that isn't theirs, a step it never had, and a service from before stills all answer 404.
+        Stop::Refusal(code) if code == "no-outing" || code == "not-enabled" => {
+            let status_cmd = crate::next_step::command(&io.env, &format!("journeys status {id} --steps"));
+            Stop::Said("no-still", format!("Impeccable has no picture for step {step} of that journey. Check the id, and the step's number in `{status_cmd}`."))
+        }
+        stop => stop,
+    })?;
+    let ext = match kind.as_deref().and_then(|t| t.split(';').next()).map(str::trim) {
+        Some("image/png") => "png",
+        Some("image/webp") => "webp",
+        Some("image/jpeg") => "jpg",
+        _ => return Err(Stop::Outdated),
+    };
+    let file = std::env::temp_dir().join(format!("impeccable-journey-{id}-step-{step}.{ext}"));
+    std::fs::write(&file, &bytes)
+        .map_err(|e| Stop::Said("not-saved", format!("Couldn't save the picture to {}: {e}.", file.display())))?;
+    let shown = file.display().to_string();
+    if say.json {
+        say.out(io, &json!({ "id": id, "step": step, "file": shown }).to_string());
+    }
+    say.info(io, &format!("Step {step}'s picture is saved to {shown}"));
+    Ok(0)
+}
+
 /// `journeys personas`: who can take a journey in the app, by name and role.
 fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     let query: String = url::form_urlencoded::Serializer::new(String::new())
@@ -1908,7 +1950,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // A workflow may be called `status` too: with somewhere to start, it is
     // that workflow.
     let sub = match a.words.first().map(String::as_str) {
-        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "answer"))
+        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "answer" | "still"))
             if a.url.is_none() && (a.pr.is_none() || s == "list") =>
         {
             Some(s)
@@ -1981,6 +2023,20 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             let mut door = Door::open(io)?;
             ctx.id = Some(id.clone());
             return approve::command(&id, body, &mut door, say, io);
+        }
+        Some("still") => {
+            let id = a.words.get(1).and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
+            let step = a.words.get(2).filter(|n| n.len() <= 5).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n >= 1);
+            let (Some(id), Some(step), 3) = (id, step, a.words.len()) else {
+                let example_cmd = crate::next_step::command(&io.env, "journeys still <id> 2");
+                return Err(usage(format!("Name the journey by the id it printed, and the step by its number, such as `{example_cmd}`.")));
+            };
+            if starts || a.wait.is_some() {
+                return Err(usage("journeys still takes only the journey's id, the step's number and --json.".into()));
+            }
+            let mut door = Door::open(io)?;
+            ctx.id = Some(id.clone());
+            return still(&id, step, &mut door, say, io);
         }
         Some(sub @ ("status" | "stop")) => {
             let word = a.words.get(1).filter(|_| a.words.len() == 2);
