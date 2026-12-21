@@ -1679,8 +1679,8 @@ function question() {
   const line = view.ask.kind === 'go' ? COPY.ask.go(name(), view.ask.what) : view.ask.what;
   return el('div', { class: 'ask', role: 'alertdialog', 'aria-label': COPY.ask.title, 'data-kind': view.ask.kind },
     el('p', { class: 'ask-what', text: line }),
-    Number.isFinite(view.ask.until) ? el('p', { class: 'ask-left', 'data-act': 'ask-left', text: COPY.ask.left(view.ask.until - Date.now()) }) : null,
     el('div', { class: 'pair' }, button('no', COPY.ask.no), button('yes', COPY.ask.yes, 'gold')),
+    Number.isFinite(view.ask.until) ? el('p', { class: 'ask-left', 'data-act': 'ask-left', text: COPY.ask.left(view.ask.until - Date.now()) }) : null,
   );
 }
 /** While a question with a deadline stands, the panel draws again every so often so its time left counts down. */
