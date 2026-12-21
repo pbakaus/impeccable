@@ -4286,7 +4286,9 @@ as unable to be undone. Someone at the terminal is asked "Start it? [y/n]"
 yes sends the same start again with `plan: <id>`; anything else, Ctrl-D
 included, ends with `declined`, exit 2, and nothing runs. Nobody to ask
 (`CI`, `--json`, `--detach`, stdin or stdout not a terminal): nothing
-starts, the line names `--plan <id>`, and the command exits 3 with `{state:
+starts, the line names `--plan <id>` and the time left to use it ("within
+about 30 minutes", from the service's `plan.until`; "within 30 minutes"
+from one that sends none), and the command exits 3 with `{state:
 "needs_confirm", plan}`. `--plan <id>` on the same command starts that
 plan (one device at a time: with several `--device` values it is bad usage,
 and the line for one of several names `--device <it> --plan <id>`); a plan the service sends back for it, or a 409 `bad-plan`, is
@@ -4321,7 +4323,14 @@ waits for and the command that answers it; `--json` puts `needs` in the
 object and that line on stderr. A sign-in without `remote`, or a last read
 whose `chrome.grants` is false, is an extension too old to take answers from
 here: no command is offered, the line gives the Chrome Web Store link to
-update it, and a person at the terminal is not asked, only told once. Only
+update it, and a person at the terminal is not asked, only told once.
+When the need carries a deadline, the lines end with the time left, and a
+person at the terminal sees it above the prompt: "About 4 minutes left to
+answer." ("to sign in" for a sign-in; "Less than a minute" under one),
+counted from the earlier of `needs.until` (when the question or the held
+plan ends) and `needs.journeyUntil` (when the journey's whole time spent
+waiting on the person runs out). A service that sends neither gets no such
+line. Only
 a Yes or No with no `q` sends the person to the side panel; no line sends
 them to a Chrome notification.
 

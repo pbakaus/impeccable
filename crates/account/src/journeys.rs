@@ -1124,7 +1124,9 @@ fn journey(
                 (true, Some(d)) => format!("run it again for this device alone with --device {d} --plan {plan_id}"),
                 _ => format!("run the same command again with --plan {plan_id}"),
             };
-            say.info(io, &format!("Nothing started. To start it, {again} within 30 minutes."));
+            // Within the time its id still works, from the service's `plan.until`; 30 minutes from one that sends none.
+            let within = plan["until"].as_str().and_then(approve::left_until).unwrap_or_else(|| "30 minutes".into());
+            say.info(io, &format!("Nothing started. To start it, {again} within {within}."));
             let mut json = json!({ "state": "needs_confirm", "plan": plan });
             if let Some(device) = device {
                 json["device"] = device.into();

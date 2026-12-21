@@ -547,6 +547,18 @@ test('the side panel wears a face with the robot badge while the person’s own 
 });
 
 // The list keeps its rows, so they can slide to their new places rather than being drawn again.
+// Catches: the time left missing from a question the server sent a deadline with, made up for one it sent none with,
+// or left standing as the minutes go.
+test('the side panel’s question says the time left from the server’s deadline, and counts it down', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 });
+  const asking = (until) => sidePanel({ view: { ...STUBS.asking, ask: { ...STUBS.asking.ask, until } }, status: signedIn });
+  const left = (h) => h.app.querySelector('[data-act="ask-left"]')?.textContent ?? null;
+  const h = await asking(Date.now() + 4 * 60_000 + 20_000);
+  const first = left(h);
+  t.mock.timers.tick(2 * 60_000);
+  assert.deepEqual([first, left(h), left(await asking(Date.now() + 30_000)), left(await asking(undefined))], ['About 4 min left', 'About 2 min left', 'Less than a minute left', null]);
+});
+
 test('the side panel’s steps list keeps its rows as a step comes, and the current step is the newest', async () => {
   const { reduce } = await import('../extension/walks/view.js');
   const h = await sidePanel({ view: STUBS.walking, status: signedIn });

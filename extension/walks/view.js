@@ -116,7 +116,7 @@ function step(view, action) {
     // The walk asks the person before it goes on: one question at a time.
     case 'ask':
       if (!(view.state === 'walking' || (view.state === 'waiting' && action.ask?.kind === 'site')) || view.ask || !ASKS.includes(action.ask?.kind)) return view;
-      return { ...view, ask: { kind: action.ask.kind, what: text(action.ask.what, ASK_SHOWN) } };
+      return { ...view, ask: { kind: action.ask.kind, what: text(action.ask.what, ASK_SHOWN), ...(Number.isFinite(action.ask.until) ? { until: action.ask.until } : {}) } };
     case 'answer': return view.ask ? { ...view, ask: null } : view;
     // Nobody answered a deed's question in time: the server ends the walk ('fail').
     case 'unanswered': return ON_TAB.includes(view.state) ? { ...view, unanswered: true } : view;
