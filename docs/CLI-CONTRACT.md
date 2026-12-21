@@ -4492,6 +4492,12 @@ end the command. A code this version has no line for keeps the service's
 code in `--json`, a refusal with no code is `unknown`, and an answer whose
 shape this version cannot read is `outdated`: all three say to update the
 CLI. A `bad-url` refusal of a `--pr` start names the pull request.
+A `no-access` refusal may carry `why`: `no-workspace` (none of the person's
+workspaces owns the repository) and `moved` (the name is one a repository had
+before it moved or was renamed) get their own line on every command;
+`no-push`, `no-read` or none keep the command's own line. `journeys personas`
+and `journeys saved` need only read access to the repository; a start needs
+push access.
 
 The CLI never builds a page address. It shows and opens only the `page` the
 service names, and only when that is https (http between a loopback service

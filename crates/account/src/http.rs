@@ -9,12 +9,14 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
-    /// The service answered with a status; `code` is its `error` field and
-    /// `field` is its optional `field` identifier when each is a plain token.
+    /// The service answered with a status; `code` is its `error` field,
+    /// `field` its optional `field` identifier and `why` its optional `why`
+    /// (which case of the code it was), when each is a plain token.
     Status {
         status: u16,
         code: Option<String>,
         field: Option<String>,
+        why: Option<String>,
     },
     /// No answer (DNS, connect, TLS, timeout), or an answer we could not read.
     Network(String),
@@ -53,21 +55,25 @@ impl std::fmt::Display for ApiError {
                 status,
                 code: Some(code),
                 field: Some(field),
+                ..
             } => write!(f, "{code}: {field} (HTTP {status})"),
             ApiError::Status {
                 status,
                 code: Some(code),
                 field: None,
+                ..
             } => write!(f, "{code} (HTTP {status})"),
             ApiError::Status {
                 status,
                 code: None,
                 field: Some(field),
+                ..
             } => write!(f, "field {field} (HTTP {status})"),
             ApiError::Status {
                 status,
                 code: None,
                 field: None,
+                ..
             } => write!(f, "HTTP {status}"),
             ApiError::Network(e) => f.write_str(e),
         }
@@ -365,14 +371,17 @@ fn classify(e: ureq::Error) -> ApiError {
             let mut buf = Vec::new();
             let _ = resp.into_reader().take(16 * 1024).read_to_end(&mut buf);
             let parsed = serde_json::from_slice::<serde_json::Value>(&buf).ok();
-            let code = parsed
-                .as_ref()
-                .and_then(|v| v.get("error").and_then(|c| c.as_str()).map(str::to_string))
-                .filter(|c| {
-                    c.len() <= 64
-                        && c.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                });
+            let token = |key: &str| {
+                parsed
+                    .as_ref()
+                    .and_then(|v| v.get(key).and_then(|c| c.as_str()).map(str::to_string))
+                    .filter(|c| {
+                        c.len() <= 64
+                            && c.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    })
+            };
+            let (code, why) = (token("error"), token("why"));
             let field = parsed
                 .as_ref()
                 .and_then(|v| v.get("field").and_then(|c| c.as_str()).map(str::to_string))
@@ -387,6 +396,7 @@ fn classify(e: ureq::Error) -> ApiError {
                 status,
                 code,
                 field,
+                why,
             }
         }
         // Never the transport's own text: ureq quotes a rejected header

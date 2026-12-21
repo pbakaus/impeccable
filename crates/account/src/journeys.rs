@@ -212,6 +212,8 @@ enum Stop {
     /// The service's refusal code. One [`refusal_line`] has no line for
     /// reads as [`Stop::Unknown`] but keeps its code for `--json`.
     Refusal(String),
+    /// `no-access`, with the service's `why` where it says which case it was.
+    NoAccess(Option<String>),
     Timeout,
     /// The journey waited in Chrome for longer than [`BROWSER_WAIT`], and the
     /// service said nothing of Chrome: closed, or never took it. Its line is
@@ -336,6 +338,7 @@ impl Stop {
     fn code(&self) -> &str {
         match self {
             Stop::Refusal(code) => code,
+            Stop::NoAccess(_) => "no-access",
             Stop::Timeout => "timeout",
             Stop::NotStarted => "no-browser",
             Stop::Stopped => "stopped",
@@ -356,6 +359,7 @@ impl Stop {
         };
         match self {
             Stop::Refusal(code) => refusal_line(code, c).unwrap_or_else(|| Stop::Unknown.line(c)),
+            Stop::NoAccess(why) => no_access_line(why.as_deref(), "cli", c).unwrap_or_else(|| Stop::Unknown.line(c)),
             Stop::Timeout if c.cancelled => format!("The journey took longer than {minutes} minutes, so it was called off."),
             Stop::Timeout => at(&format!("The journey is taking longer than {minutes} minutes, so this stopped watching. It may still be going")),
             // A service that says nothing of Chrome: the line is true whether Chrome is closed or never took it.
@@ -393,7 +397,7 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {
             Stop::SignIn(expired(env))
         }
-        SessionError::Api(ApiError::Status { status, code, .. }) => match code.as_deref().filter(|c| !c.is_empty()) {
+        SessionError::Api(ApiError::Status { status, code, why, .. }) => match code.as_deref().filter(|c| !c.is_empty()) {
             Some("not-signed-in") => Stop::SignIn(expired(env)),
             // A sign-in from before journeys: the grant lacks their scope.
             Some("insufficient_scope") => Stop::SignIn(format!(
@@ -402,6 +406,7 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
             )),
             // Its line links the Plan page of the service this CLI is signed in to.
             Some("not-pro") => Stop::Said("not-pro", not_pro(env)),
+            Some("no-access") => Stop::NoAccess(why),
             Some(code) if refusal_line(code, &Ctx::default()).is_some() => {
                 Stop::Refusal(code.into())
             }
@@ -1843,10 +1848,21 @@ fn saved(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop
 /// A list refused `no-access` says what the person can't see, never that a
 /// journey can't start: nothing was being started. The code stays `no-access`.
 fn read_refused(stop: Stop, key: &str, c: &Ctx) -> Stop {
-    if !matches!(&stop, Stop::Refusal(code) if code == "no-access") {
-        return stop;
-    }
-    lines::line("refused", "no-access", key, &[("repo", &c.repo)]).map_or(stop, |line| Stop::Said("no-access", line))
+    let Stop::NoAccess(why) = &stop else { return stop };
+    no_access_line(why.as_deref(), key, c).map_or(stop, |line| Stop::Said("no-access", line))
+}
+
+/// `no-access`'s line: the service's `why` picks it where it names a case
+/// every command shares (no workspace of the person's owns the repository,
+/// or the repository moved), else the command's own `key`.
+fn no_access_line(why: Option<&str>, key: &str, c: &Ctx) -> Option<String> {
+    let key = match why {
+        Some("no-workspace") => "cli-no-workspace",
+        Some("moved") => "cli-moved",
+        _ => key,
+    };
+    let owner = c.repo.split('/').next().unwrap_or("");
+    lines::line("refused", "no-access", key, &[("repo", &c.repo), ("owner", owner)])
 }
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
@@ -2238,7 +2254,7 @@ mod tests {
     #[test]
     fn an_account_without_pro_hears_where_to_start_the_trial() {
         // Catches: a free account told only that journeys aren't on, with no word of Pro or its trial, and a staging sign-in sent to production's Plan page.
-        let refused = || SessionError::Api(ApiError::Status { status: 403, code: Some("not-pro".into()), field: None });
+        let refused = || SessionError::Api(ApiError::Status { status: 403, code: Some("not-pro".into()), field: None, why: None });
         for (service, plan) in [
             (None, "https://app.impeccable.style/app/-/account?tab=plan"),
             (Some("https://api.impeccable-staging.style"), "https://app.impeccable-staging.style/app/-/account?tab=plan"),

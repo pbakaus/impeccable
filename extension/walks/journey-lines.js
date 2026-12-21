@@ -6,7 +6,7 @@
 // the same door's line for when that value is missing or the start was by pull request, and `-held-too-long` for a
 // journey that ended that way; `mcp-repo`, `mcp-owner` and `mcp-apps` are the agent's line when it has that value to
 // name, and `cli-personas` and `cli-saved` the terminal's line when that list was refused, where nothing was being
-// started. `{name|fallback}` falls back when the door has no value for it. `aliases` names, per door, the row a code
+// started. `cli-no-workspace` and `cli-moved` are the terminal's line for the service's `why` on `no-access`. `{name|fallback}` falls back when the door has no value for it. `aliases` names, per door, the row a code
 // an older service sends is read as.
 //
 // Read by the engine (crates/account/src/journeys/lines.rs), the extension (walks/panel/copy.js) and the service, which
@@ -38,10 +38,12 @@ export default {
       "cli": "You can't start journeys in {repo}. Ask someone with access to add you.",
       "cli-personas": "You can't see {repo|that repository}'s personas with this sign-in. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone with access to add you.",
       "cli-saved": "You can't see {repo|that repository}'s saved journeys with this sign-in. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone with access to add you.",
+      "cli-no-workspace": "None of your Impeccable workspaces is {owner|that repository's owner}, so journeys can't reach {repo|that repository}. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone at {owner|the owner} to add you.",
+      "cli-moved": "{repo|That repository} has moved or been renamed on GitHub. Name it as it is now with --repo owner/name.",
       "panel": null,
       "mcp": "The person can't start journeys there. Ask them to get someone with access to add them, or start it in their own space (leave out workspace and repo).",
       "mcp-repo": "The person can't start journeys in {repo}. Ask them to get someone with access to add them, or start it in their own space (leave out workspace and repo).",
-      "note": "`mcp-repo` when the agent named the repository."
+      "note": "`mcp-repo` when the agent named the repository. The terminal reads `cli-no-workspace` and `cli-moved` when the service's `why` is `no-workspace` or `moved`, for a start and a list alike; for `no-push` or `no-read`, or no `why`, its command's own line."
     },
     "no-github": {
       "cli": "This sign-in has no GitHub access to {repo|that repository}, so journeys can't reach it. 1. Run `{login}` and sign in with GitHub. 2. Run this again.",

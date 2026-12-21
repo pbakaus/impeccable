@@ -206,6 +206,32 @@ fn a_refused_list_says_what_cant_be_seen_and_a_refused_start_what_cant_start() {
 }
 
 #[test]
+fn a_refusal_that_says_why_names_that_case_for_a_list_and_a_start_alike() {
+    // Catches: the service's `why` on `no-access` ignored, so a repository that moved, or whose owner is none of the
+    // person's workspaces, reads as access to ask for; and a `why` of the repository's own access losing each
+    // command's own line.
+    let (fake, env) = signed_in("journeys-no-access-why");
+    let commands: [&[&str]; 3] = [&["journeys", "personas"], &["journeys", "saved"], &["journeys", "add a todo", "--url", "https://shop.example"]];
+    for (why, says) in [
+        ("no-workspace", ["None of your Impeccable workspaces is acme, so journeys can't reach acme/storefront."; 3]),
+        ("moved", ["acme/storefront has moved or been renamed on GitHub. Name it as it is now with --repo owner/name."; 3]),
+        ("no-read", ["You can't see acme/storefront's personas", "You can't see acme/storefront's saved journeys", "You can't start journeys in acme/storefront."]),
+        ("no-push", ["You can't see acme/storefront's personas", "You can't see acme/storefront's saved journeys", "You can't start journeys in acme/storefront."]),
+    ] {
+        let refused = json!({ "error": "no-access", "why": why });
+        answer(&fake, "GET", "/cli/v1/personas", 403, refused.clone());
+        answer(&fake, "GET", "/cli/v1/workflows", 403, refused.clone());
+        answer(&fake, "POST", START, 403, refused);
+        for (args, says) in commands.iter().zip(says) {
+            let out = impeccable(&env, &[*args, &["--repo", "acme/storefront", "--json"]].concat()).output().unwrap();
+            let line = String::from_utf8_lossy(&out.stderr).to_string();
+            assert_eq!((stdout_json(&out)["error"].clone(), out.status.code()), (json!("no-access"), Some(2)), "{why} {args:?}");
+            assert!(line.contains(says), "{why} {args:?}: {line}");
+        }
+    }
+}
+
+#[test]
 fn a_refused_pull_request_start_names_the_pull_request_and_each_code_has_its_own_line() {
     // Catches: `--pr` refused as bad-url printing a blank where the address goes, and a code the service sends today
     // (an untrusted preview, credits, seats, plan) read as one this version doesn't know and told to update.
