@@ -218,6 +218,40 @@ fn a_refused_pull_request_start_names_the_pull_request_and_each_code_has_its_own
 }
 
 #[test]
+fn a_refused_plan_or_address_says_which_case_it_was() {
+    // Catches: a refused --plan listing every reason it might have been when the service said which one, a site that's
+    // down blamed on its address, and a service from before `why` (or a `why` this version doesn't know) losing the
+    // code's own line.
+    let (fake, env) = signed_in("journeys-why");
+    let refused = |status: u16, body: Value, plan: bool| {
+        answer(&fake, "POST", START, status, body);
+        let mut args = vec!["journeys", "buy the grey jacket", "--url", "https://shop.example/", "--repo", "acme/storefront", "--json"];
+        if plan {
+            args.extend(["--plan", "plan-1"]);
+        }
+        let out = impeccable(&env, &args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        (stdout_json(&out), String::from_utf8_lossy(&out.stderr).trim().to_string())
+    };
+    let (json, plain) = refused(409, json!({ "error": "bad-plan" }), true);
+    assert_eq!(json, json!({ "error": "bad-plan" }));
+    assert!(plain.contains("without --plan"), "{plain}");
+    for (why, says) in [("expired", "more than 30 minutes old"), ("other-journey", "made for another goal"), ("used", "started a journey already")] {
+        let (json, line) = refused(409, json!({ "error": "bad-plan", "why": why }), true);
+        assert_eq!(json, json!({ "error": "bad-plan", "why": why }));
+        assert!(line.contains(says) && line.contains("without --plan"), "{why}: {line}");
+        assert_ne!(line, plain, "{why}");
+    }
+    assert_eq!(refused(409, json!({ "error": "bad-plan", "why": "a-new-why" }), true), (json!({ "error": "bad-plan" }), plain));
+    let (json, line) = refused(400, json!({ "error": "bad-url", "why": "site-down" }), false);
+    assert_eq!(json, json!({ "error": "bad-url", "why": "site-down" }));
+    assert!(line.starts_with("https://shop.example/ didn't load") && !line.contains("can't open"), "{line}");
+    let (json, line) = refused(400, json!({ "error": "bad-url" }), false);
+    assert_eq!(json, json!({ "error": "bad-url" }));
+    assert!(line.contains("can't open"), "{line}");
+}
+
+#[test]
 fn nothing_is_asked_of_the_service_signed_out_or_on_bad_usage() {
     // Catches: a signed-out run (an agent's) opening a sign-in or exiting like a refusal, and a malformed command reaching the service.
     let fake = Fake::start();
