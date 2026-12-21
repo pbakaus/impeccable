@@ -242,7 +242,8 @@ fn launcher_script(home: &Path, exe: &Path, version: &str) -> String {
         r#"#!/bin/sh
 # Impeccable: the local MCP server for your coding agents. Written by impeccable loop connect.
 # Runs the newest verified engine in this home's version cache, or the engine that connected
-# when that one is at least as new.
+# when that one is at least as new. An IMPECCABLE_HOME the caller sets is kept; the engine
+# still comes from this home.
 home='{home}'
 connected='{exe}'
 connected_version='{version}'
@@ -267,7 +268,7 @@ if [ -z "$best" ]; then
   echo "Impeccable: no engine to run. Run npx impeccable loop connect again." >&2
   exit 1
 fi
-IMPECCABLE_HOME="$home"
+IMPECCABLE_HOME="${{IMPECCABLE_HOME:-$home}}"
 export IMPECCABLE_HOME
 exec "$best" "$@"
 "#
@@ -4847,6 +4848,49 @@ mod account_tests {
         assert_eq!(run("0.1.30"), "cached-0.1.31", "a newer verified engine wins");
         fs::remove_file(&connected).unwrap();
         assert_eq!(run("0.1.32"), "cached-0.1.31", "the cache when the connecting engine is gone");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_launcher_keeps_an_impeccable_home_the_caller_sets() {
+        // Catches: an isolated IMPECCABLE_HOME replaced by the home written into the launcher.
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("connect-launcher-home-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let own = root.join("own");
+        fs::create_dir_all(&own).unwrap();
+        let engine = |path: &Path, name: &str| {
+            fs::write(path, format!("#!/bin/sh\necho \"{name} $IMPECCABLE_HOME\"\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let connected = root.join("connected");
+        engine(&connected, "connected");
+        let script = root.join("launcher");
+        fs::write(&script, launcher_script(&root, &connected, "0.1.30")).unwrap();
+        let run = |home: Option<&str>| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg(&script);
+            match home {
+                Some(h) => cmd.env("IMPECCABLE_HOME", h),
+                None => cmd.env_remove("IMPECCABLE_HOME"),
+            };
+            String::from_utf8_lossy(&cmd.output().unwrap().stdout).trim().to_string()
+        };
+        let (root_s, own_s) = (root.display().to_string(), own.display().to_string());
+        assert_eq!(run(None), format!("connected {root_s}"), "no caller home: the launcher's own");
+        assert_eq!(run(Some("")), format!("connected {root_s}"), "an empty one counts as unset");
+        assert_eq!(run(Some(&own_s)), format!("connected {own_s}"), "the caller's home is kept");
+        // The engine still comes from the launcher's home, not the caller's (which has none).
+        fs::remove_file(&connected).unwrap();
+        let dir = root.join("bin").join("0.1.31");
+        fs::create_dir_all(&dir).unwrap();
+        let cached = dir.join("impeccable");
+        engine(&cached, "cached");
+        let size = fs::metadata(&cached).unwrap().len();
+        std::thread::sleep(Duration::from_millis(1100));
+        fs::write(dir.join("impeccable.verified"), format!("digest {size}\n")).unwrap();
+        assert_eq!(run(Some(&own_s)), format!("cached {own_s}"));
         let _ = fs::remove_dir_all(&root);
     }
 
