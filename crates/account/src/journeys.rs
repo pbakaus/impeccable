@@ -109,7 +109,7 @@ const OLD_EXTENSION: &str = concat!(
 /// Chrome was there once but isn't open now.
 const CHROME_CLOSED: &str = "Your Chrome wasn't open, so the journey didn't begin within five minutes and ended. Open Chrome, then run this again.";
 /// This version of the command can't read the service: a newer one can.
-const OUTDATED: &str = "This version of Impeccable is out of date. Update it, or use `npx impeccable`, then run this again.";
+const OUTDATED: &str = "This version of Impeccable is out of date. Update it, or use `npx impeccable@latest`, then run this again.";
 /// Impeccable can't run journeys at all just now.
 const UNREADY: &str = "Impeccable can't run journeys right now. That's on Impeccable's side. Try again later.";
 
@@ -222,6 +222,15 @@ struct Ctx {
     detail: bool,
     /// Whether this journey is one of several devices run one after another.
     series: bool,
+    /// How this run spells itself in the commands its lines name.
+    cli: Option<String>,
+}
+
+impl Ctx {
+    /// `<self> <subcommand>`: [`crate::next_step::command`] for this run.
+    fn command(&self, subcommand: &str) -> String {
+        format!("{} {subcommand}", self.cli.as_deref().unwrap_or(crate::next_step::NPX))
+    }
 }
 
 /// Why the command stopped short.
@@ -276,11 +285,12 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         "no-access" => format!("You can't start journeys in {repo}. Ask someone with access to add you."),
         // A sign-in with no GitHub workspace, or one whose access doesn't reach the repository.
         "no-github" => format!(
-            "This sign-in has no GitHub access to {}, so journeys can't reach it. 1. Run `npx impeccable login` and sign in with GitHub. 2. Run this again.",
-            if repo.is_empty() { "that repository" } else { repo }
+            "This sign-in has no GitHub access to {}, so journeys can't reach it. 1. Run `{}` and sign in with GitHub. 2. Run this again.",
+            if repo.is_empty() { "that repository" } else { repo },
+            c.command("login")
         ),
         "bad-request" => OUTDATED.into(),
-        "no-repo" => format!("{repo} isn't connected to Impeccable yet. Run `npx impeccable` to set it up, then run this again."),
+        "no-repo" => format!("{repo} isn't connected to Impeccable yet. Run `npx impeccable@latest` to set it up, then run this again."),
         // The refusal names no apps, so the line says where the key is: the end of the app's address in Impeccable.
         "no-app" => format!(
             "{repo} has no app called {app}. Add --app <key>, the end of the app's address in Impeccable (…/apps/{}/<key>).",
@@ -295,10 +305,13 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
             or(&c.persona)
         ),
         "no-persona" => format!(
-            "{app} has no persona called {}. See them with `npx impeccable journeys personas{}{}`, or leave out --as.",
+            "{app} has no persona called {}. See them with `{}`, or leave out --as.",
             or(&c.persona),
-            if repo.is_empty() { String::new() } else { format!(" --repo {repo}") },
-            if app == "main" { String::new() } else { format!(" --app {app}") }
+            c.command(&format!(
+                "journeys personas{}{}",
+                if repo.is_empty() { String::new() } else { format!(" --repo {repo}") },
+                if app == "main" { String::new() } else { format!(" --app {app}") }
+            ))
         ),
         "ambiguous-persona" => format!(
             "Two of your personas are called {}. Pick one by its short name with --as, or rename one in Impeccable.",
@@ -309,7 +322,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
             "Impeccable can't open the preview of pull request #{} for a journey. Give --url with an address to start on instead.",
             c.pr.unwrap_or(0)
         ),
-        "no-errand" => format!("{app} has no saved journey called {}. Run `npx impeccable journeys saved` to see them.", or(&c.workflow)),
+        "no-errand" => format!("{app} has no saved journey called {}. Run `{}` to see them.", or(&c.workflow), c.command("journeys saved")),
         "slug-taken" => format!("{app} already has a saved journey called {}. Save this one under another name.", or(&c.save)),
         // Refused at the start, it is the service that has no way to Chrome just now: never the person's extension.
         "no-browser" | "not-built" => UNREADY.into(),
@@ -1971,6 +1984,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         url: a.url.clone(),
         persona: a.persona.clone(),
         save: a.save.clone(),
+        cli: Some(crate::next_step::cli_prefix(&io.env)),
         ..Ctx::default()
     };
     match go(&a, sub, &mut ctx, &say, io) {
@@ -2294,6 +2308,19 @@ mod tests {
     }
 
     #[test]
+    fn refusals_spell_their_commands_as_this_run_was_started() {
+        // Catches: a refusal naming plain `npx impeccable`, which can run an older
+        // copy than the one that printed it, or ignoring the launcher this run used.
+        let mut ctx = Ctx { repo: "acme/web".into(), app: "main".into(), workflow: Some("checkout".into()), ..Ctx::default() };
+        assert!(refusal_line("no-errand", &ctx).unwrap().contains("`npx impeccable@latest journeys saved`"));
+        ctx.cli = Some("/p/impeccable".into());
+        assert!(refusal_line("no-errand", &ctx).unwrap().contains("`/p/impeccable journeys saved`"));
+        assert!(refusal_line("no-persona", &ctx).unwrap().contains("`/p/impeccable journeys personas --repo acme/web`"));
+        assert!(refusal_line("no-github", &ctx).unwrap().contains("`/p/impeccable login`"));
+        assert!(OUTDATED.contains("`npx impeccable@latest`"));
+    }
+
+    #[test]
     fn a_journey_that_stopped_for_a_reason_outside_impeccable_is_not_blamed_on_impeccable() {
         // Catches: a site that was down, a page that left the site, a closed tab or Chrome, an old extension or a
         // removed persona reading as Impeccable's fault, and a line dropping the address, the page, the persona, the
@@ -2374,7 +2401,7 @@ mod tests {
         let mut ctx = Ctx::default();
         ctx.repo = "acme/web".into();
         let line = refusal_line("no-repo", &ctx).expect("no-repo refusal line");
-        assert!(line.contains("`npx impeccable`"), "{line}");
+        assert!(line.contains("`npx impeccable@latest`"), "{line}");
         assert!(!line.contains("@impeccable/reviews"), "{line}");
     }
 }

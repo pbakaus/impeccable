@@ -316,7 +316,7 @@ fn login_offers_loop_connect_only_when_loop_is_installed_and_an_agent_is_not_con
     std::fs::write(macos.join("loop-hook"), "#!/bin/sh\nexit 0\n").unwrap();
     let (out, err) = login_output(&env, &home);
     assert!(
-        err.contains("Loop is installed. Connect Claude Code to it: npx impeccable loop connect\n"),
+        err.contains("Loop is installed. Connect Claude Code to it: npx impeccable@latest loop connect\n"),
         "{err}"
     );
     assert_eq!(out, "");
