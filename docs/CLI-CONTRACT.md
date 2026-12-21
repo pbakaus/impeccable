@@ -4219,9 +4219,15 @@ never one blaming Impeccable; `left-site` and `unanswered` add the journey's
 page, `unanswered` and `sign-in` the persona, `off-plan` its last step. An
 extension too old for it (`protocol`, `no-cover`, `screen-reader`) gets the
 Chrome Web Store link to update it; a persona removed meanwhile (`no-cast`,
-`no-persona`) names it. Only Impeccable's own failures (`session-failed`,
-`bad-parts`, `job-lost`, `not-stored`, `hub-refused`, `paused`, and a code
-this version doesn't know) say it went wrong on Impeccable's side. An
+`no-persona`) names it. `debugger-busy` says to close DevTools on that tab,
+`host-wall` to save the preview host's bypass, and `bad-url` that a journey
+doesn't open that address (never that the site is down). `paused` and `busy`
+say Impeccable held it back, to run it again in a few minutes. Only
+Impeccable's own failures (`session-failed`, `bad-parts`, `job-lost`,
+`not-stored`, `hub-refused`, and a code this version doesn't know) say it
+went wrong on Impeccable's side. Each of these lines, and each refusal's, is
+the `cli` line of its code's row in `extension/walks/journey-lines.js`, the
+table the side panel and the service's agent lines read too. An
 outcome with `stoppedEarly` adds a line that the persona stopped before
 trying the page. A cancelled journey with no replay names its page.
 
@@ -4471,8 +4477,11 @@ them, and an address it can't read not at all), `no-own-terms` (the person's own
 which the line names) and `no-github` (the sign-in has no GitHub access to
 the repository; the line names `impeccable login`) in place of `bad-url`,
 `no-terms`, `bad-request` and `no-access`. A 403 `{error: "not-pro"}` (the account has no
-Impeccable Pro) exits 2 like any refusal, and its line names neither Pro nor
-pricing (see "Pro before it's on sale"). A bare 404 reads as journeys not
+Impeccable Pro) exits 2 like any refusal, and its line says journeys come
+with Impeccable Pro and links the trial on the Plan page of the service
+signed in to (production's for a test or local service). Pro has been on
+sale since 10 Dec 2026; the rest of "Pro before it's on sale" is unchanged
+here. A bare 404 reads as journeys not
 being on. A 5xx or no answer is `unreachable`; while following, five in a row
 end the command. A code this version has no line for keeps the service's
 code in `--json`, a refusal with no code is `unknown`, and an answer whose
