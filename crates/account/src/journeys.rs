@@ -2269,6 +2269,40 @@ mod tests {
     }
 
     #[test]
+    fn how_a_journey_ended_is_the_services_ending_when_it_sends_one() {
+        // Catches: the terminal working out on its own how a journey ended when the service says it, so a No, minutes
+        // that ran out, a journey that never began or one the person stopped read as partway or "stopped partway".
+        let headline = |state: &str, ending: Option<&str>| {
+            let mut v = json!({ "id": "j1", "state": state, "error": null, "persona": { "name": "Mira" },
+                "steps": [{ "n": 2, "did": "click: Buy", "said": "", "refused": "no" }],
+                "outcome": { "finished": false, "steps": 2, "ms": 2000, "doneWhen": [], "issues": [], "replayUrl": null },
+                "verdict": { "outcome": "partway", "words": "Got partway" } });
+            if let Some(how) = ending {
+                v["ending"] = json!({ "outcome": how, "words": "" });
+            }
+            let status = Status::read(&v, "j1", "https://api.impeccable.style").unwrap();
+            report::headline(&status, status.outcome.as_ref().unwrap(), 1, None).0
+        };
+        for (how, says) in [
+            ("through", "Mira got through"),
+            ("friction", "Mira got through with friction"),
+            ("partway", "Mira got partway"),
+            ("said-no", "you said No at step 2"),
+            ("out-of-time", "Mira ran out of time"),
+            ("stopped", "You stopped Mira's journey"),
+            ("not-started", "Mira's journey didn't start"),
+            ("failed", "Mira's journey stopped early"),
+        ] {
+            let line = headline("failed", Some(how));
+            assert!(line.contains(says), "{how}: {line}");
+        }
+        // An older service, or a value this CLI doesn't know: read from the state, as before.
+        for ending in [None, Some("stuck")] {
+            assert_eq!(headline("cancelled", ending), "Mira's journey was cancelled after 2 steps.");
+        }
+    }
+
+    #[test]
     fn no_repo_refusal_names_npx_impeccable() {
         let mut ctx = Ctx::default();
         ctx.repo = "acme/web".into();

@@ -16,6 +16,7 @@ import {
   CLIENT_ID, authorizeUrl, challengeFor, codeBody, metadataUrl, randomText, readCallback, readMetadata, readTokens, refreshBody, resourceFor, revokeBody,
 } from './flow.js';
 import { isOutingPage } from '../walks/handoff.js';
+import { ENDINGS } from '../walks/view.js';
 
 /** The refresh tokens' place on disk: one record per account server, by its exact origin, in this extension's IndexedDB. */
 export function idbStore(name = 'impeccable-account') {
@@ -557,7 +558,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     },
 
     /**
-     * History: the person's own journeys, newest first, `[{ id, task, persona: { name, face? }, at, outcome, issues, url }]`,
+     * History: the person's own journeys, newest first, `[{ id, task, persona: { name, face? }, at, outcome, ending, issues, url }]`,
      * or null. A row opens its `url`, so only one of our app's outing pages (walks/handoff.js) is kept.
      */
     async journeys() {
@@ -571,7 +572,7 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       const faceFor = (face) => { if (!faces.has(face?.src)) faces.set(face?.src, faceOf(at, face)); return faces.get(face?.src); };
       const drawn = await Promise.all(rows.map((j) => faceFor(j.persona.face)));
       return rows.map((j, i) => ({ id: j.id, task: j.task.slice(0, 2000), persona: { name: j.persona.name.slice(0, 120), ...(drawn[i] ? { face: drawn[i] } : {}) },
-        at: j.at, outcome: j.outcome, issues: Number.isInteger(j.issues) && j.issues > 0 ? j.issues : 0, url: j.url }));
+        at: j.at, outcome: j.outcome, ending: ENDINGS.includes(j.ending?.outcome) ? j.ending.outcome : null, issues: Number.isInteger(j.issues) && j.issues > 0 ? j.issues : 0, url: j.url }));
     },
 
     /** The person's apps, `[{ workspace, repo, app, name }]`, or null. */
