@@ -3762,12 +3762,12 @@ describe('walk worker', () => {
       const { ops, rearm, dispatch } = kit;
       const driver = await import('../extension/walks/driver.js');
       page.seen = {};
-      const reopen = async (more) => {
+      const reopen = async ({ url = `${SITE}/`, ...more }) => {
         await ops.close().catch(() => undefined);
         rearm();
-        dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
-        await ops.open({ url: `${SITE}/`, name: 'Mira', ...more });
-        fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'home', url: `${SITE}/` } });
+        dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: new URL(url).origin } });
+        await ops.open({ url, name: 'Mira', ...more });
+        fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'home', url } });
       };
       try {
         driver.grant([SITE], { agentJourney: agent });
@@ -3811,6 +3811,98 @@ describe('walk worker', () => {
         assert.deepEqual([await move('https://pay.example/terms'), current().ask], [['Fetch.continueRequest'], null]);
       }, { agent }));
     }
+
+    // A key press and the page helper that fills a field are typing too: only keys that move or scroll go to that site.
+    it('changes no field on the other site by a key or a page helper, and still moves about there', journey(async (kit) => {
+      const { ops } = kit;
+      const kept = answers['Runtime.evaluate'];
+      let field = true;
+      let filled = 0;
+      answers['Runtime.evaluate'] = (params) => {
+        if (/function typeInto/.test(params.expression)) { filled += 1; return { result: { value: { typed: 'x' } } }; }
+        return /function inField/.test(params.expression) ? { result: { value: field } } : kept(params);
+      };
+      const keys = async (key) => {
+        const at = sent.length;
+        const said = await ops.keyboard({ action: 'press', key }).then(() => 'pressed', (err) => err.name);
+        return [said, sent.slice(at).filter((m) => m.startsWith('Input.')).length > 0];
+      };
+      try {
+        await ops.evaluate({ helper: 'typeInto', args: ['Search', 'boots', true] });
+        assert.deepEqual([filled, await keys('a')], [1, ['pressed', true]], 'on its first site it types as before');
+        assert.deepEqual(await follow(kit, 'https://pay.example/checkout', 'yes'), ['Fetch.continueRequest']);
+        fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'other', url: 'https://pay.example/checkout' } });
+        await settle(5);
+        for (const key of ['a', 'Backspace', 'Space', 'Enter', 'ArrowUp']) assert.deepEqual(await keys(key), ['NotAllowed', false], `${key} in a field`);
+        assert.deepEqual(await keys('Tab'), ['pressed', true], 'Tab leaves it');
+        field = false;
+        assert.deepEqual([await keys('PageDown'), await keys('a')], [['pressed', true], ['NotAllowed', false]], 'outside a field it scrolls, and types nothing');
+        await assert.rejects(ops.evaluate({ helper: 'typeInto', args: ['Card', '4242', true] }), { name: 'NotAllowed' });
+        assert.equal(filled, 1);
+      } finally {
+        answers['Runtime.evaluate'] = kept;
+      }
+    }));
+
+    // The terminal's journey may hold no write (`free`; an agent's always does): the walked tab's own are answered as
+    // they come, but never what a worker or another tab sends.
+    it('lets nothing a visited site starts write, its workers and tabs too, and leaves the first site’s be', journey(async (kit) => {
+      const { ops, command, reopen, driver } = kit;
+      const rules = () => chrome.declarativeNetRequest.rules.filter((rule) => rule.action.type === 'block');
+      const within = (host, domains = []) => domains.some((one) => host === one || host.endsWith(`.${one}`));
+      /** Whether a POST from `host`, in tab `tabId` (-1 a worker), goes nowhere. */
+      const stopped = (host, tabId) => rules().some(({ condition: c }) => c.requestMethods.includes('post') && !(c.excludedTabIds ?? []).includes(tabId) && (!c.tabIds || c.tabIds.includes(tabId))
+        && (!c.initiatorDomains || within(host, c.initiatorDomains)) && !within(host, c.excludedInitiatorDomains));
+      const home = new URL(SITE).hostname;
+      // The last journey's rules come down as they are looked at again.
+      for (let i = 0; i < 40 && rules().length > 0; i++) await settle(20);
+      assert.deepEqual(rules(), [], 'before a visit, as it always was');
+      assert.deepEqual(await follow(kit, 'https://pay.example/', 'yes'), ['Fetch.continueRequest']);
+      assert.deepEqual([stopped('pay.example', -1), stopped('pay.example', 977), stopped('other.example', 977), stopped(home, -1)], [true, true, true, false]);
+      await command('takeover');
+      await settle(20);
+      assert.deepEqual(rules(), [], 'the person has the tab');
+      await command('handback');
+      await settle(20);
+      assert.equal(stopped('pay.example', -1), true);
+      // The first site under the visited one: its own workers are still its own.
+      const app = 'https://app.shop.example';
+      driver.grant([app], { agentJourney: false });
+      await reopen({ url: `${app}/`, allow: [app], free: true, goes: true });
+      assert.deepEqual(await follow(kit, 'https://shop.example/', 'yes'), ['Fetch.continueRequest']);
+      assert.deepEqual([stopped('shop.example', -1), stopped('app.shop.example', -1)], [true, false]);
+      await ops.close();
+      await settle(20);
+      assert.deepEqual(rules(), [], 'and none outlives the journey');
+    }, { agent: false }));
+
+    // The rules for the new site take a moment after the Yes: the tab may be the person's by then.
+    it('goes nowhere on a Yes when the person pauses or takes the tab before it left', journey(async (kit) => {
+      const { ops, command, reopen } = kit;
+      const dnr = chrome.declarativeNetRequest;
+      const { updateSessionRules } = dnr;
+      try {
+        for (const stop of ['pause', 'takeover']) {
+          for (const tab of ['new', 'same']) {
+            await reopen({ allow: [SITE], free: true, goes: true });
+            await ops.mouse(click);
+            const at = sent.length;
+            if (tab === 'new') fire('Page.windowOpen', { url: 'https://docs.example/a', windowName: '', windowFeatures: [], userGesture: true });
+            else fire('Fetch.requestPaused', { requestId: `late-${stop}`, resourceType: 'Document', frameId: 'main', request: { method: 'GET', url: 'https://docs.example/a' } });
+            await settle(5);
+            dnr.updateSessionRules = async (change) => { await settle(30); return updateSessionRules.call(dnr, change); };
+            void command('yes');
+            await settle(5);
+            void command(stop);
+            await settle(120);
+            dnr.updateSessionRules = updateSessionRules;
+            assert.deepEqual([went(at), fetched(at)], [[], tab === 'new' ? [] : ['Fetch.failRequest']], `${stop}, ${tab} tab`);
+          }
+        }
+      } finally {
+        dnr.updateSessionRules = updateSessionRules;
+      }
+    }));
 
     it('stays on No or no answer, and refuses that site unasked from then on', journey(async (kit, t) => {
       const { ops, current } = kit;

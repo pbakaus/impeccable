@@ -46,7 +46,7 @@
 // other, and its page's own timers may still send what it holds to its own site (ruled 8 Dec, REN-3192). Every rule
 // of ours is removed when this worker starts, looked at again with each request the tab asks for, and often while any
 // is up, so none outlives its walk.
-import { boundaryHeld, endWalk, fail, frameHosts, hooks, note, signingInFrom, walk, writesHeld, writesHeldElsewhere } from './driver.js';
+import { boundaryHeld, endWalk, fail, frameHosts, hooks, note, onlyVisited, signingInFrom, walk, writesHeld, writesHeldElsewhere } from './driver.js';
 import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED, isOwnPage } from './guard.js';
 
 /**
@@ -147,7 +147,7 @@ function wanted() {
     { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
     // Never a write rule for our own app, whatever a walk was given (cross-model read).
     ...exactOrigins(walk.writable).filter((origin) => !isOwnPage(`${origin}/`, walk.agent)).slice(0, WRITABLE_MAX).map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } })),
-  ] : [];
+  ] : visitedRules(block);
   // The write hold, above WRITABLE: the walked tab's follows the Fetch hold (lifted for the moments after the person's
   // own press at a sign-in); beyond it (a tab the walk or a page opened, a worker), it never lifts for that. A tab that
   // is neither the walk's nor the person's writes nowhere while writes are held, its own site's pages included: an
@@ -158,6 +158,23 @@ function wanted() {
       { id: ELSEWHERE, priority: 3, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, requestMethods: WRITES, ...EVERY_KIND } },
       { id: POPUP_HOLD, priority: 3, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
     ] : []),
+  ];
+}
+
+/**
+ * On a free walk, once the person let it onto another site: that site only looks, so what it or a frame starts beyond
+ * the walked tab writes nowhere, nor does a tab that is neither the walk's nor the person's. The walk's own sites'
+ * workers stay theirs, one under a visited site included (a rule's domain takes in its subdomains).
+ */
+function visitedRules(block) {
+  const visited = hostsOf(onlyVisited());
+  if (visited.length === 0) return [];
+  const own = hostsOf(walk.writable);
+  const starters = [...new Set([...visited, ...hostsOf(frameHosts().map((host) => `http://${host}`)).filter((host) => !own.includes(host))])];
+  const spared = own.filter((host) => starters.some((one) => host.endsWith(`.${one}`)));
+  return [
+    { id: ELSEWHERE_OUT, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, ...(spared.length ? { excludedInitiatorDomains: spared } : {}), requestMethods: WRITES, ...EVERY_KIND } },
+    { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
   ];
 }
 

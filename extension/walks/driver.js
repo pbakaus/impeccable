@@ -366,6 +366,11 @@ export const writesHeldElsewhere = () => Boolean(walk) && !walk.free && !walk.wr
  */
 export const boundaryHeld = () => Boolean(walk) && !walk.free && !walk.agent && driver.by !== 'takeover';
 /**
+ * The other sites a free walk was let onto (`mayGo`), which it only looks at: what they start beyond the walked tab (a
+ * worker, a tab) writes nowhere, though the walk's own writes are held nowhere. Its tab's are answered as they come.
+ */
+export const onlyVisited = () => (walk?.free && walk.goes && driver.by !== 'takeover' ? walk.allowed.filter((origin) => !walk.writable.includes(origin)) : []);
+/**
  * At a sign-in pause, the origin of the tab's top document: what it sends itself is the person signing in, and a sign-in
  * on another site posts to itself step after step (Google, Okta, Auth0). Its frames and workers stay held. Else `null`.
  */
@@ -577,8 +582,10 @@ async function mayGo(url) {
   tab.sites += 1;
   tab.allowed.push(...siteOrigins(origin));
   // The network rules hold what the new site starts (its workers, its tabs) before its page loads (cross-model read).
+  const at = fences;
   await heldMayChange();
-  if (walk !== tab) return false;
+  // Paused or taken over meanwhile, a journey's own tab stays where it is: its next click goes there unasked.
+  if (walk !== tab || (tab.goes && fences !== at)) return false;
   // The move goes on from the Yes: a redirect it makes to yet another site may still be asked about.
   tab.lastInputAt = Date.now();
   return true;
@@ -646,6 +653,9 @@ async function reloadSized() {
 
 /** Whether the walked tab is on a site the walk only looks at: another site the person let it go to. */
 export const lookOnly = () => Boolean((walk?.adopted || walk?.goes) && !stillHome(walk.url, walk.writable));
+
+/** As {@link lookOnly}, for a walk in a tab of its own (`goes`): there a key or a page helper changes no field either. */
+const looksOnlyHere = () => walk?.goes === true && lookOnly();
 
 /** A debugger command on a tab, or on one of its frames' own targets (`sessionId`), as Chrome answers it. */
 export const send = (tabId, method, params, sessionId) => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params);
@@ -2677,6 +2687,17 @@ function focusListAt(x, y) {
   list.focus();
   return true;
 }
+/** Whether focus is in a field a key could change: its text, its number, its choice. */
+function inField() {
+  let el = document.activeElement;
+  for (;;) {
+    const inner = el?.shadowRoot?.activeElement ?? (el instanceof HTMLIFrameElement ? el.contentDocument?.activeElement : null);
+    if (!inner) break;
+    el = inner;
+  }
+  return Boolean(el) && (/^(input|textarea|select)$/i.test(el.tagName) || el.isContentEditable === true || el.ownerDocument.designMode === 'on'
+    || /^(textbox|searchbox|combobox|listbox|slider|spinbutton|checkbox|radio|switch)$/i.test(el.getAttribute('role') ?? ''));
+}
 function stepList(key, change) {
   const list = document.activeElement;
   if (!(list instanceof HTMLSelectElement) || list.multiple || list.size > 1 || list.disabled) return false;
@@ -2827,9 +2848,11 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       if (!heldAtSignIn && top && isSignInPage(params.request?.url)) spotted();
       // Another site, on a walk that may ask (`mayGo`): held until the person says whether it may go there.
       // A form sent to it is never asked about; a question that fails leaves the move refused.
-      const asking = top && (tab.adopted || tab.goes) && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed) ? mayGo(params.request.url).catch(() => false) : ready;
+      const asks = top && (tab.adopted || tab.goes) && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed);
+      const asking = asks ? mayGo(params.request.url).catch(() => false) : ready;
       // Not once the walk is ending: a frame's page whose host the rules couldn't take never loads (cross-model read).
-      void asking.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId), params, tab.mainFrame, allowed, writable, (url) => {
+      // Nor a move of a journey's own tab that was not let go on, its site allowed by then or not (`mayGo`).
+      void asking.then((went) => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId), params, tab.mainFrame, asks && tab.goes && !went ? [] : allowed, writable, (url) => {
         for (const listener of tab.watchers) listener({ kind: 'refused', url });
         say({ event: 'blocked', what: 'navigation', url });
       }, holds, tab.agent).then((became) => {
@@ -4336,6 +4359,7 @@ export const ops = {
     const at = fences;
     const source = await serverExpression(req);
     const run = async () => {
+      if (req.helper === 'typeInto' && looksOnlyHere()) throw fail('NotAllowed', 'on another site a journey only looks');
       let world = {};
       // A helper names its world; an older server's code is matched for the consent rules' mark.
       if (req.helper !== undefined ? !pageWorld.includes(req.helper) : !PAGE_WORLD.test(source)) {
@@ -4550,6 +4574,11 @@ export const ops = {
     walk.lastInputAt = Date.now();
     if (action === 'press') {
       await typable(String(key));
+      if (looksOnlyHere() && !MOVES.has(String(key))) {
+        const writes = EDITS.has(String(key)) || (!KEYS[key] && [...String(key)].length === 1);
+        // Read in the page, and unread counts as a field: nothing is changed on a site the walk only looks at.
+        if (writes || (await inLookout(`(${inField})()`))?.value !== false) throw fail('NotAllowed', 'on another site a journey only looks');
+      }
       // Any key that puts text in (Space, Enter, one character however many code units) or takes it out (Greptile on #1960).
       if (EDITS.has(String(key)) || (() => { try { return Boolean(keyOf(String(key)).text); } catch { return false; } })()) await markTyped(at);
       // Paused or taken over while the field's name was read: the key goes nowhere (Greptile on this PR).
