@@ -28,6 +28,9 @@ const RUST_PATTERNS = [
   /^browser-bundle\//,
   /^tests\/oracle\/(vectors\/|golden\/detect-|workspaces\/detect-config\/)/,
   /^\.github\/workflows\/ci\.yml$/,
+  // The journey lines table the engine includes, and the examples its test renders.
+  /^extension\/walks\/journey-lines\.js$/,
+  /^tests\/fixtures\/journey-lines-render\.json$/,
 ];
 const rustChanged = changedFiles.some((file) => RUST_PATTERNS.some((re) => re.test(file)));
 

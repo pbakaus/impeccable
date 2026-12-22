@@ -685,6 +685,49 @@ describe('Cursor subagent generation', () => {
   });
 });
 
+describe('Codex native agents (.codex/agents/*.toml)', () => {
+  const ROOT = process.cwd();
+  const CODEX_TEST_DIR = path.join(ROOT, 'test-tmp-codex-agents');
+  const DIST = path.join(CODEX_TEST_DIR, 'dist');
+  const AGENTS_DIR = path.join(DIST, 'agents', '.codex', 'agents');
+
+  beforeEach(() => {
+    if (fs.existsSync(CODEX_TEST_DIR)) fs.rmSync(CODEX_TEST_DIR, { recursive: true, force: true });
+    fs.mkdirSync(CODEX_TEST_DIR, { recursive: true });
+    const { skills } = utils.readSourceFiles(ROOT);
+    transformers.transformAgents(skills, DIST);
+  });
+
+  afterEach(() => {
+    if (fs.existsSync(CODEX_TEST_DIR)) fs.rmSync(CODEX_TEST_DIR, { recursive: true, force: true });
+  });
+
+  test('emits .codex/agents/<codex_name>.toml for every shipped agent', () => {
+    const files = fs.readdirSync(AGENTS_DIR).sort();
+    expect(files).toEqual([
+      'impeccable_asset_producer.toml',
+      'impeccable_documenter.toml',
+      'impeccable_finish_reviewer.toml',
+      'impeccable_manual_edit_applier.toml',
+      'impeccable_motion_reviewer.toml',
+    ]);
+  });
+
+  test('anchors scripts_path and reference_path to .agents/skills/impeccable', () => {
+    for (const name of fs.readdirSync(AGENTS_DIR)) {
+      const content = fs.readFileSync(path.join(AGENTS_DIR, name), 'utf-8');
+      expect(content).toContain(`name = "${name.replace(/\.toml$/, '')}"`);
+      expect(content).toContain('description = ');
+      expect(content).toContain('developer_instructions = ');
+      expect(content).not.toContain('{{');
+      expect(content).not.toMatch(/<!--\s*rule:/);
+    }
+    const assetProducer = fs.readFileSync(path.join(AGENTS_DIR, 'impeccable_asset_producer.toml'), 'utf-8');
+    expect(assetProducer).toContain('.agents/skills/impeccable/scripts');
+    expect(assetProducer).toContain('../../.agents/skills/impeccable/reference/component-review.md');
+  });
+});
+
 // Regression guard for the gap that shipped literal `{{scripts_path}}` inside
 // the Codex dists' nested agent .toml: three separate code paths emit an agent
 // body, and one of them skipped placeholder substitution and rule-marker
@@ -696,10 +739,11 @@ describe('agent bodies resolve placeholders on every surface that ships them', (
 
   // [emitted file, the scripts path that provider installs to]
   const SURFACES = [
-    // Nested Codex .toml: the skill install is the whole delivery for these.
+    // Nested Codex .toml (plugin packaging / manual config_file references).
     ['codex/.codex/skills/impeccable/agents/impeccable_asset_producer.toml', '.codex/skills/impeccable/scripts'],
     ['agents/.agents/skills/impeccable/agents/impeccable_asset_producer.toml', '.agents/skills/impeccable/scripts'],
     // Native agent files.
+    ['agents/.codex/agents/impeccable_asset_producer.toml', '.agents/skills/impeccable/scripts'],
     ['claude-code/.claude/agents/impeccable-asset-producer.md', '.claude/skills/impeccable/scripts'],
     ['github/.github/agents/impeccable-asset-producer.agent.md', '.github/skills/impeccable/scripts'],
     // Degraded fallback reference generated from the same agent definition.

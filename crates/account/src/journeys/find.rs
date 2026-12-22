@@ -4,11 +4,11 @@
 //! Both routes are newer than journeys themselves. A service without them
 //! answers a bare 404, which reads as "not yet" here (`not-built`), never as
 //! journeys being off and never as "update the CLI".
-use super::{id_shape, one_line, plain, report, Door, Say, Stop, Step, JOURNEYS, MAX_ANSWER};
+use super::{id_shape, one_line, plain, Door, Say, Stop, JOURNEYS};
 use crate::http::ApiError;
 use crate::session::SessionError;
 use impeccable_common::Io;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// A read whose 404 the caller names: `Err(Ok(code))` for a 404 (its code,
 /// `None` for a bare one), else the read's stop.
@@ -79,14 +79,10 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
             Err(Ok(Some(code))) => return Err(super::stop_of(not_found(code), &door.env)),
             // A pull request's journeys are for whoever can read its repository on GitHub.
             Err(Err(Stop::Refusal(code))) if code == "no-access" && page.pr.is_some() => {
-                return Err(Stop::Said(
-                    "no-access",
-                    format!(
-                        "You can't see the journeys on {}#{}: you can't read that repository on GitHub, or it isn't connected to Impeccable.",
-                        plain(page.repo.unwrap_or("")),
-                        pr.as_deref().unwrap_or("")
-                    ),
-                ));
+                let repo = plain(page.repo.unwrap_or(""));
+                let vars = [("repo", repo.as_str()), ("pr", pr.as_deref().unwrap_or(""))];
+                let line = super::lines::line("refused", "no-access", "cli-list-pr", &vars);
+                return Err(line.map_or(Stop::Refusal(code), |line| Stop::Said("no-access", line)));
             }
             Err(Err(stop)) => return Err(stop),
         };
@@ -136,19 +132,35 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
             Value::String(name) => plain(name),
             p => plain(p["name"].as_str().unwrap_or("")),
         };
-        let how = match (j["verdict"]["words"].as_str(), j["state"].as_str().unwrap_or("")) {
+        // How it ended in the service's words: its `ending` (one list on every door), else its verdict.
+        let words = super::report::ending(j).and(j["ending"]["words"].as_str()).or(j["verdict"]["words"].as_str());
+        let how = match (words, j["state"].as_str().unwrap_or("")) {
             (Some(words), _) => plain(words),
             (None, "walking") => "Still going".into(),
             (None, "queued" | "waiting_for_browser") => "Not started yet".into(),
+            // A site that didn't load, in the words `journeys status` and the agent's tools use.
+            (None, "failed") if j["error"] == "unreachable" => "Site didn't load".into(),
+            (None, "failed") if super::never_began(j) => "Didn't start".into(),
             (None, "failed") => "Stopped partway".into(),
             (None, "cancelled") => "Cancelled".into(),
             (None, _) => "Ended".into(),
         };
         let task = one_line(j["task"].as_str().unwrap_or(""), 80);
         let id = plain(j["id"].as_str().unwrap_or(""));
+        // The service's one count, the same in the extension's History and on the status.
+        let count = j["issueCount"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map_or(String::new(), |n| format!(" · {}", super::plural(n, "issue")));
+        // Its review didn't finish, so the count is the walk's own: said as History and agents say it.
+        let unfinished = if j["reviewIncomplete"] == true {
+            " · review didn't finish"
+        } else {
+            ""
+        };
         // Which repository it ran in; none for one in the person's own space.
         let repo = j["repo"].as_str().map_or(String::new(), |r| say.dim(&format!("  {}", plain(r))));
-        say.out(io, &format!("  {}  {}  {who} · {how}{repo}", say.bold(&id), say.dim(&when)));
+        say.out(io, &format!("  {}  {}  {who} · {how}{count}{unfinished}{repo}", say.bold(&id), say.dim(&when)));
         if !task.is_empty() {
             say.out(io, &format!("      {task}"));
         }
@@ -157,7 +169,7 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
             let head = j["head"].as_str().filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
             let mut about: Vec<String> = head.map(|h| format!("commit {}", &h[..h.len().min(7)])).into_iter().collect();
             if let Some(n) = j["findings"].as_u64() {
-                about.push(if n == 0 { "nothing to fix".into() } else { super::plural(n, "thing") + " to fix" });
+                about.push(if n == 0 { "no issues".into() } else { super::plural(n, "issue") });
             }
             if !about.is_empty() {
                 say.out(io, &say.dim(&format!("      {}", about.join(" · "))));
@@ -191,7 +203,7 @@ fn when(iso: &str) -> String {
 
 /// A 404 with a code the route has no line of its own for, as any read's.
 fn not_found(code: String) -> SessionError {
-    SessionError::Api(ApiError::Status { status: 404, code: Some(code), field: None })
+    SessionError::Api(ApiError::Status { status: 404, code: Some(code), field: None, why: None, apps: vec![] })
 }
 
 /// What a link names: the id of the person's own journey, or a shared read.
@@ -242,45 +254,4 @@ pub(super) fn lookup(door: &mut Door, link: &str) -> Result<Found, Stop> {
         Err(Ok(Some(code))) => Err(super::stop_of(not_found(code), &door.env)),
         Err(Err(stop)) => Err(stop),
     }
-}
-
-/// A journey someone shared: how it ended, the task, the things to fix and
-/// the replay; with `--steps` every step and what the persona said.
-pub(super) fn shared(read: &Value, say: &Say, io: &mut Io) -> i32 {
-    if say.json {
-        say.out(io, &serde_json::json!({ "shared": read }).to_string());
-        return 0;
-    }
-    if say.steps {
-        for (i, s) in read["steps"].as_array().into_iter().flatten().enumerate() {
-            let step = Step {
-                n: s["n"].as_u64().unwrap_or(i as u64 + 1),
-                did: s["did"].as_str().unwrap_or("").to_string(),
-                said: s["said"].as_str().map(str::to_string),
-                still: None,
-                after_still: None,
-                issue: None,
-                said_no: false,
-            };
-            report::step(say, io, &step);
-        }
-        say.out(io, "");
-    }
-    let ended = one_line(read["ended"].as_str().unwrap_or(""), MAX_ANSWER);
-    let who = one_line(read["persona"].as_str().unwrap_or(""), 80);
-    let headline = match (ended.is_empty(), who.is_empty()) {
-        (false, _) => ended,
-        (true, false) => format!("{who}'s journey, shared with you."),
-        (true, true) => "A journey shared with you.".into(),
-    };
-    say.out(io, &say.bold(&headline));
-    let task = one_line(read["task"].as_str().unwrap_or(""), MAX_ANSWER);
-    if !task.is_empty() {
-        say.out(io, &format!("Task: {task}"));
-    }
-    report::things_to_fix(read, &Map::new(), None, say, io);
-    if let Some(replay) = read["replay"].as_str() {
-        say.out(io, &format!("Watch it again: {}", plain(replay)));
-    }
-    0
 }

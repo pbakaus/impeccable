@@ -60,7 +60,7 @@ Fields marked with * are spec-standard. Others are provider extensions.
 
 Notes:
 - Gemini CLI validates only `name` and `description`; other spec fields are parsed but ignored.
-- Codex CLI uses a separate `agents/openai.yaml` sidecar for skill metadata (icons, branding, MCP tools, invocation control). Codex also auto-discovers subagents bundled inside an installed skill's `agents/` folder (TOML), which is how Impeccable ships its asset-producer. Standalone custom agents can still live under `.codex/agents/` or `~/.codex/agents/`, but Impeccable no longer installs anything there.
+- Codex CLI uses a separate `agents/openai.yaml` sidecar inside a skill's `agents/` folder for skill metadata (icons, branding, MCP tools, invocation control). Standalone subagent roles are discovered from `.codex/agents/*.toml` (project) and `$CODEX_HOME/agents/*.toml` (user, default `~/.codex/agents/`), which is where Impeccable installs its five roles.
 - Codex CLI hooks ship under `[features].hooks = true` (still flagged), require `/hooks` trust ceremony per-update, and are disabled on Windows.
 - Hermes Agent reads the Agent Skills spec as-is. Spec-defined fields (`name`, `description`, `license`, `compatibility`, `metadata`) are parsed and stored; harness-specific extensions (`user-invocable`, `argument-hint`, `allowed-tools`, `disable-model-invocation`, `model`, `effort`, `context`, `agent`, `hooks`) are unknown keys and silently ignored. Hermes hooks are in-process Python plugin callbacks rather than a frontmatter field or manifest (so the design hook ships as a plugin; see the hook table below). It has no per-skill tool ACL and no slash-command equivalent of `user-invocable` (skills are loaded via `/skill <name>` or auto-loaded; sub-commands like `/impeccable polish` are routed from the skill body, not declared in frontmatter). Hermes adds two frontmatter fields not in the spec: `platforms:` (OS filter; default = all) and `environments:` (relevance gate over `kanban`, `docker`, `s6`). Unknown fields are silently ignored.
 - Kiro recognizes `user-invocable` and `disable-model-invocation` per community reports but does not formally document them.
@@ -124,10 +124,12 @@ All harnesses support the `{skill-name}/SKILL.md` directory structure with optio
 
 | Harness | Native directory | File format |
 |---------|------------------|-------------|
-| Claude Code | `.claude/agents/` (installed plugin) | Markdown with YAML frontmatter |
-| Codex CLI | `<skill>/agents/` (nested, auto-discovered) | TOML |
+| Claude Code | `.claude/agents/` (project) / `~/.claude/agents/` (user) | Markdown with YAML frontmatter |
+| Codex CLI | `.codex/agents/` (project) / `$CODEX_HOME/agents/` (user, default `~/.codex/agents/`) | TOML |
+| Grok Build | `.cursor/agents/` (project) / `~/.cursor/agents/` (user) | Markdown with YAML frontmatter |
+| GitHub Copilot | `.github/agents/` (project) / `~/.copilot/agents/` (user) | Markdown (`.agent.md`) with YAML frontmatter |
 
-Impeccable keeps canonical agent prompts under `skill/agents/` and emits provider-native files only for harnesses with a documented on-disk subagent format. Claude reads its agents from the installed plugin; Codex auto-discovers the TOML bundled inside the installed skill's own `agents/` folder, so the normal skills install carries it with no separate sidecar.
+Impeccable keeps canonical agent prompts under `skill/agents/` and emits provider-native files only for harnesses with a documented on-disk subagent format. For Codex, skills live under `.agents/skills/` while `npx impeccable install --providers=codex` installs the five TOML role files into `.codex/agents/` (project) or `$CODEX_HOME/agents/` (user).
 
 **Spawn / permission model** (matters more than directory support when building skills):
 
