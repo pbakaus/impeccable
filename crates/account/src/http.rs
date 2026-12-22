@@ -253,7 +253,7 @@ impl Client {
                 .read_to_end(&mut buf)
                 .map_err(read_error)?;
             if buf.len() as u64 > max_bytes {
-                return Err(ApiError::Network("answer too large".into()));
+                return Err(ApiError::Network(TOO_LARGE.into()));
             }
             serde_json::from_slice(&buf).map_err(|_| ApiError::Network(NOT_JSON.into()))?
         };
@@ -354,7 +354,7 @@ impl Client {
             .read_to_end(&mut buf)
             .map_err(read_error)?;
         if buf.len() as u64 > max {
-            return Err(ApiError::Network("answer too large".into()));
+            return Err(ApiError::Network(TOO_LARGE.into()));
         }
         Ok((buf, value))
     }
@@ -362,14 +362,19 @@ impl Client {
 
 /// What a 2xx answer that is not JSON reads as: the service did answer.
 pub const NOT_JSON: &str = "the service sent an answer that is not JSON";
+/// What an answer past the size this client reads reads as: the service did answer.
+pub const TOO_LARGE: &str = "answer too large";
 
 fn json_body(result: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, ApiError> {
     let resp = result.map_err(classify)?;
     let mut buf = Vec::new();
     resp.into_reader()
-        .take(MAX_JSON)
+        .take(MAX_JSON + 1)
         .read_to_end(&mut buf)
         .map_err(read_error)?;
+    if buf.len() as u64 > MAX_JSON {
+        return Err(ApiError::Network(TOO_LARGE.into()));
+    }
     serde_json::from_slice(&buf)
         .map_err(|_| ApiError::Network(NOT_JSON.into()))
 }

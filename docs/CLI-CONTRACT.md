@@ -4323,6 +4323,12 @@ trying the page. A cancelled journey with no replay names its page.
   request, every push, each with the commit it ran on (`head`, short), how
   many issues its review kept (`findings`; nothing when null) and
   its replay link.
+  `--state <state>`, `--after <time>` and `--app <key>` narrow it as MCP's
+  `journey.list` does (`--app` with the repository from `--repo`, else the
+  checkout); every filter goes on each page read and on the `--before` hint.
+  A row ends with its repository (`repo`) when the service sends one. A list
+  that is empty under a filter says `No journeys match <the flags given>.`;
+  only an unfiltered one says `No journeys yet.`
 - `journeys status <id | run id | link> [--wait <seconds>] [--steps]` reads how a
   journey went or where it stands, following it for at most that long first.
   A link to the journey's page (`…/outings/<id>`) is read by the id in it;

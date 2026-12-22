@@ -2179,6 +2179,10 @@ impl Service {
                 Some(code) => format!("Impeccable refused that ({code}). Check your plan and workspace access."),
                 None => "Impeccable refused that. Check your plan and workspace access.".into(),
             })),
+            // The service answered, with more than one answer may carry (a journey's stills, say): ask for less.
+            Err(SessionError::Api(ApiError::Network(m))) if m == impeccable_account::http::TOO_LARGE => Err(Failure::Other(
+                "Impeccable's answer was too large to read here (over 1 MB). Ask for less at once, such as fewer stills.".into(),
+            )),
             Err(SessionError::Api(ApiError::Network(_))) => Err(Failure::Other("Impeccable can’t be reached right now. Try again in a minute.".into())),
             Err(e) => Err(Failure::Other(e.to_string())),
         };
