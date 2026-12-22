@@ -313,6 +313,15 @@ describe('release pro step', () => {
       NeedsPerson,
     );
 
+    // Auto run with matching engine and successful publish but non-success publish-staging refuses.
+    await assert.rejects(
+      verifyProReady(makeApi({
+        runs: [{ id: 15, conclusion: 'success', head_sha: HEAD_OK, display_title: 'Pro CLI release (auto staging->production)' }],
+        jobsByRun: { 15: [{ name: 'publish-staging (0.1.5)', conclusion: 'skipped' }, { name: 'publish', conclusion: 'success' }] },
+      }), { engine: '0.1.5', sha: SHA, log: () => {} }),
+      NeedsPerson,
+    );
+
     // Auto run with missing or mismatched head_sha pin refuses.
     await assert.rejects(
       verifyProReady(makeApi({
