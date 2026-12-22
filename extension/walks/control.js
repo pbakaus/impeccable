@@ -410,10 +410,10 @@ ops.step = async ({ step }) => { dispatch({ type: 'step', step }); return {}; };
 ops.checks = async ({ met }) => { dispatch({ type: 'checks', met }); return {}; };
 /** The person's own tab, while a walk of it has not yet shown its result: the result opens beside it, once. */
 let resultBeside = null;
-ops.finish = async ({ outcome }) => {
+ops.finish = async ({ outcome, failed }) => {
   // On the walk's own server only: its public host or its app host (handoff.js).
   const replayUrl = resultLink(outcome?.replayUrl, (await chrome.storage.session.get('handoff')).handoff?.socket);
-  dispatch({ type: 'finish', outcome, replayUrl });
+  dispatch({ type: 'finish', outcome, replayUrl, failed });
   const beside = resultBeside;
   if (replayUrl && beside !== null) {
     resultBeside = null;
@@ -517,6 +517,8 @@ hooks.opened.push((tab) => {
 hooks.closed.push((why, tab) => {
   // Before the end shows: what the persona left typed, so the end can say it (the tab is the person's from here).
   if (tab?.leftTyped?.length) dispatch({ type: 'left', fields: tab.leftTyped, more: tab.leftMaybeMore === true });
+  // A tab it opened that stays because the person had it (driver.js `letGo`): the end says it is left for them.
+  if (tab?.kept) dispatch({ type: 'kept', by: tab.kept });
   dispatch(why === 'stopped' ? { type: 'stop' } : detachAction(why));
   release();
 });

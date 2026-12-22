@@ -1021,6 +1021,23 @@ for (const [label, marks, named] of [['said No at step 2', { 2: 'no', 3: 'no' },
   });
 }
 
+// Catches a walk held too long told in the panel as a dropped connection: the server's last word says why it ended,
+// the socket closing after it changes nothing, and its results stay one press away, their count settling as any end's does.
+test('the side panel says a walk held too long ended for that, with its results', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { reduce } = await import('../extension/walks/view.js');
+  const { COPY } = await import('../extension/walks/panel/copy.js');
+  const replayUrl = 'https://impeccable.reviews/app/tidy/outings/o-1';
+  const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome: { finished: false, issues: [] }, replayUrl, failed: 'held-too-long' }, { type: 'fail', reason: 'connection' }].reduce(reduce, STUBS.waiting);
+  const row = { id: 'o-1', task: 'Add a to-do', persona: { name: 'Mira' }, at: 1, url: replayUrl, repo: null, outcome: 'done', issues: 2, ending: 'partway' };
+  const h = await sidePanel({ view: ended, status: signedIn, tab: 7, handoff: { outing: 'o-1' }, journeys: { ok: true, journeys: [row] } });
+  const said = () => [h.body.dataset.screen, h.body.dataset.reason, h.app.querySelector('p.err')?.textContent, h.app.querySelector('[data-act="results"]')?.attributes['data-issues']];
+  assert.deepEqual(said(), ['end', 'held-too-long', COPY.failed['held-too-long'], '0']);
+  t.mock.timers.tick(3000);
+  for (let n = 0; n < 5; n += 1) await tick();
+  assert.deepEqual(said(), ['end', 'held-too-long', COPY.failed['held-too-long'], '2'], 'settled: its count, in place');
+});
+
 // Catches (REN-2331): the delighted face on a walk whose persona didn't get through.
 for (const [label, outcome, mood, heading] of [['got through', { finished: true, issues: [] }, 'delighted', / got through\.$/], ['with friction', { finished: true, issues: [{ n: 1 }] }, 'confident', / got through, with friction\.$/], ['got partway', { finished: false, issues: [] }, 'confused', / got partway\.$/], ['ran out of time', { finished: false, issues: [], outOfTime: true }, 'confused', / ran out of time\.$/],
   // The server's ending wins over what the panel would work out; one it doesn't know is read as before.

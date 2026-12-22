@@ -5,9 +5,10 @@
 // shared facts every line of the row must state, as `{name}`. A `-no-page`, `-no-step`, `-no-status` or `-pr` key is
 // the same door's line when that value is missing or the start or list was by pull request, `-own` for one outside a
 // repository, in the person's own space, and `-held-too-long` for a journey that ended that way; `mcp-repo`,
-// `mcp-owner` and `mcp-apps` are the agent's line when it has that value to name, and `cli-personas` and `cli-saved`
-// the terminal's line when that list was refused, where nothing was being started. `{name|fallback}` falls back when
-// the door has no value for it. `aliases` names, per door, the row a code an older service sends is read as.
+// `mcp-owner` and `mcp-apps` are the agent's line when it has that value to name, `cli-personas` and `cli-saved` the
+// terminal's line when that list was refused, where nothing was being started, and `cli-no-workspace` and `cli-moved`
+// the terminal's line for the service's `why` on `no-access`. `{name|fallback}` falls back when the door has no value
+// for it. `aliases` names, per door, the row a code an older service sends is read as.
 //
 // Read by the engine (crates/account/src/journeys/lines.rs), the extension (walks/panel/copy.js) and the service, which
 // keeps a copy. Everything after `export default` is plain JSON, so all three parse it the same way: keep it that way.
@@ -39,10 +40,12 @@ export default {
       "cli-list-pr": "You can't see the journeys on {repo}#{pr}: you can't read that repository on GitHub, or it isn't connected to Impeccable.",
       "cli-personas": "You can't see {repo|that repository}'s personas with this sign-in. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone with access to add you.",
       "cli-saved": "You can't see {repo|that repository}'s saved journeys with this sign-in. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone with access to add you.",
+      "cli-no-workspace": "None of your Impeccable workspaces is {owner|that repository's owner}, so journeys can't reach {repo|that repository}. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone at {owner|the owner} to add you.",
+      "cli-moved": "{repo|That repository} has moved or been renamed on GitHub. Name it as it is now with --repo owner/name.",
       "panel": null,
       "mcp": "The person can't start journeys there. Ask them to get someone with access to add them, or start it in their own space (leave out workspace and repo).",
       "mcp-repo": "The person can't start journeys in {repo}. Ask them to get someone with access to add them, or start it in their own space (leave out workspace and repo).",
-      "note": "`mcp-repo` when the agent named the repository."
+      "note": "`mcp-repo` when the agent named the repository. The terminal reads `cli-no-workspace` and `cli-moved` when the service's `why` is `no-workspace` or `moved`, for a start and a list alike; for `no-push` or `no-read`, or no `why`, its command's own line."
     },
     "no-github": {
       "cli": "This sign-in has no GitHub access to {repo|that repository}, so journeys can't reach it. 1. Run `{login}` and sign in with GitHub. 2. Run this again.",
@@ -372,8 +375,7 @@ export default {
       "facts": ["held-wait", "no-credit"],
       "cli": "The journey waited on you for over {held-wait} in all, so it ended. {no-credit} Run this again when you're ready.",
       "panel": "The journey waited on you for over {held-wait} in all, so it ended. {no-credit}",
-      "mcp": "The journey waited on the person for over {held-wait} in all, so it ended. {no-credit} Start it again when they're ready.",
-      "note": "The panel has its line, but never hears this code yet: its walk ends as a dropped connection."
+      "mcp": "The journey waited on the person for over {held-wait} in all, so it ended. {no-credit} Start it again when they're ready."
     },
     "unanswered": {
       "facts": ["no-credit"],

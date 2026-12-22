@@ -4407,6 +4407,8 @@ base64url and dots (`<body>.<signature>`, a few thousand characters at
 most). An id of any other shape is `outdated` when the service sends it
 and bad usage when `--plan` gives it. The steps are printed, the risky ones marked
 as unable to be undone. Someone at the terminal is asked "Start it? [y/n]"
+under the time left to answer ("About 29 minutes left to answer.", from
+`plan.until`; no such line from a service that sends none)
 (anything typed before the plan showed is dropped):
 yes sends the same start again with `plan: <id>`; anything else, Ctrl-D
 included, ends with `declined`, exit 2, and nothing runs. Nobody to ask
@@ -4566,8 +4568,9 @@ person said no to the plan), `bad-plan`. A refusal the service says more
 about also carries its `why`: `bad-plan` with `expired` (the plan is more
 than 30 minutes old), `other-journey` (made for another goal, address,
 persona, device, repository or app) or `used` (it started a journey
-already). Each prints its own line. With no `why`, or one this version has no
-line for, the code's own line is printed and `--json` carries no `why`.
+already), and `no-access` with `no-workspace` or `moved` (see the service's
+refusals below). Each prints its own line. With no `why`, or one this version
+has no line for, the code's own line is printed and `--json` carries no `why`.
 
 Sign-in is `impeccable login`. It requests `journeys:start` only when the
 service lists it in `scopes_supported`. The command never starts a sign-in:
@@ -4662,6 +4665,12 @@ end the command. A code this version has no line for keeps the service's
 code in `--json`, a refusal with no code is `unknown`, and an answer whose
 shape this version cannot read is `outdated`: all three say to update the
 CLI. A `bad-url` refusal of a `--pr` start names the pull request.
+A `no-access` refusal may carry `why`: `no-workspace` (none of the person's
+workspaces owns the repository) and `moved` (the name is one a repository had
+before it moved or was renamed) get their own line on every command but
+`journeys share`; `no-push`, `no-read` or none keep the command's own line.
+`journeys personas` and `journeys saved` need only read access to the
+repository; a start needs push access.
 
 The CLI never builds a page address. It shows and opens only the `page` the
 service names, and only when that is https (http between a loopback service

@@ -419,6 +419,11 @@ export const COPY = {
       const list = more ? `${named.join(', ')} and maybe other fields` : named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
       return `${name || 'Your persona'} typed in ${list}. The page may still save that text.`;
     },
+    /** The journey's own tab, left open because the person had it: every other tab it opened closes as it ends. */
+    kept: {
+      takeover: (name) => `You took over ${name ? `${name}’s` : 'the'} tab, so it stays open for you.`,
+      'sign-in': (name) => `${name ? `${name}’s` : 'The'} tab paused for your sign-in, so it stays open for you.`,
+    },
     home: 'Done',
     /** The list of what a persona ran into, shown in the panel where the account has no app page to open (the store reviewer). */
     issues: (name) => `What ${name || 'your persona'} ran into`,
@@ -475,7 +480,6 @@ export const COPY = {
     'left-site': (site) => told('ended', 'left-site', { host: hostOf(site) }),
     unguarded: 'Chrome wouldn’t let the journey guard this page, so it stopped. Try again.',
     unanswered: (site, name) => told('ended', 'unanswered', { persona: name }),
-    /** Worded, but not heard yet: the service doesn't tell the panel this code, and its walk ends as `connection`. */
     'held-too-long': told('ended', 'held-too-long'),
   },
 

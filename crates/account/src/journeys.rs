@@ -356,9 +356,14 @@ fn not_pro(env: &HashMap<String, String>) -> String {
 
 /// The line for a refusal whose service said which of its code's cases it
 /// was (`why`). A `why` this version has no line for keeps the code's own.
-fn because_line(code: &str, why: &str) -> Option<String> {
+fn because_line(code: &str, why: &str, c: &Ctx) -> Option<String> {
     const AGAIN: &str = "Run the same command without --plan for a new plan.";
+    let no_access = |key: &str| {
+        lines::line("refused", "no-access", key, &[("repo", &c.repo), ("owner", c.repo.split('/').next().unwrap_or(""))])
+    };
     Some(match (code, why) {
+        ("no-access", "no-workspace") => no_access("cli-no-workspace")?,
+        ("no-access", "moved") => no_access("cli-moved")?,
         ("bad-plan", "expired") => format!("That plan is more than 30 minutes old. {AGAIN}"),
         ("bad-plan", "other-journey") => {
             format!("That plan was made for another goal, address, persona, device, repository or app. {AGAIN}")
@@ -442,7 +447,7 @@ impl Stop {
             Stop::NoApp(keys) if keys.is_empty() => refusal_line("no-app", c).unwrap_or_default(),
             Stop::NoApp(keys) => format!("{} has no app called {}. Its apps are {}: pick one with --app <key>.", c.repo, c.app, keys.join(", ")),
             Stop::Usage(line) | Stop::SignIn(line) | Stop::Said(_, line) => line.clone(),
-            Stop::Because(code, why) => because_line(code, why).unwrap_or_else(|| Stop::Refusal(code.clone()).line(c)),
+            Stop::Because(code, why) => because_line(code, why, c).unwrap_or_else(|| Stop::Refusal(code.clone()).line(c)),
         }
     }
 
@@ -462,7 +467,7 @@ impl Stop {
 fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
     // A refusal the service said which case of it was, with a line for that case.
     if let SessionError::Api(ApiError::Status { code: Some(code), why: Some(why), .. }) = &e {
-        if because_line(code, why).is_some() {
+        if because_line(code, why, &Ctx::default()).is_some() {
             return Stop::Because(code.clone(), why.clone());
         }
     }
@@ -1194,6 +1199,9 @@ fn journey(
         }
         // Only a reply typed once the plan shows is its yes.
         approve::forget();
+        if let Some(line) = approve::plan_left_line(&plan, approve::now()) {
+            say.info(io, &line);
+        }
         io.out("Start it? [y/n]: ");
         let _ = io.stdout.flush();
         let reply = approve::next_line(ctrl_c);
@@ -2146,6 +2154,7 @@ fn saved(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop
 
 /// A list refused `no-access` says what the person can't see, never that a
 /// journey can't start: nothing was being started. The code stays `no-access`.
+/// One whose `why` has a line of its own ([`because_line`]) keeps that line.
 fn read_refused(stop: Stop, key: &str, c: &Ctx) -> Stop {
     if !matches!(&stop, Stop::Refusal(code) if code == "no-access") {
         return stop;
