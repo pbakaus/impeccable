@@ -3871,6 +3871,9 @@ describe('walk worker', () => {
       await reopen({ url: `${app}/`, allow: [app], free: true, goes: true });
       assert.deepEqual(await follow(kit, 'https://shop.example/', 'yes'), ['Fetch.continueRequest']);
       assert.deepEqual([stopped('shop.example', -1), stopped('app.shop.example', -1)], [true, false]);
+      // And a visited site under the first one is held all the same (Greptile on this PR).
+      assert.deepEqual(await follow(kit, 'https://checkout.app.shop.example/', 'yes'), ['Fetch.continueRequest']);
+      assert.deepEqual([stopped('checkout.app.shop.example', -1), stopped('shop.example', -1), stopped('app.shop.example', -1)], [true, true, false]);
       await ops.close();
       await settle(20);
       assert.deepEqual(rules(), [], 'and none outlives the journey');
