@@ -3644,6 +3644,11 @@ describe('walk worker', () => {
       stop: async () => assert.equal(await command('stop'), true),
       // The line to the server dropping, as worker.js has it.
       dropped: async () => { dispatch({ type: 'fail', reason: 'connection' }); await ops.close(); },
+      // Take over pressed while the walk is already closing.
+      overtaken: async () => { const closing = ops.close(); assert.equal(await command('takeover'), true); await closing; },
+      // The tab seen off the walk's site: on another site, or on a page only the person can open there.
+      away: async () => { for (const listener of listeners.updated) listener(11, { url: 'https://elsewhere.example.com/' }); await settle(20); },
+      ownPage: async () => { for (const listener of listeners.updated) listener(11, { url: 'chrome://settings/' }); await settle(20); },
     };
     // `had`: the person took the tab over or signed in on it, and gave it back (`back`) or not before the end.
     const ends = async ({ agentJourney = true, had = null, back = true, end }) => {
@@ -3670,6 +3675,9 @@ describe('walk worker', () => {
         ['even once given back', { had: 'takeover', end: 'done' }, [[], 'takeover']],
         ['or when the line drops', { had: 'takeover', end: 'dropped' }, [[], 'takeover']],
         ['a tab the person signed in on stays', { had: 'sign-in', end: 'done' }, [[], 'sign-in']],
+        ['a tab taken over as the walk closes stays', { end: 'overtaken' }, [[], 'takeover']],
+        ['a tab the guard found on another site goes', { end: 'away' }, [[11], null]],
+        ['one the person opened a page of Chrome’s in stays', { end: 'ownPage' }, [[], null]],
       ]) assert.deepEqual(await ends(how), left, label);
       assert.deepEqual(fronted, [], 'nothing is brought to the front');
       // The person's own agent's session keeps its tab: it is no journey.

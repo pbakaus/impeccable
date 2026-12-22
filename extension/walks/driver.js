@@ -752,10 +752,12 @@ function frameEvent(sessionId, method, params) {
 
 /**
  * The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. `goes`: the walk's
- * own tab closes too (`ownsTab`, decided before the walk ended).
+ * own tab closes too (`ownsTab`, decided before the walk ended, and asked again here).
  */
 async function letGo(tab, why, goes = false) {
   hush = false;
+  // Taken over while the walk was ending: it is the person's after all.
+  goes &&= ownsTab(tab);
   // However it ended (Cancel on Chrome's debugging bar too: Greptile on this PR), what the persona left typed is said,
   // unless the tab itself went. A tab closed here is still said: the page may save it as it unloads.
   if (why === 'target_closed') tab.leftTyped = [];
@@ -2768,6 +2770,8 @@ function noteDocument(tab, { type, frame }) {
 /** Fails closed: a walked tab seen off its site is no longer walked. The guard holds every request, so this is the net under it. */
 function escaped(url) {
   if (!walk || stillHome(url, walk.allowed, walk.agent) || (heldAtSignIn && isSignInPage(url))) return;
+  // No page can send its tab to an address that is not the web's (`chrome://`, a file): the person did, and is using it.
+  if (webOrigin(url) === null) walk.handled ??= 'address';
   void endWalk({ event: 'stopped', by: 'guard', url: redactWalkUrl(String(url)).slice(0, 500) }, 'left-site');
 }
 
