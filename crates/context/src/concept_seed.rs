@@ -2257,10 +2257,13 @@ mod tests {
         let mut offline_env = make_env();
         offline_env.insert("IMPECCABLE_OFFLINE".into(), "1".into());
         let mut auth_called = false;
-        let (mut io, _) = Io::captured("", proj.clone(), offline_env);
+        let (mut io, cap) = Io::captured("", proj.clone(), offline_env);
         let code = run_with_roll(&args, &mut io, Some(&mut |_, _, _, _| { auth_called = true; None }));
         assert_eq!(code, 0);
         assert!(!auth_called);
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
+        // Its body forbids a rerun with network, so its pick stop must not ask for one.
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.starts_with(t::STOP_PICK) && out.contains("IMPECCABLE_OFFLINE is set"), "{out}");
     }
 }

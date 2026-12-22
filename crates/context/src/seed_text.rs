@@ -78,21 +78,20 @@ pub const RENDER_CHALLENGER_RULE: &str = "       - @@RULE@@";
 pub const RENDER_COMPOSITION_RULE: &str = "       - @@RULE@@";
 pub const REROLL_DERIVE_TEXT: &str = " Derive\n  genuinely new grounded candidates from unexplored angles before judging\n  these fresh challengers.";
 
-// PRESENTATION: the decision-round procedure from reference/new-work.md
-// (steps 4-5, the decision-page and build-path paragraphs), condensed and
-// printed after every roll so a truncated read of that file cannot lose it.
-// new-work.md stays the source of truth; change the two together.
 // The pick stop, the first line of a first direction roll. Agents that read the
 // hand took a code-first build path or a clear brief as leave to build without
-// the user's pick; with this line and LOOK PICK in the boot, Codex opened the
-// page in 30 of 30 redesign chats against 23 of 30 without them. The wording is
-// the measured one: change it only with a new side-by-side run.
+// the user's pick. The wording is the one measured in Codex chats (#2269):
+// change it only with a new side-by-side run.
 pub const STOP_PICK: &str = "STOP: this hand is not approval, and code-first or a clear brief is not a look pick. Next: serve-question --schema, then serve-question --start (Loop when LOOP_ROUND applies). No site file or site image until the user picks on that page.\n";
 
 // Its form when the roll service could not be reached: a sandboxed shell is the
 // usual cause, so the rerun comes before the page.
 pub const STOP_UNREACHABLE: &str = "STOP: offline hand. Rerun this command outside the sandbox first. Then show the hand on the decision page (serve-question --start) and wait for the user's pick before any site file or site image.\n";
 
+// PRESENTATION: the decision-round procedure from reference/new-work.md
+// (steps 4-5, the decision-page and build-path paragraphs), condensed and
+// printed after every roll so a truncated read of that file cannot lose it.
+// new-work.md stays the source of truth; change the two together.
 pub const PRESENTATION_HEADER: &str = "PRESENTATION (the decision round, condensed from new-work.md; follow it even when your read of that file came back cut):";
 
 // The ask step (new-work.md step 2), printed on a first roll because a run that
