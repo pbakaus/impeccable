@@ -4229,7 +4229,9 @@ shows as `?`), the scores the replay has (`scores.success.value`,
 `scores.delight.value`; one left out or null is not printed, never as 0), then the issues: the review's `findings` when the
 service sends them, worst first (P0 before P1 before P2), each with its
 severity, step, title and its `fix` on the line under it; else the outcome's
-`issues`. Why the journey stopped is a line of its own and never counted:
+`issues`. Their count is the service's `issueCount` when it sends one, the
+same number its list and the extension's History say, else how many are
+listed. Why the journey stopped is a line of its own and never counted:
 `outcome.stop` when the service sends it, else a first issue of a journey that
 didn't get there saying the persona left or ran out of time. `reviewing:
 true` adds a line that the review is still running. Then the replay link and
@@ -4289,7 +4291,8 @@ trying the page. A cancelled journey with no replay names its page.
   the state: a failed journey reads "Site didn't load" when its first page
   didn't load (`unreachable`), "Didn't start" when it never began
   (`startedAt` null), else "Stopped partway"; the result of `journeys
-  status` for either opens "didn't start". `--limit` is 1 to 50. A page shorter
+  status` for either opens "didn't start". The row then says how many
+  issues when `issueCount` is above 0. `--limit` is 1 to 50. A page shorter
   than asked that carries `older` is read on from `older` (at most five
   reads); when `older` is left, the last line names `journeys list --before
   <older>`. With `--pr <n>` (the repository from `--repo`, else the

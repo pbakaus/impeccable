@@ -127,7 +127,12 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
         };
         let task = one_line(j["task"].as_str().unwrap_or(""), 80);
         let id = plain(j["id"].as_str().unwrap_or(""));
-        say.out(io, &format!("  {}  {}  {who} · {how}", say.bold(&id), say.dim(&when)));
+        // The service's one count, the same in the extension's History and on the status.
+        let count = j["issueCount"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map_or(String::new(), |n| format!(" · {}", super::plural(n, "issue")));
+        say.out(io, &format!("  {}  {}  {who} · {how}{count}", say.bold(&id), say.dim(&when)));
         if !task.is_empty() {
             say.out(io, &format!("      {task}"));
         }
