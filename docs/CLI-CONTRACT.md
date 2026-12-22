@@ -4335,6 +4335,15 @@ trying the page. A cancelled journey with no replay names its page.
   once more if it goes unanswered; with `--wait`, no read starts after that
   time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
+- `journeys still <id> <step>` reads one step's picture with the CLI's login
+  (`GET /cli/v1/journeys/<id>/stills/<n>`; only the journey's starter gets
+  it), saves it in the temp folder as `impeccable-journey-<id>-step-<n>.<ext>`
+  and prints the path, so an agent with no web sign-in can open it. A
+  `no-outing` 404 reads the journey's status: one that reads exits 2 with
+  `no-still`, naming the steps that have a picture when the step asked for
+  is past its last; one that doesn't is `no-outing`. A 404 with no code is a
+  service from before the route, `not-built` (exit 2) when the journey
+  itself reads there.
 - `journeys answer <id> yes|no|continue` answers what a journey waits on: a
   plan held for its yes, the Yes or No it stands on, or `continue` once the
   person has signed in themselves in the journey's tab. It takes the id or a
@@ -4521,7 +4530,7 @@ service adds reaches a script without a new CLI); `{id, state, device, page}`
 for `--detach` (with `needs`, `chrome` and `chromeUntil` when sent); `{id, state, steps,
 issues, transcript, device, page, needs?, chrome?}` for a journey still
 going or waiting on the person; `{state: "needs_confirm", plan}` for a plan
-that waits for a yes; the service's answer as sent for `journeys answer`; `{journeys: [...]}` for several devices; the service's
+that waits for a yes; the service's answer as sent for `journeys answer`; `{id, step, file}` for `journeys still`; `{journeys: [...]}` for several devices; the service's
 answer as sent for `journeys list` (several pages read on: `{journeys,
 older?}`); `{shared}` for a share link;
 `{error, device?, id?}` for anything that stopped the command, where `error`

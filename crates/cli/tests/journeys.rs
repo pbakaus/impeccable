@@ -1342,6 +1342,37 @@ fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
 }
 
 #[test]
+fn a_steps_picture_is_saved_with_the_login_and_a_missing_one_is_named() {
+    // Catches: the picture fetched without the login (the fake answers a /cli/ route only to a signed request), the
+    // file not written where it says, a journey with no such step read as journeys being off, and a service without
+    // the route read as a missing picture.
+    let (fake, env) = signed_in("journeys-still");
+    fake.route("GET", "/cli/v1/journeys/j1/stills/2", 200, vec![("content-type", "image/webp".into())], b"RIFF-webp".to_vec());
+    let out = impeccable(&env, &["journeys", "still", "j1", "2", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let v = stdout_json(&out);
+    let file = v["file"].as_str().unwrap();
+    assert_eq!((&v["id"], &v["step"], file.ends_with("impeccable-journey-j1-step-2.webp")), (&json!("j1"), &json!(2), true));
+    assert_eq!(std::fs::read(file).unwrap(), b"RIFF-webp");
+    let _ = std::fs::remove_file(file);
+
+    // A step past the journey's last names the steps that have one; a service without the route says so, never "no picture".
+    answer(&fake, "GET", ONE, 200, json!({ "id": "j1", "state": "done", "steps": [{ "n": 1, "did": "Opened /" }, { "n": 2, "did": "Clicked Buy" }] }));
+    answer(&fake, "GET", "/cli/v1/journeys/j1/stills/9", 404, json!({ "error": "no-outing" }));
+    fake.route("GET", "/cli/v1/journeys/j1/stills/1", 404, vec![("content-type", "text/plain".into())], "404 Not Found");
+    for (step, code, said) in [("9", "no-still", "no picture for step 9 of that journey. Steps 1 to 2 have one."), ("1", "not-built", "doesn't send a journey's pictures to the terminal yet")] {
+        let out = impeccable(&env, &["journeys", "still", "j1", step, "--json"]).output().unwrap();
+        assert_eq!((out.status.code(), stdout_json(&out)), (Some(2), json!({ "error": code, "id": "j1" })));
+        let line = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(line.contains(said) && (code == "no-still" || !line.contains("no picture")), "{line}");
+    }
+
+    let out = impeccable(&env, &["journeys", "still", "j1"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(fake.hits("/cli/v1/journeys/j1/stills/9"), 1);
+}
+
+#[test]
 fn personas_of_your_own_are_made_and_removed_outside_any_repository() {
     // Catches: no way to make or remove a persona from the terminal, a create that sends anything but the person's
     // words and choices, a name already taken changed with no word, and `journeys create` read as a goal called create.

@@ -56,6 +56,8 @@ const MAX_GOAL: usize = 2000;
 const MAX_URL: usize = 2048;
 /// Characters of a persona's answer the result prints.
 const MAX_ANSWER: usize = 600;
+/// The largest still `journeys still` takes.
+const MAX_STILL: u64 = 5 * 1024 * 1024;
 
 const POLL: Duration = Duration::from_secs(1);
 /// How long a journey is watched before the command stops watching.
@@ -137,6 +139,9 @@ const USAGE: &str = "Usage:
       their card, and they take journeys on any site with --as <slug>
   impeccable journeys personas remove <slug> [--json]
       delete one of your own personas for good
+  impeccable journeys still <id> <step> [--json]
+      save a step's picture to a file and print where; its link on the
+      journey's page needs a web sign-in, this uses your login
 
 Options:
   --url <address>      where the journey starts, such as http://localhost:5173/todos
@@ -1872,6 +1877,59 @@ fn stop(id: &str, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> 
     Ok(0)
 }
 
+/// `journeys still`: one step's picture, read with this login and saved where
+/// an agent can open it. A still's link on the journey's page needs a web
+/// sign-in, which an agent in a terminal does not have.
+fn still(id: &str, step: u32, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    let url = format!("{}{JOURNEYS}/{id}/stills/{step}", door.account.issuer);
+    let (bytes, kind) = door
+        .session
+        .call(|client, token| client.get_bytes(&url, token, Some("content-type"), MAX_STILL))
+        .map_err(|e| no_still(e, id, step, door))?;
+    let ext = match kind.as_deref().and_then(|t| t.split(';').next()).map(str::trim) {
+        Some("image/png") => "png",
+        Some("image/webp") => "webp",
+        Some("image/jpeg") => "jpg",
+        _ => return Err(Stop::Outdated),
+    };
+    let file = std::env::temp_dir().join(format!("impeccable-journey-{id}-step-{step}.{ext}"));
+    std::fs::write(&file, &bytes)
+        .map_err(|e| Stop::Said("not-saved", format!("Couldn't save the picture to {}: {e}.", file.display())))?;
+    let shown = file.display().to_string();
+    if say.json {
+        say.out(io, &json!({ "id": id, "step": step, "file": shown }).to_string());
+    }
+    say.info(io, &format!("Step {step}'s picture is saved to {shown}"));
+    Ok(0)
+}
+
+/// Why `journeys still` got no picture. A service from before stills reached
+/// the terminal has no route for them, a 404 with no code. One with the route
+/// answers `no-outing` both for a journey that isn't theirs and for a step with
+/// no picture; the journey's own status tells those apart.
+fn no_still(e: SessionError, id: &str, step: u32, door: &mut Door) -> Stop {
+    let no_route = matches!(e, SessionError::Api(ApiError::Status { status: 404, code: None, .. }));
+    let stop = stop_of(e, &door.env);
+    if !no_route && stop.code() != "no-outing" {
+        return stop;
+    }
+    let journey = match door.get(&format!("{JOURNEYS}/{id}")) {
+        Ok(journey) => journey,
+        Err(stop) => return stop,
+    };
+    if no_route {
+        return Stop::Said("not-built", "Impeccable doesn't send a journey's pictures to the terminal yet. See them on the journey's page.".into());
+    }
+    let steps = journey["steps"].as_array().map_or(0, Vec::len);
+    let line = format!("Impeccable has no picture for step {step} of that journey.");
+    Stop::Said("no-still", match steps {
+        0 => format!("{line} It has no steps yet."),
+        1 if step > 1 => format!("{line} Only step 1 has one."),
+        _ if step as usize > steps => format!("{line} Steps 1 to {steps} have one."),
+        _ => line,
+    })
+}
+
 /// `journeys personas`: who can take a journey in the app, by name and role.
 fn personas(door: &mut Door, ctx: &Ctx, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     // The person's own when there is no repository: asked with no query at all.
@@ -2091,7 +2149,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // A workflow may be called `status` too: with somewhere to start, it is
     // that workflow.
     let sub = match a.words.first().map(String::as_str) {
-        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "answer"))
+        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "answer" | "still"))
             if a.url.is_none() && (a.pr.is_none() || s == "list") =>
         {
             Some(s)
@@ -2170,6 +2228,20 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
             let mut door = Door::open(io)?;
             ctx.id = Some(id.clone());
             return approve::command(&id, body, &mut door, say, io);
+        }
+        Some("still") => {
+            let id = a.words.get(1).and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
+            let step = a.words.get(2).filter(|n| n.len() <= 5).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n >= 1);
+            let (Some(id), Some(step), 3) = (id, step, a.words.len()) else {
+                let example_cmd = crate::next_step::command(&io.env, "journeys still <id> 2");
+                return Err(usage(format!("Name the journey by the id it printed, and the step by its number, such as `{example_cmd}`.")));
+            };
+            if starts || a.wait.is_some() {
+                return Err(usage("journeys still takes only the journey's id, the step's number and --json.".into()));
+            }
+            let mut door = Door::open(io)?;
+            ctx.id = Some(id.clone());
+            return still(&id, step, &mut door, say, io);
         }
         Some(sub @ ("status" | "stop")) => {
             let word = a.words.get(1).filter(|_| a.words.len() == 2);
