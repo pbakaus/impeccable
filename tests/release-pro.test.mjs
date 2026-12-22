@@ -280,4 +280,68 @@ describe('release pro step', () => {
     const paged = await verifyProReady(pagedApi, { engine: '0.1.5', sha: SHA, log: () => {} });
     assert.equal(paged.id, 250);
   });
+
+  it('verifyProReady accepts auto staging->production push runs only when engine, publish, and head_sha pin match', async () => {
+    const HEAD_OK = 'c65d2e1d06c3a8229ac3f320845fa22de7cc67fd';
+    const HEAD_OLD = '1111111111111111111111111111111111111111';
+    const makeApi = ({ runs = [], jobsByRun = {}, pinByRef = { main: SHA, [HEAD_OK]: SHA, [HEAD_OLD]: OLD } } = {}) => async (method, route) => {
+      if (method === 'GET' && route.includes('/contents/')) {
+        const ref = new URL(`https://example${route}`).searchParams.get('ref');
+        return manifest(pinByRef[ref] ?? OLD);
+      }
+      if (method === 'GET' && route.includes('/cli-pro-release.yml/runs')) return { workflow_runs: runs };
+      const jobMatch = route.match(/\/actions\/runs\/(\d+)\/jobs/);
+      if (method === 'GET' && jobMatch) return { jobs: jobsByRun[Number(jobMatch[1])] ?? [] };
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+
+    // Auto run for a different engine (0.1.50 vs 0.1.5) refuses.
+    await assert.rejects(
+      verifyProReady(makeApi({
+        runs: [{ id: 10, conclusion: 'success', head_sha: HEAD_OK, display_title: 'Pro CLI release (auto staging->production)' }],
+        jobsByRun: { 10: [{ name: 'publish-staging (0.1.50)', conclusion: 'success' }, { name: 'publish', conclusion: 'success' }] },
+      }), { engine: '0.1.5', sha: SHA, log: () => {} }),
+      NeedsPerson,
+    );
+
+    // Auto run without successful publish job refuses.
+    await assert.rejects(
+      verifyProReady(makeApi({
+        runs: [{ id: 11, conclusion: 'success', head_sha: HEAD_OK, display_title: 'Pro CLI release (auto staging->production)' }],
+        jobsByRun: { 11: [{ name: 'publish-staging (0.1.5)', conclusion: 'success' }, { name: 'publish', conclusion: 'skipped' }] },
+      }), { engine: '0.1.5', sha: SHA, log: () => {} }),
+      NeedsPerson,
+    );
+
+    // Auto run with matching engine and successful publish but non-success publish-staging refuses.
+    await assert.rejects(
+      verifyProReady(makeApi({
+        runs: [{ id: 15, conclusion: 'success', head_sha: HEAD_OK, display_title: 'Pro CLI release (auto staging->production)' }],
+        jobsByRun: { 15: [{ name: 'publish-staging (0.1.5)', conclusion: 'skipped' }, { name: 'publish', conclusion: 'success' }] },
+      }), { engine: '0.1.5', sha: SHA, log: () => {} }),
+      NeedsPerson,
+    );
+
+    // Auto run with missing or mismatched head_sha pin refuses.
+    await assert.rejects(
+      verifyProReady(makeApi({
+        runs: [
+          { id: 12, conclusion: 'success', display_title: 'Pro CLI release (auto staging->production)' },
+          { id: 13, conclusion: 'success', head_sha: HEAD_OLD, display_title: 'Pro CLI release (auto staging->production)' },
+        ],
+        jobsByRun: {
+          12: [{ name: 'publish-staging (0.1.5)', conclusion: 'success' }, { name: 'publish', conclusion: 'success' }],
+          13: [{ name: 'publish-staging (0.1.5)', conclusion: 'success' }, { name: 'publish', conclusion: 'success' }],
+        },
+      }), { engine: '0.1.5', sha: SHA, log: () => {} }),
+      NeedsPerson,
+    );
+
+    // Auto run with matching publish-staging (<engine>), publish success, and head_sha pin passes.
+    const ok = await verifyProReady(makeApi({
+      runs: [{ id: 14, conclusion: 'success', head_sha: HEAD_OK, display_title: 'Pro CLI release (auto staging->production)', html_url: 'https://example/run/14' }],
+      jobsByRun: { 14: [{ name: 'publish-staging (0.1.5)', conclusion: 'success' }, { name: 'publish', conclusion: 'success' }] },
+    }), { engine: '0.1.5', sha: SHA, log: () => {} });
+    assert.equal(ok.id, 14);
+  });
 });
