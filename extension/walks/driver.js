@@ -544,6 +544,9 @@ export function watchedFromTerminal(pageTabId) { terminal = typeof pageTabId ===
  */
 const ownsTab = (tab) => !tab.adopted && !tab.agent && !tab.handled && driver.by === null;
 
+/** No page can send its tab to an address that is not the web's (`chrome://`, a file): the person did, and is using it. */
+const personOpened = (url, tab) => !stillHome(url, tab.allowed, tab.agent) && webOrigin(url) === null;
+
 /** Whom to ask before a deed or another site (control.js): resolves to `yes`, `no`, or `void` when the walk stopped walking. */
 let asker = async () => 'no';
 export function onAsk(listener) { asker = listener; }
@@ -768,7 +771,9 @@ async function letGo(tab, why, goes = false) {
   for (const hook of hooks.closed) { try { await hook(why, tab); } catch { /* a listener's failure is its own */ } }
   // Only the tab, and with it the group `open` made for it alone (Chrome drops a group left empty), never the journey's
   // page. No window comes to the front for it, and the person's tab in front stays in front.
-  if (goes) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
+  // Where it is now is read first: nothing watched it since the walk let go (Greptile on this PR).
+  const at = goes ? await chrome.tabs.get(tab.tabId).catch(() => null) : null;
+  if (at && !personOpened(at.pendingUrl || at.url, tab)) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
 }
 
 /** Ends the walk from in here: the debugger leaves at once, and the other end is told why. */
@@ -2770,8 +2775,7 @@ function noteDocument(tab, { type, frame }) {
 /** Fails closed: a walked tab seen off its site is no longer walked. The guard holds every request, so this is the net under it. */
 function escaped(url) {
   if (!walk || stillHome(url, walk.allowed, walk.agent) || (heldAtSignIn && isSignInPage(url))) return;
-  // No page can send its tab to an address that is not the web's (`chrome://`, a file): the person did, and is using it.
-  if (webOrigin(url) === null) walk.handled ??= 'address';
+  if (personOpened(url, walk)) walk.handled ??= 'address';
   void endWalk({ event: 'stopped', by: 'guard', url: redactWalkUrl(String(url)).slice(0, 500) }, 'left-site');
 }
 

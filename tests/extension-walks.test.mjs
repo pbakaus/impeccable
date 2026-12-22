@@ -3649,6 +3649,12 @@ describe('walk worker', () => {
       // The tab seen off the walk's site: on another site, or on a page only the person can open there.
       away: async () => { for (const listener of listeners.updated) listener(11, { url: 'https://elsewhere.example.com/' }); await settle(20); },
       ownPage: async () => { for (const listener of listeners.updated) listener(11, { url: 'chrome://settings/' }); await settle(20); },
+      // The same, once the walk has let go and hears no more of the tab.
+      ownPageLate: async () => {
+        const { get } = chrome.tabs;
+        chrome.tabs.get = async (id) => ({ ...(await get(id)), url: 'chrome://settings/' });
+        try { await ops.close(); } finally { chrome.tabs.get = get; }
+      },
     };
     // `had`: the person took the tab over or signed in on it, and gave it back (`back`) or not before the end.
     const ends = async ({ agentJourney = true, had = null, back = true, end }) => {
@@ -3678,6 +3684,7 @@ describe('walk worker', () => {
         ['a tab taken over as the walk closes stays', { end: 'overtaken' }, [[], 'takeover']],
         ['a tab the guard found on another site goes', { end: 'away' }, [[11], null]],
         ['one the person opened a page of Chrome’s in stays', { end: 'ownPage' }, [[], null]],
+        ['even as the walk closes', { end: 'ownPageLate' }, [[], null]],
       ]) assert.deepEqual(await ends(how), left, label);
       assert.deepEqual(fronted, [], 'nothing is brought to the front');
       // The person's own agent's session keeps its tab: it is no journey.
