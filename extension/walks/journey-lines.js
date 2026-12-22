@@ -374,8 +374,7 @@ export default {
       "facts": ["held-wait", "no-credit"],
       "cli": "The journey waited on you for over {held-wait} in all, so it ended. {no-credit} Run this again when you're ready.",
       "panel": "The journey waited on you for over {held-wait} in all, so it ended. {no-credit}",
-      "mcp": "The journey waited on the person for over {held-wait} in all, so it ended. {no-credit} Start it again when they're ready.",
-      "note": "The panel has its line, but never hears this code yet: its walk ends as a dropped connection."
+      "mcp": "The journey waited on the person for over {held-wait} in all, so it ended. {no-credit} Start it again when they're ready."
     },
     "unanswered": {
       "facts": ["no-credit"],
