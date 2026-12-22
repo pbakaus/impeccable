@@ -1787,12 +1787,14 @@ const found = () => (view.outcome ? pre.settled?.issues ?? view.outcome.issues.l
  */
 const SETTLE_AFTER_S = [3, 10, 20, 30, 60, 60, 60, 60, 60, 60];
 let settling = null;
+/** The server said how it went, a journey it ended early (held too long) included. */
+const hasOutcome = () => (view.state === 'done' || view.state === 'failed') && Boolean(view.outcome);
 async function settleEnd() {
-  if (stubbed || view.state !== 'done' || !view.outcome) return;
+  if (stubbed || !hasOutcome()) return;
   const id = (await chrome.storage.session.get('handoff').catch(() => ({}))).handoff?.outing;
   if (typeof id !== 'string' || settling === id) return;
   settling = id;
-  const still = () => settling === id && view.state === 'done' && !ended;
+  const still = () => settling === id && hasOutcome() && !ended;
   for (const wait of SETTLE_AFTER_S) {
     await new Promise((done) => { setTimeout(done, wait * 1000); });
     if (!still()) return;
