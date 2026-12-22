@@ -258,7 +258,7 @@ export const COPY = {
   make: {
     describe: 'Who are you, and what do you love or hate in apps?',
     action: 'Create',
-    /** The persona's own device (`home.widths` names each), and one disability: each choice and its line. */
+    /** The persona's own device (`home.widths` names each), and one disability: each choice and its line, one for each in ../persona-options.json. */
     device: 'Preferred device',
     disability: 'Disability',
     disabilities: {
@@ -266,6 +266,10 @@ export const COPY = {
       'low-vision': ['Low vision', 'blurry, low contrast'],
       blind: ['Blind', 'uses a screen reader'],
       'colour-blind': ['Colour-blind', 'red and green look alike'],
+      motor: ['Unsteady hands', 'slow and imprecise with a mouse or touch'],
+      hearing: ['Hard of hearing', 'needs captions'],
+      cognitive: ['Focus and memory', 'needs one step at a time'],
+      dyslexia: ['Dyslexia', 'skims, reads slowly'],
     },
     /** On the + once the person has as many of their own as the server allows. */
     full: (max) => `You can make up to ${max || 3} personas for now`,
@@ -329,6 +333,8 @@ export const COPY = {
     reading: (name) => `${name} is reading the task…`,
     title: (name) => `${name}’s plan`,
     risky: 'Some steps can’t be undone. Go ahead?',
+    /** What a step that can't be undone does (delete, pay, send), said the same on the plan and when asked mid-journey. */
+    undone: (kind) => `Can’t be undone${{ delete: ': it deletes something', pay: ': it pays', send: ': it sends something' }[kind] ?? ''}`,
     edit: 'Edit the task',
     start: 'Start journey',
     at: { tablet: 'At tablet width, 820 × 1180', phone: 'At phone width, 390 × 844' },
@@ -367,6 +373,8 @@ export const COPY = {
     go: (name, host) => `Let ${name || 'your persona'} go to ${host}?`,
     yes: 'Yes',
     no: 'No',
+    /** The time left to answer, in ms, from the deadline the server sent with the question; nothing without one. */
+    left: (ms) => (ms < 60_000 ? 'Less than a minute left' : `About ${Math.round(ms / 60_000)} min left`),
     /** The person's own agent asks for a site (agent.js). */
     site: (name, host) => `Let ${name || 'your agent'} use ${host}?`,
     once: 'Allow once',
@@ -403,7 +411,7 @@ export const COPY = {
     failed: 'The journey ended.',
     found: (name, n) => `${name || 'Your persona'} found ${issues(n)}`,
     beforeStop: 'before you stopped the journey',
-    saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} didn’t get it done.`,
+    saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} got partway.`,
     /** What the persona typed in, said when it ended: it's the person's tab now, and the page may still save that text. */
     /** `more`: it may have typed in other fields too, so the list is never said as if it were whole. */
     leftTyped: (name, fields, more = false) => {
@@ -426,6 +434,8 @@ export const COPY = {
     recent: 'Last 24 hours',
     earlier: 'Earlier',
     failed: 'Couldn’t load your journeys.',
+    /** Its review didn't finish, so its count is the walk's own: as the terminal and agents say it. */
+    reviewIncomplete: 'Review didn’t finish',
     /** How a journey ended, as its end screen says it. */
     ended: {
       issues: (name, n) => `${name} found ${issues(n)}`,
@@ -433,6 +443,17 @@ export const COPY = {
       stopped: (name) => `You stopped ${name}`,
       failed: (name) => `${name} didn’t finish`,
       running: (name) => `${name} is on the way`,
+    },
+    /** How a journey ended by the server's one list (`ending`), when it sends one: in the end screen's words. */
+    ending: {
+      through: (name) => `${name} got through`,
+      friction: (name, n) => (n ? `${name} got through, with ${issues(n)}` : `${name} got through, with friction`),
+      partway: (name) => `${name} got partway`,
+      'out-of-time': (name) => `${name} ran out of time`,
+      'said-no': (name) => `You said No, so ${name} got partway`,
+      stopped: (name) => `${name}’s journey stopped`,
+      'not-started': (name) => `${name} didn’t start`,
+      failed: (name) => `${name} stopped early`,
     },
     when: (at, now = Date.now()) => {
       const minutes = Math.floor((now - at) / 60_000);

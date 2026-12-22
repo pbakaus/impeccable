@@ -11,12 +11,15 @@ use std::time::Duration;
 pub enum ApiError {
     /// The service answered with a status; `code` is its `error` field,
     /// `field` its optional `field` identifier and `why` its optional `why`
-    /// (which case of the code it was), when each is a plain token.
+    /// (which of the code's cases it was), when each is a plain token.
+    /// `apps` is the app keys a journeys `no-app` refusal lists, each a
+    /// plain token; empty for every other answer.
     Status {
         status: u16,
         code: Option<String>,
         field: Option<String>,
         why: Option<String>,
+        apps: Vec<String>,
     },
     /// No answer (DNS, connect, TLS, timeout), or an answer we could not read.
     Network(String),
@@ -32,6 +35,12 @@ impl ApiError {
     pub fn field(&self) -> Option<&str> {
         match self {
             ApiError::Status { field, .. } => field.as_deref(),
+            ApiError::Network(_) => None,
+        }
+    }
+    pub fn why(&self) -> Option<&str> {
+        match self {
+            ApiError::Status { why, .. } => why.as_deref(),
             ApiError::Network(_) => None,
         }
     }
@@ -244,7 +253,7 @@ impl Client {
                 .read_to_end(&mut buf)
                 .map_err(read_error)?;
             if buf.len() as u64 > max_bytes {
-                return Err(ApiError::Network("answer too large".into()));
+                return Err(ApiError::Network(TOO_LARGE.into()));
             }
             serde_json::from_slice(&buf).map_err(|_| ApiError::Network(NOT_JSON.into()))?
         };
@@ -345,7 +354,7 @@ impl Client {
             .read_to_end(&mut buf)
             .map_err(read_error)?;
         if buf.len() as u64 > max {
-            return Err(ApiError::Network("answer too large".into()));
+            return Err(ApiError::Network(TOO_LARGE.into()));
         }
         Ok((buf, value))
     }
@@ -353,14 +362,19 @@ impl Client {
 
 /// What a 2xx answer that is not JSON reads as: the service did answer.
 pub const NOT_JSON: &str = "the service sent an answer that is not JSON";
+/// What an answer past the size this client reads reads as: the service did answer.
+pub const TOO_LARGE: &str = "answer too large";
 
 fn json_body(result: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, ApiError> {
     let resp = result.map_err(classify)?;
     let mut buf = Vec::new();
     resp.into_reader()
-        .take(MAX_JSON)
+        .take(MAX_JSON + 1)
         .read_to_end(&mut buf)
         .map_err(read_error)?;
+    if buf.len() as u64 > MAX_JSON {
+        return Err(ApiError::Network(TOO_LARGE.into()));
+    }
     serde_json::from_slice(&buf)
         .map_err(|_| ApiError::Network(NOT_JSON.into()))
 }
@@ -371,7 +385,7 @@ fn classify(e: ureq::Error) -> ApiError {
             let mut buf = Vec::new();
             let _ = resp.into_reader().take(16 * 1024).read_to_end(&mut buf);
             let parsed = serde_json::from_slice::<serde_json::Value>(&buf).ok();
-            let token = |key: &str| {
+            let plain = |key: &str| {
                 parsed
                     .as_ref()
                     .and_then(|v| v.get(key).and_then(|c| c.as_str()).map(str::to_string))
@@ -381,7 +395,7 @@ fn classify(e: ureq::Error) -> ApiError {
                                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                     })
             };
-            let (code, why) = (token("error"), token("why"));
+            let (code, why) = (plain("error"), plain("why"));
             let field = parsed
                 .as_ref()
                 .and_then(|v| v.get("field").and_then(|c| c.as_str()).map(str::to_string))
@@ -392,11 +406,25 @@ fn classify(e: ureq::Error) -> ApiError {
                             b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
                         })
                 });
+            let apps = parsed
+                .as_ref()
+                .and_then(|v| v.get("apps").and_then(|a| a.as_array()))
+                .into_iter()
+                .flatten()
+                .take(50)
+                .filter_map(|a| a.get("key").and_then(|k| k.as_str()))
+                .filter(|k| {
+                    (1..=80).contains(&k.len())
+                        && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                })
+                .map(str::to_string)
+                .collect();
             ApiError::Status {
                 status,
                 code,
                 field,
                 why,
+                apps,
             }
         }
         // Never the transport's own text: ureq quotes a rejected header

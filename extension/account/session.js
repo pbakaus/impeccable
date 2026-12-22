@@ -16,6 +16,7 @@ import {
   CLIENT_ID, authorizeUrl, challengeFor, codeBody, metadataUrl, randomText, readCallback, readMetadata, readTokens, refreshBody, resourceFor, revokeBody,
 } from './flow.js';
 import { isOutingPage } from '../walks/handoff.js';
+import { ENDINGS } from '../walks/view.js';
 
 /** The refresh tokens' place on disk: one record per account server, by its exact origin, in this extension's IndexedDB. */
 export function idbStore(name = 'impeccable-account') {
@@ -100,13 +101,19 @@ const originOnly = (value) => {
 const WAITING_MOST = 10;
 /** A waiting journey's id: an outing's, as the hand-off takes it (walks/handoff.js `ID`). */
 const WAITING_ID = /^[A-Za-z0-9_-]{1,80}$/;
+/** A repository as History names it: `owner/name`, as GitHub spells them. */
+const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+/** Whether the server's ms until something ends is one to show: a positive count of at most an hour. */
+const leftOf = (ms) => Number.isFinite(ms) && ms > 0 && ms <= 3_600_000;
 /** How a journey in History ended, as the server says it. */
 const OUTCOMES = ['issues', 'done', 'stopped', 'failed', 'running'];
 /** A plan's id: a signed string the server reads back, bound to the persona, task and site it was made for. */
 export const PLAN_ID = /^[A-Za-z0-9._~+/=-]{1,4096}$/;
-/** A plan as the server answers it: `{ id, steps: [{ text, risky }], risky }`, or null. */
+/** What a step that can't be undone does, as the server says it: kept only when it is one of these. */
+const KINDS = ['delete', 'pay', 'send'];
+/** A plan as the server answers it: `{ id, steps: [{ text, risky, kind? }], risky }`, or null. */
 function planOf(plan) {
-  const steps = Array.isArray(plan?.steps) ? plan.steps.filter((s) => typeof s?.text === 'string' && s.text.trim()).slice(0, 12).map((s) => ({ text: s.text.slice(0, 200), risky: s.risky === true })) : [];
+  const steps = Array.isArray(plan?.steps) ? plan.steps.filter((s) => typeof s?.text === 'string' && s.text.trim()).slice(0, 12).map((s) => ({ text: s.text.slice(0, 200), risky: s.risky === true, ...(KINDS.includes(s.kind) ? { kind: s.kind } : {}) })) : [];
   if (typeof plan?.id !== 'string' || !PLAN_ID.test(plan.id) || steps.length === 0) return null;
   return { id: plan.id, steps, risky: plan.risky === true || steps.some((s) => s.risky) };
 }
@@ -557,21 +564,25 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     },
 
     /**
-     * History: the person's own journeys, newest first, `[{ id, task, persona: { name, face? }, at, outcome, issues, url }]`,
-     * or null. A row opens its `url`, so only one of our app's outing pages (walks/handoff.js) is kept.
+     * History: the person's own journeys, newest first, `[{ id, task, persona: { name, face? }, at, outcome, ending, issues, repo, url, reviewIncomplete }]`,
+     * or null. A row opens its `url`, so only one of our app's outing pages (walks/handoff.js) is kept. `repo`: the
+     * `owner/name` it ran on, as the terminal's list names it; null for one on the person's own site. `reviewIncomplete`:
+     * its review didn't finish, so `issues` is the walk's own count. `id`: that one journey alone (the end screen's re-read).
      */
-    async journeys() {
+    async journeys({ id } = {}) {
       const at = issuer();
-      const list = await read(at, '/journeys');
+      const list = await read(at, typeof id === 'string' && id ? `/journeys?id=${encodeURIComponent(id)}` : '/journeys');
       const rows = rowsOf(list, 'journeys', (j) => typeof j?.id === 'string' && typeof j.task === 'string' && typeof j.persona?.name === 'string'
         && Number.isFinite(j.at) && OUTCOMES.includes(j.outcome) && typeof j.url === 'string' && isOutingPage(j.url))?.slice(0, 100);
       if (!rows) return null;
       // One fetch per face, however many of the person's journeys it walked.
       const faces = new Map();
       const faceFor = (face) => { if (!faces.has(face?.src)) faces.set(face?.src, faceOf(at, face)); return faces.get(face?.src); };
-      const drawn = await Promise.all(rows.map((j) => faceFor(j.persona.face)));
+      // The end screen's re-read draws no face.
+      const drawn = await Promise.all(rows.map((j) => (id ? null : faceFor(j.persona.face))));
       return rows.map((j, i) => ({ id: j.id, task: j.task.slice(0, 2000), persona: { name: j.persona.name.slice(0, 120), ...(drawn[i] ? { face: drawn[i] } : {}) },
-        at: j.at, outcome: j.outcome, issues: Number.isInteger(j.issues) && j.issues > 0 ? j.issues : 0, url: j.url }));
+        at: j.at, outcome: j.outcome, ending: ENDINGS.includes(j.ending?.outcome) ? j.ending.outcome : null, issues: Number.isInteger(j.issues) && j.issues > 0 ? j.issues : 0,
+        repo: typeof j.repo === 'string' && REPO.test(j.repo) ? j.repo : null, url: j.url, reviewIncomplete: j.reviewIncomplete === true }));
     },
 
     /** The person's apps, `[{ workspace, repo, app, name }]`, or null. */
@@ -583,8 +594,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
 
     /**
      * The check-in: the server hears Chrome is open, and answers the journeys an agent asked for that wait
-     * for the person's Start, `[{ id, page, persona, site, task, url? }]` (at most 3), or null. `url`: where the walk
-     * starts, when the server says. `auto`: this build can start a journey on its own on a site the person always
+     * for the person's Start, `[{ id, page, persona, site, task, url?, left? }]` (at most 3), or null. `url`: where the walk
+     * starts, when the server says; `left`: ms until it ends if Chrome hasn't begun it. `auto`: this build can start a journey on its own on a site the person always
      * allows, which the server tells the agent; it also acts on the person's `grant` given where the journey
      * was started (`{ allow: 'once' | 'always', origin }`, only for the journey's own start) and answers a Yes/No
      * from there (`answer`), which the server tells the agent too.
@@ -596,15 +607,16 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       // The oldest three, then any later one the person already allowed for its own start: it starts with no notice, so
       // it never waits behind three it can't overtake. Never more than a few.
       return rowsOf(list, 'journeys', (j) => typeof j?.id === 'string' && WAITING_ID.test(j.id) && typeof j.page === 'string' && j.page.length <= 2048, 'waiting')
-        ?.map((j) => ({ id: j.id, page: j.page, persona: text(j.persona, 40), site: text(j.site, 60), task: text(j.task, 120), ...(typeof j.url === 'string' && j.url.length <= 2048 ? { url: j.url } : {}), ...(journeyGrant(j.grant, j.url) ? { grant: journeyGrant(j.grant, j.url) } : {}) }))
+        ?.map((j) => ({ id: j.id, page: j.page, persona: text(j.persona, 40), site: text(j.site, 60), task: text(j.task, 120), ...(typeof j.url === 'string' && j.url.length <= 2048 ? { url: j.url } : {}), ...(journeyGrant(j.grant, j.url) ? { grant: journeyGrant(j.grant, j.url) } : {}), ...(leftOf(j.left) ? { left: j.left } : {}) }))
         .filter((j, at) => at < 3 || j.grant).slice(0, WAITING_MOST) ?? null;
     },
 
     /**
      * The Yes or No given where journey `id` was started (chat or the terminal) to the question it stands on now:
      * `{ ok: true, answer }` with `answer` null or `{ ask, question, value: 'yes' | 'no', q? }` (`q`: the question it was
-     * given to), and `carryOn` (`{ origin, at }`)
-     * when the person said there they have signed in at the sign-in it is paused at, `{ ok: false, gone: true }`
+     * given to), `carryOn` (`{ origin, at }`)
+     * when the person said there they have signed in at the sign-in it is paused at, and `left`, ms until the walk ends
+     * if nobody answers what it stands on (a question or a sign-in), `{ ok: false, gone: true }`
      * when the server has no such journey of this person's, or `{ ok: false }` when it could not be asked.
      */
     async answer(id) {
@@ -622,7 +634,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       const carry = answer.json?.continue;
       const carryOn = carry && typeof carry.at === 'string' && typeof carry.origin === 'string' && originOnly(carry.origin) ? { origin: carry.origin, at: carry.at } : null;
       const q = typeof given?.q === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(given.q) ? { q: given.q } : {};
-      return { ok: true, answer: read ? { ask: given.ask, question: given.question, value: given.value, ...q } : null, ...(carryOn ? { carryOn } : {}) };
+      const left = answer.json?.left;
+      return { ok: true, answer: read ? { ask: given.ask, question: given.question, value: given.value, ...q } : null, ...(carryOn ? { carryOn } : {}), ...(leftOf(left) ? { left } : {}) };
     },
 
     /**

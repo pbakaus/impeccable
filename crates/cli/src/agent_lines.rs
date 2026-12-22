@@ -200,7 +200,7 @@ mod tests {
         print(&mut io, false, true, false, false, None);
         drop(io);
         assert_eq!(text(&out.stdout), "");
-        assert_eq!(text(&out.stderr), "Not signed in to Impeccable (api.staging.impeccable.style): run npx impeccable login\n");
+        assert_eq!(text(&out.stderr), "Not signed in to Impeccable (api.staging.impeccable.style): run npx impeccable@latest login\n");
         // Before launch: no word about signing in.
         offer(false);
         let (mut io, out) = io_at(&dir);

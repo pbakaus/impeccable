@@ -110,6 +110,49 @@ pub(crate) fn consolidate_force(io: &Io, rest: &[String]) {
     }
 }
 
+/// Says once, on stderr, when this engine is newer than the last one that ran a command
+/// here. The launcher agents and Loop run (`bin/mcp`) picks the newest verified engine in
+/// `bin/`, so one that another command put there (a newer `npx impeccable`, `update`)
+/// takes over from the next call, and nothing else would say so. Only on commands a person
+/// or an agent runs and reads: the MCP server, hooks, live mode's helpers and workers
+/// would use the notice up unseen.
+pub(crate) fn note_engine_change(io: &mut Io, verb: &str) {
+    let read = matches!(
+        verb,
+        "context" | "detect" | "doctor" | "whoami" | "login" | "logout" | "status" | "taste" | "loop"
+            | "skills" | "install" | "update" | "check" | "journeys" | "world" | "walkthrough"
+    );
+    if !RELEASE_BUILD || !read {
+        return;
+    }
+    let Some(home) = impeccable_account::config::impeccable_home(&io.env) else {
+        return;
+    };
+    if let Some(line) = engine_change(&home, crate::VERSION) {
+        io.err(&line);
+    }
+}
+
+/// The notice when `version` is newer than the one on file, recording it. The first
+/// record says nothing: there is no earlier engine to name.
+fn engine_change(impeccable_home: &Path, version: &str) -> Option<String> {
+    let current = parse_plain_semver(version)?;
+    let bin_root = impeccable_home.join("bin");
+    if !bin_root.is_dir() || has_symlink_ancestor(impeccable_home, &bin_root) {
+        return None;
+    }
+    let stamp = bin_root.join(".engine-announced");
+    let last = fs::read_to_string(&stamp).ok().and_then(|s| parse_plain_semver(&s));
+    if last.as_ref().is_some_and(|l| *l >= current) {
+        return None;
+    }
+    write_atomic(&stamp, format!("{version}\n").as_bytes(), 0o600).ok()?;
+    let last = last?;
+    Some(format!(
+        "Impeccable's engine is now {version} (was {last}). Agents already running keep {last} until they restart.\n"
+    ))
+}
+
 fn enabled(io: &Io) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
@@ -1102,6 +1145,24 @@ mod tests {
         fs::write(path, &body).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         body.into_bytes()
+    }
+
+    #[test]
+    fn a_newer_engine_says_so_once_and_an_older_one_never() {
+        // Catches: the launcher's newest-engine pick changing the engine between two
+        // commands with nothing said, the notice repeating, and an older engine (an
+        // npx pinned to an earlier release) announcing itself as a change.
+        let home = temp_root("engine-change");
+        assert_eq!(engine_change(&home, "0.1.53"), None, "no bin folder: nothing to say");
+        fs::create_dir_all(home.join("bin")).unwrap();
+        assert_eq!(engine_change(&home, "0.1.53"), None, "the first record names no earlier engine");
+        assert_eq!(engine_change(&home, "0.1.53"), None);
+        let line = engine_change(&home, "0.1.54").expect("a newer engine says so");
+        assert!(line.starts_with("Impeccable's engine is now 0.1.54 (was 0.1.53)."), "{line}");
+        assert_eq!(engine_change(&home, "0.1.54"), None, "once");
+        assert_eq!(engine_change(&home, "0.1.51"), None, "an older engine is no update");
+        assert_eq!(engine_change(&home, "0.1.54"), None, "and doesn't reset the record");
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
