@@ -57,6 +57,11 @@ describe('walk contract with the web app', () => {
   ]) {
     it(`keeps the ${what}`, () => { assert.equal(source(file).match(pattern)?.[1], expected); });
   }
+
+  it('offers the persona options the CLI does', async () => {
+    const { default: options } = await import('../extension/walks/persona-options.js');
+    assert.deepEqual(options, JSON.parse(source('persona-options.json')));
+  });
 });
 
 // A journey the person's own agent started, handed over with no page (REN-3189): walked only on sites they always allow.
@@ -5728,6 +5733,30 @@ describe('derived extension manifests', () => {
     assert.deepEqual(walkMatches.filter((match) => /staging|localhost/.test(match)), []);
     assert.equal('key' in manifest, false);
     assert.match(readFileSync(path.join(store, 'shared/build.js'), 'utf8'), /devHosts: false, agent: true/);
+  });
+
+  // Chrome stops the worker after a short quiet time and starts it again for the next message. Some code runs the
+  // first time only: a worker that imports JSON never starts again, and nothing in the extension answers from then on.
+  it('starts its worker again each time Chrome has stopped it', async () => {
+    const { default: puppeteer } = await import('puppeteer');
+    const browser = await puppeteer.launch({ headless: true, pipe: true, enableExtensions: [STORE()], args: ['--host-resolver-rules=MAP * ~NOTFOUND'] });
+    try {
+      const isWorker = (target) => target.type() === 'service_worker' && target.url().endsWith('/background/chrome-worker.js');
+      const { host } = new URL((await browser.waitForTarget(isWorker)).url());
+      const page = await browser.newPage();
+      await page.goto(`chrome-extension://${host}/popup/settings.html`);
+      const ask = () => page.evaluate(() => chrome.runtime.sendMessage({ account: 'status' }).then((answer) => typeof answer, (error) => error.message));
+      assert.equal(await ask(), 'object');
+      for (const time of ['first', 'second']) {
+        const running = await browser.waitForTarget(isWorker);
+        const gone = new Promise((resolve) => { browser.on('targetdestroyed', (target) => { if (target === running) resolve(); }); });
+        await (await running.worker()).close();
+        await gone;
+        assert.equal(await ask(), 'object', `stopped a ${time} time`);
+      }
+    } finally {
+      await browser.close();
+    }
   });
 });
 
