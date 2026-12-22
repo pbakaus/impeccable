@@ -29,7 +29,8 @@ use crate::edit::{apply_span_edits, unified_diff, FileOutcome, RunOutcome, RunSu
 use impeccable_common::Io;
 use impeccable_core::registry::{filter_by_scopes, rule_scopes};
 use impeccable_detect::config::{
-    filter_detection_findings, read_detection_config, should_ignore_detection_file, DetectionConfig,
+    filter_detection_findings, find_config_root, read_detection_config, should_ignore_detection_file,
+    DetectionConfig,
 };
 use impeccable_detect::design_system::{load_design_system_for_target, DesignSystemCache};
 use impeccable_detect::file_system::{uses_html_engine, walk_dir_reporting};
@@ -364,6 +365,8 @@ struct DetectContext {
     cwd: String,
     home: String,
     config: DetectionConfig,
+    // Cache nested project configs per run. None bypasses discovery for --no-config.
+    file_configs: Option<HashMap<String, DetectionConfig>>,
     inline_ignores_enabled: bool,
     design_system_enabled: bool,
     no_advisory: bool,
@@ -401,6 +404,7 @@ impl DetectContext {
             cwd,
             home,
             config,
+            file_configs: opts.config_enabled.then(HashMap::new),
             inline_ignores_enabled,
             design_system_enabled,
             no_advisory: opts.no_advisory,
@@ -414,12 +418,26 @@ impl DetectContext {
             cwd: ".".to_string(),
             home: String::new(),
             config: DetectionConfig::raw(),
+            file_configs: None,
             inline_ignores_enabled,
             design_system_enabled: false,
             no_advisory: false,
             scopes: Vec::new(),
             ds_cache: DesignSystemCache::new(),
         }
+    }
+
+    fn ignores_file(&mut self, path: &str) -> bool {
+        let Some(configs) = &mut self.file_configs else {
+            return false;
+        };
+        let root = find_config_root(path, &self.cwd, &self.home);
+        let config = if root == self.cwd {
+            &self.config
+        } else {
+            configs.entry(root.clone()).or_insert_with(|| read_detection_config(&root))
+        };
+        should_ignore_detection_file(path, &root, config)
     }
 }
 
@@ -571,7 +589,7 @@ fn build_linked_css_index(
             let clean_href = href.split(['?', '#']).next().unwrap_or(href);
             let candidate = html_dir.join(clean_href);
             let candidate_str = candidate.to_string_lossy();
-            if should_ignore_detection_file(&candidate_str, &detect_ctx.cwd, &detect_ctx.config) {
+            if detect_ctx.ignores_file(&candidate_str) {
                 continue;
             }
             let canon = canonical_or_raw(&candidate);
@@ -705,9 +723,6 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
         };
         for f in changed_files {
             let resolved = jsp::resolve(&detect_ctx.cwd, &[&f]);
-            if should_ignore_detection_file(&resolved, &detect_ctx.cwd, &detect_ctx.config) {
-                continue;
-            }
             let p = PathBuf::from(&resolved);
             if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
                 continue;
@@ -737,9 +752,6 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
                     return Err(err);
                 }
                 for f in walked {
-                    if should_ignore_detection_file(&f, &detect_ctx.cwd, &detect_ctx.config) {
-                        continue;
-                    }
                     let fp = PathBuf::from(&f);
                     if std::fs::symlink_metadata(&fp).is_ok_and(|m| m.file_type().is_symlink()) {
                         continue;
@@ -751,9 +763,6 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
                     }
                 }
             } else if stat.is_file() {
-                if should_ignore_detection_file(&resolved, &detect_ctx.cwd, &detect_ctx.config) {
-                    continue;
-                }
                 if is_supported_file(&resolved_path)
                     || uses_html_engine(&resolved, &detect_ctx.config.extensions)
                 {
@@ -764,6 +773,7 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
     }
     files_to_scan.sort();
     files_to_scan.dedup();
+    files_to_scan.retain(|file| !detect_ctx.ignores_file(&file.to_string_lossy()));
 
     // Link local stylesheets to their referencing HTML pages BEFORE mutating anything on disk.
     let linked_css = build_linked_css_index(&files_to_scan, &mut detect_ctx);
@@ -2733,6 +2743,57 @@ body { background: #0a0a16; color: #fff; }
 </body></html>"#;
         let (out_u, _) = process_source(unicode_html, "unicode-class.html", "html", Some(&all_allowed_rules()));
         assert!(out_u.contains("标题"), "unicode class edit must not panic and preserve unicode class: {out_u}");
+    }
+
+    #[test]
+    fn detect_fix_respects_subproject_ignore_files() {
+        let dir = std::env::temp_dir().join(format!("distill-nested-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app/.impeccable")).unwrap();
+        std::fs::create_dir_all(dir.join("app/src")).unwrap();
+        std::fs::write(
+            dir.join("app/.impeccable/config.json"),
+            r#"{"detector":{"ignoreFiles":["src/index.html"]}}"#,
+        )
+        .unwrap();
+        let html = r#"<style>.tight { font-size: 48px; letter-spacing: -0.09em; }</style><h2 class="tight">Reported tight display headline</h2>"#;
+        let file = dir.join("app/src/index.html");
+        std::fs::write(&file, html).unwrap();
+
+        let opts = DistillOptions {
+            cwd: Some(dir.clone()),
+            paths: vec![file.clone()],
+            ..Default::default()
+        };
+        let raw = execute(&DistillOptions { config_enabled: false, ..opts.clone() }).unwrap();
+        assert_eq!(raw.summary.files_changed, 1, "--no-config still proposes the edit");
+        assert_eq!(execute(&opts).unwrap().summary.files_scanned, 0);
+
+        if std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            let changed = execute(&DistillOptions {
+                paths: Vec::new(),
+                changed: true,
+                ..opts.clone()
+            })
+            .unwrap();
+            assert_eq!(changed.summary.files_scanned, 0);
+        }
+
+        // An identical path in a sibling project is still eligible for rewriting.
+        std::fs::create_dir_all(dir.join("other/src")).unwrap();
+        let sibling = dir.join("other/src/index.html");
+        std::fs::write(&sibling, html).unwrap();
+        let written = execute(&DistillOptions { paths: vec![dir.clone()], write: true, ..opts }).unwrap();
+        assert_eq!(written.summary.files_scanned, 1);
+        assert_eq!(written.summary.files_changed, 1);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), html);
+        assert!(std::fs::read_to_string(sibling).unwrap().contains("letter-spacing: -0.04em"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
