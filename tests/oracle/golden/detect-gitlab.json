@@ -1,0 +1,7 @@
+{
+  "stdout": "[\n  {\n    \"description\": \"side-tab: A bar down one side of a rounded box. Use a full border, a background tint, or a leading icon or label instead. (border-left: 4px + border-radius: 10px)\",\n    \"check_name\": \"side-tab\",\n    \"fingerprint\": \"8a3cbbd8ed9429f0a9ca318b0b221b6a\",\n    \"severity\": \"major\",\n    \"location\": {\n      \"path\": \"card.html\",\n      \"lines\": {\n        \"begin\": 1\n      }\n    }\n  }\n]\n",
+  "stderr": "",
+  "exit": 2,
+  "signal": null,
+  "files": {}
+}

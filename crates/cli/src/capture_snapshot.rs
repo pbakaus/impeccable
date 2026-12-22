@@ -143,6 +143,30 @@ impl HtmlSnapshot {
         reduced_motion: bool,
         viewport: Option<[u32; 2]>,
     ) -> Result<Vec<impeccable_comp_verbs::asset_capture::AssetCapture>, String> {
+        self.capture_regions_with_box_mode(renderer, spec_path, region_ids, reduced_motion, viewport, false)
+    }
+    /// Captures a reflow frame (mobile on a landscape comp, desktop on a portrait
+    /// comp) whose viewport aspect differs from the comp's, scaling the unscored
+    /// measurement box onto both axes so it stays inside the viewport.
+    pub fn capture_reflow_regions_at_viewport(
+        self: &Arc<Self>,
+        renderer: &mut dyn impeccable_comp_verbs::asset_capture::AssetRenderer,
+        spec_path: &str,
+        region_ids: &[&str],
+        reduced_motion: bool,
+        viewport: Option<[u32; 2]>,
+    ) -> Result<Vec<impeccable_comp_verbs::asset_capture::AssetCapture>, String> {
+        self.capture_regions_with_box_mode(renderer, spec_path, region_ids, reduced_motion, viewport, true)
+    }
+    fn capture_regions_with_box_mode(
+        self: &Arc<Self>,
+        renderer: &mut dyn impeccable_comp_verbs::asset_capture::AssetRenderer,
+        spec_path: &str,
+        region_ids: &[&str],
+        reduced_motion: bool,
+        viewport: Option<[u32; 2]>,
+        reflow: bool,
+    ) -> Result<Vec<impeccable_comp_verbs::asset_capture::AssetCapture>, String> {
         use impeccable_comp_verbs::asset_capture::AssetCaptureRequest;
         self.verify_current()?;
         if region_ids.is_empty()
@@ -157,20 +181,19 @@ impl HtmlSnapshot {
         )
         .map_err(|e| e.to_string())?;
         let reference = spec["comp"].as_str().ok_or("spec has no reference")?;
-        let width = u32::try_from(
+        let comp_width = u32::try_from(
             spec["compSize"]["width"]
                 .as_u64()
                 .ok_or("missing reference width")?,
         )
         .map_err(|e| e.to_string())?;
-        let height = u32::try_from(
+        let comp_height = u32::try_from(
             spec["compSize"]["height"]
                 .as_u64()
                 .ok_or("missing reference height")?,
         )
         .map_err(|e| e.to_string())?;
-        let scale = viewport.map(|v| v[0] as f64 / width as f64).unwrap_or(1.);
-        let [width, height] = viewport.unwrap_or([width, height]);
+        let [width, height] = viewport.unwrap_or([comp_width, comp_height]);
         let server = self.serve()?;
         let mut requests = Vec::new();
         for region_id in region_ids {
@@ -193,13 +216,9 @@ impl HtmlSnapshot {
                 viewport: [width, height],
                 reduced_motion,
                 expected_box: {
-                    let mut b: impeccable_comp_verbs::asset_capture::CaptureBox =
+                    let b: impeccable_comp_verbs::asset_capture::CaptureBox =
                         serde_json::from_value(region["px"].clone()).map_err(|e| e.to_string())?;
-                    b.x *= scale;
-                    b.y *= scale;
-                    b.w *= scale;
-                    b.h *= scale;
-                    b
+                    scale_box_for_viewport(b, comp_width, comp_height, viewport, reflow)
                 },
                 reference_bytes: self
                     .bytes(reference)
@@ -536,4 +555,50 @@ fn respond(
         body.len()
     )?;
     stream.write_all(body)
+}
+
+fn scale_box_for_viewport(
+    mut b: impeccable_comp_verbs::asset_capture::CaptureBox,
+    comp_w: u32,
+    comp_h: u32,
+    viewport: Option<[u32; 2]>,
+    reflow: bool,
+) -> impeccable_comp_verbs::asset_capture::CaptureBox {
+    let Some([vp_w, vp_h]) = viewport else {
+        return b;
+    };
+    let (cw, ch) = (comp_w as f64, comp_h as f64);
+    let (vw, vh) = (vp_w as f64, vp_h as f64);
+    let x_scale = vw / cw;
+    let y_scale = if reflow { vh / ch } else { x_scale };
+    let in_bounds =
+        b.x >= 0. && b.y >= 0. && b.w > 0. && b.h > 0. && b.x + b.w <= cw && b.y + b.h <= ch;
+    b.x *= x_scale;
+    b.y *= y_scale;
+    b.w *= x_scale;
+    b.h *= y_scale;
+    if reflow && in_bounds {
+        b.w = b.w.min(vw - b.x);
+        b.h = b.h.min(vh - b.y);
+    }
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scale_box_for_viewport;
+    use impeccable_comp_verbs::asset_capture::CaptureBox;
+
+    #[test]
+    fn reflow_box_fits_desktop_viewport_for_portrait_comp_while_scored_mobile_keeps_proportional_scale() {
+        let px = CaptureBox { x: 12., y: 64., w: 136., h: 160. };
+        let desktop = scale_box_for_viewport(px, 160, 320, Some([1440, 900]), true);
+        assert!(desktop.y + desktop.h <= 900., "{desktop:?}");
+        assert!(desktop.x + desktop.w <= 1440., "{desktop:?}");
+        assert!((desktop.y - 180.).abs() < 1e-9 && (desktop.h - 450.).abs() < 1e-9, "{desktop:?}");
+
+        let mobile = scale_box_for_viewport(px, 160, 320, Some([390, 780]), false);
+        let scale = 390. / 160.;
+        assert!((mobile.y - 64. * scale).abs() < 1e-9 && (mobile.h - 160. * scale).abs() < 1e-9, "{mobile:?}");
+    }
 }

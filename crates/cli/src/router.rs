@@ -26,6 +26,19 @@ fn buffers_upload_json(args: &[String], io: &Io) -> bool {
 /// Route a CLI invocation using this build's hooks. Callers own stream flushing
 /// and process exit; registry registration is process-wide and idempotent.
 pub fn run(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
+    // A binary whose own entry didn't apply a hidden target flag gets it applied here.
+    let flagged;
+    let args = if args.first().is_some_and(|a| a == "--local" || a == "--staging") {
+        let mut owned = args.to_vec();
+        if let Err(e) = crate::try_target::take_flag(&mut owned, &mut io.env, true) {
+            io.err(&format!("impeccable: {e}\n"));
+            return 2;
+        }
+        flagged = owned;
+        &flagged[..]
+    } else {
+        args
+    };
     if buffers_upload_json(args, io) {
         let (mut capture, cap) = Io::captured("", io.cwd.clone(), io.env.clone());
         std::mem::swap(&mut io.stdout, &mut capture.stdout);
@@ -89,6 +102,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
     }
+    crate::engine_cleanup::note_engine_change(io, verb);
     crate::engine_cleanup::consolidate_once(io, verb, rest);
     if verb == "context" {
         if let Err(message) = impeccable_context::taste::explicit_focus(rest) {
@@ -130,12 +144,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             0
         }
         "--version" | "-v" => {
-            // The installed skill's version, the number `npx impeccable update` moves;
-            // the npm shim answers --version itself, so this reaches direct runs only.
-            let cwd = io.cwd.to_string_lossy().into_owned();
-            let version = impeccable_context::context_cli::installed_skill_version(&io.env, &cwd)
-                .unwrap_or_else(|| format!("{VERSION}+engine"));
-            io.out(&format!("{version}\n"));
+            // The same line the npm shim prints: the release, then this engine. The
+            // release is the shim's, else the installed skill's; without either it
+            // is left out rather than guessed.
+            let release = crate::loop_connect::cli_version(io).map(|v| format!(" {v}")).unwrap_or_default();
+            io.out(&format!("impeccable{release} (engine {VERSION})\n"));
             0
         }
         // Launcher handshake: a cheap discriminator so the launchers can tell
@@ -148,10 +161,17 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             0
         }
         "motion-capture" => impeccable_browser::motion::run(rest, io),
+        // Hidden: a fresh person on a local or staging service (not in help or the contract).
+        "try" => crate::try_target::run(rest, io),
         "detect" => detect(rest, io, &engines, pack.rule_pack),
         "ignores" | "ignore" => impeccable_detect::run_ignores(rest, io),
         // Account sign-in. These never dispatch to the Pro engine.
         "login" => {
+            // `login --agent-files yes|no --setup-report yes|no` records the answers a person gave
+            // their agent, and signs in to nothing.
+            if let Some(code) = crate::login_questions::record(rest, io) {
+                return code;
+            }
             // Login is the one setup command: with no skill in place for this machine's
             // agents yet, it installs as `install -y` does, then signs in.
             let help = rest.iter().any(|a| a == "--help" || a == "-h");
@@ -164,7 +184,18 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 .iter()
                 .all(|a| matches!(a.as_str(), "--no-browser" | "--force" | "--auth-only"));
             if valid && !auth_only && !impeccable_skills::commands::installed(io) {
-                let install = vec!["install".to_string(), "-y".to_string()];
+                // Login is a machine-level setup step, so its initial skill install targets
+                // user scope (`--user`): skills work across repos and Codex hooks land in
+                // `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json`) instead of an untrusted
+                // project `.codex/hooks.json`.
+                // `-y` answers for the skill alone: the design hook in the agents' user settings,
+                // outside any project, is asked for at a terminal and skipped otherwise.
+                let install = vec![
+                    "install".to_string(),
+                    "-y".to_string(),
+                    "--user".to_string(),
+                    "--ask-user-hooks".to_string(),
+                ];
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
                     if code == 0 {
@@ -208,17 +239,47 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 // "the formatting and line breaks in the cli are all over the place").
                 let setup = impeccable_account::setup_status::after_login_here(io, tools_added);
                 sign_in_summary(io, setup.as_ref());
+                // No one at a terminal: the decisions only the person can make, for their agent to ask.
+                crate::login_questions::print_for_agent(io);
             }
             code
         }
         "setup" => impeccable_account::setup::run(rest, io),
         "setup-report" => crate::setup_report::run(io),
         "logout" => {
+            // Agents' files are never cleaned from a sign-in kept in its own Impeccable home (a walk or
+            // a rehearsal), whose agents are the machine's. From the machine's own home they are, signed in
+            // or not, so a logout run again after a failed cleanup finishes it.
+            // Nor while another service's sign-in stands in this home: the lines are the same for both.
+            let clean_agents = !crate::install_sign_in::own_home(&io.env) && !impeccable_account::other_sign_in_recorded(io);
             let code = impeccable_account::run_logout(rest, io);
             // How we build needs a sign-in: session hooks go with it (Claude keeps its hook while Loop is connected).
-            if code == 0 && rest.is_empty() {
-                crate::claude_session::remove_unused(io);
-                crate::codex_session::remove(io);
+            // Also after a sign-out that failed to clear the stored sign-in: the person asked to leave, and the
+            // files are cleaned the same either way. Bad arguments (a non-empty `rest`) clean nothing.
+            if rest.is_empty() && clean_agents {
+                let mut failed = crate::claude_session::remove_unused(io);
+                failed.extend(crate::codex_session::remove(io));
+                // And the lines Impeccable put in the agents' rule files.
+                let (changed, stripped_failed) = crate::switch_sync::strip_on_logout(io);
+                failed.extend(stripped_failed);
+                // Each lock that was held says so once.
+                let mut seen = Vec::new();
+                failed.retain(|f| { let new = !seen.contains(f); if new { seen.push(f.clone()); } new });
+                let home = std::path::PathBuf::from(impeccable_context::util::homedir(&io.env));
+                let shown = |p: &std::path::Path| match p.strip_prefix(&home) {
+                    Ok(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
+                    Err(_) => p.to_string_lossy().replace('\\', "/"),
+                };
+                for file in &changed {
+                    io.err(&format!("Took Impeccable's lines out of {}.\n", shown(file)));
+                }
+                for (file, e) in &failed {
+                    let what = if file.as_os_str().is_empty() { "your agents' rule files".to_string() } else { shown(file) };
+                    io.err(&format!("Couldn't take Impeccable's lines out of {what}: {e}\n"));
+                }
+                if !failed.is_empty() {
+                    return 1;
+                }
             }
             code
         }
@@ -363,7 +424,12 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                     impeccable_common::proc::spawn_refresh_args(io, &io.cwd, "agent-lines-refresh", &args);
                 }
                 if let Some(on) = impeccable_account::switches::boot_choices(io, key.as_deref()) {
-                    io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
+                    // A sign-in that can't read Taste gets no line sending the agent to it.
+                    let lacks_taste = impeccable_account::sign_in_lacks_taste_read(io);
+                    let on: Vec<&str> = on.split(',').filter(|id| !(lacks_taste && *id == "taste")).collect();
+                    if !on.is_empty() {
+                        io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on.join(","));
+                    }
                 }
             }
             // Account-served DESIGN.md fallback: only for signed-in users with `design:read`
@@ -435,6 +501,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         }
         "embed-prompt" => impeccable_context::run_embed_prompt(rest, io),
         "signals" | "context-signals" => impeccable_context::run_signals(rest, io),
+        "design-sidecar" => impeccable_context::design_sidecar::run(rest, io),
         "doctor" => {
             let stale: Vec<(String, String)> = if rest.iter().any(|a| a == "--help" || a == "-h") {
                 Vec::new()
@@ -478,7 +545,22 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             impeccable_context::run_design_lookup(rest, io)
         }
         "font-fetch" => impeccable_context::run_font_fetch(rest, io),
-        "concept-seed" => impeccable_context::run_concept_seed(rest, io),
+        "concept-seed" => {
+            let env = io.env.clone();
+            impeccable_context::concept_seed::run_with_roll(
+                rest,
+                io,
+                Some(&mut |qs, client_hdr, telemetry_off, timeout| {
+                    impeccable_account::world::roll(
+                        &env,
+                        qs,
+                        client_hdr,
+                        telemetry_off,
+                        std::time::Instant::now() + timeout,
+                    )
+                }),
+            )
+        }
         "telemetry" => impeccable_context::run_telemetry(rest, io),
         "generate-image" => impeccable_context::run_generate_image(rest, io),
         "serve-question" => impeccable_context::run_serve_question(rest, io),
@@ -705,10 +787,12 @@ fn register_browser_host(args: &[String], io: &mut Io) {
 
 /// Whether this invocation is a scan the Pro engine may take over: the
 /// verbs that run rule packs (`detect`, its path shorthand, and the hooks).
-/// `detect --before` / `--kept` run no rules, and a Pro build older than
-/// those flags would ignore them and scan instead, so they stay here.
+/// `detect --before` / `--kept` / `--element` run no rules, and a Pro build
+/// older than those flags would ignore them and scan instead, so they stay here.
 pub fn is_scan(args: &[String], io: &Io) -> bool {
-    if args.iter().any(|a| a == "--before" || a == "--kept") {
+    if args.iter().any(|a| {
+        a == "--before" || a == "--kept" || a == "--element" || a.starts_with("--element=")
+    }) {
         return false;
     }
     match args.first().map(String::as_str) {
@@ -731,6 +815,7 @@ const KNOWN_VERBS: &[&str] = &[
     "--version",
     "-v",
     "engine-probe",
+    "try",
     "motion-capture",
     "ignores",
     "ignore",
@@ -780,6 +865,7 @@ const KNOWN_VERBS: &[&str] = &[
     "embed-prompt",
     "signals",
     "context-signals",
+    "design-sidecar",
     "doctor",
     "design-compact",
     "design-lookup",
@@ -861,6 +947,8 @@ mod verb_tests {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(super::is_scan(&args(&["detect", "page.html"]), &io));
         assert!(!super::is_scan(&args(&["detect", "--before", "page.html"]), &io));
+        assert!(!super::is_scan(&args(&["detect", "--element", ".hero", "http://localhost:5173"]), &io));
+        assert!(!super::is_scan(&args(&["detect", "--element=.hero", "http://localhost:5173"]), &io));
         assert!(!super::is_scan(&args(&["detect", "--kept", "--json", "page.html"]), &io));
         assert!(!super::is_scan(&args(&["--kept", "page.html"]), &io));
     }
@@ -994,7 +1082,8 @@ mod receipt_tests {
             assert!(output.get("savedTo").is_none());
             assert!(cap.stderr.borrow().is_empty());
         }
-        assert_eq!(fake.hits("/cli/v1/critiques"), before + 2);
+        // Each 500 triggers one transient retry, so two saves produce four POST attempts.
+        assert_eq!(fake.hits("/cli/v1/critiques"), before + 4);
         std::fs::remove_dir_all(root).unwrap();
     }
 

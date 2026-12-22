@@ -24,7 +24,9 @@ const MAX_SECONDS: f64 = 120.0;
 const MAX_CHAPTER_MS: u64 = 120_000;
 /// Container duration rounding must not reject an otherwise valid recording.
 const DURATION_TOLERANCE_MS: u64 = 250;
-const MAX_FILM_BYTES: u64 = 50_000_000;
+const MAX_FILM_BYTES: u64 = crate::film_admit::MAX_BYTES;
+/// The tallest frame the card takes; wider than the encode attempts' widths already.
+const MAX_FILM_HEIGHT: u32 = crate::film_admit::MAX_HEIGHT;
 const MAX_CHAPTERS: usize = 12;
 const MAX_CHAPTER_TEXT: usize = 200;
 const MAX_SHIP_LABEL: usize = 40;
@@ -449,8 +451,15 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
     let mut encoded = None;
     let mut last_error = String::new();
     for (max_width, crf) in ATTEMPTS {
-        // Even dimensions (yuv420p needs them), never upscaled past the source.
-        let scale = format!("scale='trunc(min({max_width},iw)/2)*2':-2");
+        // The card refuses a film whose display size differs from its coded size, so the film
+        // has square pixels, sized from the recording's display shape (`iw*sar` wide): a
+        // recording with non-square pixels keeps the proportions it plays at. Even dimensions
+        // (yuv420p needs them), within the card's width and height, and never larger than the
+        // recording's display size. Rounding the height can't pass the cap: the cap is even.
+        let fit = format!("min(1,min({max_width}/(iw*sar),{MAX_FILM_HEIGHT}/ih))");
+        let scale = format!(
+            "scale=w='trunc({fit}*iw*sar/2)*2':h='round({fit}*ih/2)*2',setsar=1"
+        );
         let crf = crf.to_string();
         let result = run_tool(
             &ffmpeg,
@@ -465,6 +474,13 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
                 "-an",
                 "-map",
                 "0:v:0",
+                // The card takes no container metadata: a source's title, comment or
+                // chapters (a Remotion render carries a comment) would otherwise be copied
+                // in and the upload refused.
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "-1",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -615,8 +631,8 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         );
     };
 
-    let digest = match std::fs::read(&film_tmp) {
-        Ok(bytes) => B64.encode(Sha256::digest(&bytes)),
+    let film_data = match std::fs::read(&film_tmp) {
+        Ok(bytes) => bytes,
         Err(e) => {
             return discard(
                 io,
@@ -625,6 +641,16 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
             )
         }
     };
+    // The server's own admission check, run here: a film it would refuse is never called
+    // ready, because the refused upload is what costs the agent its card.
+    if let Err(reason) = crate::film_admit::admit_film(&film_data) {
+        return discard(
+            io,
+            "convert_failed",
+            format!("The video came out in a form the Loop card refuses ({reason}). Nothing was saved; please report this with the recording."),
+        );
+    }
+    let digest = B64.encode(Sha256::digest(&film_data));
     // A film rename replaces the old film atomically or leaves it alone, but the poster goes
     // first, so an earlier poster is set aside and put back if either move fails: a failure
     // leaves the outputs exactly as they were.

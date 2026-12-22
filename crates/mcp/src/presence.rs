@@ -89,8 +89,10 @@ const CURSOR_AGENT_HOST_NODE_SUFFIX: &str = "/Cursor.app/Contents/Resources/app/
 const CURSOR_AGENT_DAEMON_SUFFIX: &str = "cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs";
 const CURSOR_PLUGIN_HELPER_SUFFIX: &str =
     "/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin)";
+const CURSOR_APP_BUNDLE_MARKER: &str = "/Cursor.app/Contents/";
 /// Antigravity.app's long-lived language server (serving every desktop app conversation).
 const ANTIGRAVITY_APP_SERVER_SUFFIX: &str = "/Antigravity.app/Contents/Resources/bin/language_server";
+const ANTIGRAVITY_APP_BUNDLE_MARKER: &str = "/Antigravity.app/Contents/";
 /// Upper bound when reading Loop's `<harness>-<session>.json` hook records.
 const LOOP_RECORD_MAX: u64 = 64 * 1024;
 
@@ -154,6 +156,52 @@ pub(crate) fn is_antigravity_app_process(args: &[String]) -> bool {
 /// True when `args` is a desktop app's shared multi-chat host process (Cursor.app / Grok Build or Antigravity.app).
 pub(crate) fn is_shared_app_process(args: &[String]) -> bool {
     is_cursor_app_process(args) || is_antigravity_app_process(args)
+}
+
+fn is_bundle_process(args: &[String], bundle_marker: &str) -> bool {
+    if args.is_empty() {
+        return false;
+    }
+    let cmd = args.join(" ");
+    let Some(pos) = cmd.find(bundle_marker) else {
+        return false;
+    };
+    valid_app_path_prefix(&cmd[..pos])
+}
+
+/// Highest contiguous ancestor of `pid` (including `pid` itself) running inside the desktop app
+/// bundle (`bundle_marker`). Stops immediately when leaving the app bundle (for example at an
+/// integrated terminal shell) so a second instance launched from inside the first never climbs
+/// through the shell into the outer instance.
+fn owning_app_root(procs: &HashMap<u32, Proc>, pid: u32, bundle_marker: &str) -> Option<u32> {
+    let mut cur = procs.get(&pid)?;
+    let mut root = is_bundle_process(&cur.args, bundle_marker).then_some(cur.pid);
+    for _ in 0..16 {
+        if cur.ppid <= 1 || cur.ppid == cur.pid {
+            break;
+        }
+        let Some(parent) = procs.get(&cur.ppid) else {
+            break;
+        };
+        if is_bundle_process(&parent.args, bundle_marker) {
+            root = Some(parent.pid);
+        } else if root.is_some() {
+            break;
+        }
+        cur = parent;
+    }
+    root
+}
+
+/// Pick one MCP record to copy `issuer`/`tools`/`tools_at` from only when every MCP record owned
+/// by this app instance agrees on `(issuer, tools)`. Ambiguous/conflicting records return `None`
+/// so desktop chats report unknown rather than another process's sign-in status.
+fn unambiguous_tools(records: &[Value]) -> Option<&Value> {
+    let first = records.first()?;
+    let same = records
+        .iter()
+        .all(|r| r.get("issuer") == first.get("issuer") && r.get("tools") == first.get("tools"));
+    same.then_some(first)
 }
 
 /// The harness a process is, from its program or (for `node <script>`) its script.
@@ -257,16 +305,20 @@ pub fn dir(env: &HashMap<String, String>) -> Option<PathBuf> {
 pub struct Presence {
     file: PathBuf,
     record: Value,
+    served_tools: bool,
+    authenticated: Option<bool>,
 }
 
 impl Presence {
     pub fn start(env: &HashMap<String, String>, harness: &str, cwd: &Path) -> Option<Presence> {
+        let issuer = impeccable_account::config::Account::from_env(env).ok()?.issuer;
         let procs = snapshot();
         let me = procs.get(&std::process::id())?;
         let parent = harness_process(&procs, me.pid);
         let repo = impeccable_account::repo::repo_key(&cwd.display().to_string(), env);
         let record = json!({
             "v": 1,
+            "issuer": issuer,
             "pid": me.pid,
             "start": me.start,
             "parent": parent.map(|p| json!({ "pid": p.pid, "start": p.start })),
@@ -278,7 +330,7 @@ impl Presence {
             "since": now(),
         });
         let dir = dir(env)?;
-        let presence = Presence { file: dir.join(format!("{}.json", me.pid)), record };
+        let presence = Presence { file: dir.join(format!("{}.json", me.pid)), record, served_tools: false, authenticated: None };
         presence.save(&dir).then_some(presence)
     }
 
@@ -294,23 +346,81 @@ impl Presence {
         }
     }
 
+    /// Remember an OK/Auth answer; list delivery alone is not an authentication check.
+    pub fn tools(&mut self, authenticated: bool) {
+        self.authenticated = Some(authenticated);
+        self.save_tools();
+    }
+
+    /// Only lists actually answered to this agent count; a background refresh is not a served list.
+    pub fn served_tools(&mut self, service_tools: bool) {
+        self.served_tools = service_tools;
+        self.save_tools();
+    }
+
+    fn save_tools(&mut self) {
+        let status = match self.authenticated {
+            None => return,
+            Some(false) => "signed_out",
+            Some(true) if self.served_tools => "signed_in",
+            Some(true) => "not_listed",
+        };
+        self.record["tools"] = json!(status);
+        self.record["tools_at"] = json!(now());
+        if let Some(dir) = self.file.parent() {
+            self.save(dir);
+        }
+    }
+
     fn save(&self, dir: &Path) -> bool {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+            static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).is_err() {
                 return false;
             }
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            if std::fs::symlink_metadata(dir).map_or(true, |m| m.file_type().is_symlink() || !m.is_dir()) {
+                return false;
+            }
+            if std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).is_err() {
+                return false;
+            }
+            let seq = NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let staged = self.file.with_extension(format!("json.new.{}.{seq}", std::process::id()));
+            let _ = std::fs::remove_file(&staged);
+            let mut f = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&staged)
+            {
+                Ok(f) => f,
+                Err(_) => return false,
+            };
+            if f.write_all(self.record.to_string().as_bytes()).is_err()
+                || f.set_permissions(std::fs::Permissions::from_mode(0o600)).is_err()
+            {
+                let _ = std::fs::remove_file(&staged);
+                return false;
+            }
+            drop(f);
+            if std::fs::rename(&staged, &self.file).is_err() {
+                let _ = std::fs::remove_file(&staged);
+                return false;
+            }
+            true
         }
-        let staged = self.file.with_extension("json.new");
-        let written = std::fs::write(&staged, self.record.to_string()).is_ok();
-        #[cfg(unix)]
+        #[cfg(not(unix))]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600));
+            if std::fs::create_dir_all(dir).is_err() {
+                return false;
+            }
+            let staged = self.file.with_extension("json.new");
+            let written = std::fs::write(&staged, self.record.to_string()).is_ok();
+            written && std::fs::rename(&staged, &self.file).is_ok()
         }
-        written && std::fs::rename(&staged, &self.file).is_ok()
     }
 }
 
@@ -444,9 +554,10 @@ pub(crate) fn agents_with_loop(
         return out;
     }
     let mut parents = Vec::new();
-    let mut cursor_app_mcp_alive = false;
-    let mut antigravity_app_mcp_alive = false;
-    let mut antigravity_app_unnamed_mcp_keys = std::collections::HashSet::new();
+    let mut cursor_mcp_by_root: HashMap<u32, Vec<Value>> = HashMap::new();
+    let mut cursor_mcp_keys_by_root: HashMap<u32, Vec<String>> = HashMap::new();
+    let mut antigravity_mcp_by_root: HashMap<u32, Vec<Value>> = HashMap::new();
+    let mut antigravity_unnamed_keys_by_root: HashMap<u32, Vec<String>> = HashMap::new();
     for (path, r) in records {
         let pid = r["pid"].as_u64().unwrap_or(0) as u32;
         let self_proc = procs.get(&pid).filter(|p| Some(p.start.as_str()) == r["start"].as_str());
@@ -455,7 +566,9 @@ pub(crate) fn agents_with_loop(
             .and_then(|p| u32::try_from(p).ok())
             .filter(|&p| p > 0)
             .and_then(|pp| procs.get(&pp))
-            .filter(|p| r["parent"]["start"].as_str().is_some_and(|s| !s.is_empty() && s == p.start));
+            .filter(|p| {
+                r["parent"]["start"].as_str().is_some_and(|s| !s.is_empty() && s == p.start)
+            });
         let Some(self_proc) = self_proc else {
             let _ = std::fs::remove_file(&path);
             continue;
@@ -467,16 +580,25 @@ pub(crate) fn agents_with_loop(
         };
         let key = format!("{pid}@{}", r["start"].as_str().unwrap_or(""));
         if r["harness"].as_str() == Some("cursor-vscode") {
-            cursor_app_mcp_alive = true;
+            if let Some(root_pid) = owning_app_root(&procs, parent_proc.pid, CURSOR_APP_BUNDLE_MARKER) {
+                cursor_mcp_by_root.entry(root_pid).or_default().push(r.clone());
+                cursor_mcp_keys_by_root.entry(root_pid).or_default().push(key.clone());
+            }
         }
         if is_antigravity_app_process(&parent_proc.args) {
-            antigravity_app_mcp_alive = true;
-            if r["from"].as_str().and_then(clean_name).is_none() {
-                antigravity_app_unnamed_mcp_keys.insert(key.clone());
+            if let Some(root_pid) = owning_app_root(&procs, parent_proc.pid, ANTIGRAVITY_APP_BUNDLE_MARKER) {
+                if r["from"].as_str().and_then(clean_name).is_none() {
+                    antigravity_mcp_by_root.entry(root_pid).or_default().push(r.clone());
+                    antigravity_unnamed_keys_by_root.entry(root_pid).or_default().push(key.clone());
+                } else {
+                    // A named MCP server still proves this Antigravity instance has a live MCP connection,
+                    // without lending its sign-in metadata to unnamed chats.
+                    antigravity_mcp_by_root.entry(root_pid).or_default();
+                }
             }
         }
         parents.push(parent_proc.pid);
-        out.push(json!({
+        let mut row = json!({
             "key": key,
             "name": display_name(&r),
             "harness": r["harness"],
@@ -486,15 +608,22 @@ pub(crate) fn agents_with_loop(
             "parent": r["parent"],
             "since": r["since"],
             "connected": true,
-        }));
+        });
+        for field in ["issuer", "tools", "tools_at"] {
+            if let Some(value) = r.get(field) {
+                row[field] = value.clone();
+            }
+        }
+        out.push(row);
     }
     let mut repos_by_cwd: HashMap<String, Option<(String, Option<String>)>> = HashMap::new();
     let mut emit_app_records = |app_records: Vec<Value>,
                                 harness: &str,
                                 is_host: fn(&[String]) -> bool,
-                                connected: bool|
-     -> bool {
-        let mut emitted = false;
+                                bundle_marker: &str,
+                                mcp_by_root: &HashMap<u32, Vec<Value>>|
+     -> std::collections::HashSet<u32> {
+        let mut joined_roots = std::collections::HashSet::new();
         let mut seen_sessions = std::collections::HashSet::new();
         for r in app_records {
             let Some(session) = r["session"].as_str().filter(|s| !s.is_empty() && !s.chars().any(char::is_control)) else {
@@ -525,7 +654,13 @@ pub(crate) fn agents_with_loop(
                     .or_insert_with(|| impeccable_account::repo::repo_key(c, env))
                     .clone()
             });
-            out.push(json!({
+            let owner_root = owning_app_root(&procs, proc.pid, bundle_marker);
+            let owner_mcps = owner_root.and_then(|root| mcp_by_root.get(&root));
+            let connected = owner_mcps.is_some();
+            if let Some(root) = owner_root.filter(|_| connected) {
+                joined_roots.insert(root);
+            }
+            let mut row = json!({
                 "key": format!("{harness}:{session}"),
                 "name": harness,
                 "harness": harness,
@@ -535,29 +670,55 @@ pub(crate) fn agents_with_loop(
                 "parent": { "pid": proc.pid, "start": proc.start },
                 "since": null,
                 "connected": connected,
-            }));
-            emitted = true;
+            });
+            if let Some(tools) = owner_mcps.and_then(|recs| unambiguous_tools(recs)) {
+                for field in ["issuer", "tools", "tools_at"] {
+                    if let Some(value) = tools.get(field) {
+                        row[field] = value.clone();
+                    }
+                }
+            }
+            out.push(row);
         }
-        emitted
+        joined_roots
     };
-    let cursor_app_emitted = emit_app_records(cursor_app_records, "cursor", is_cursor_app_process, cursor_app_mcp_alive);
-    let antigravity_app_emitted = emit_app_records(
+    let joined_cursor_roots = emit_app_records(
+        cursor_app_records,
+        "cursor",
+        is_cursor_app_process,
+        CURSOR_APP_BUNDLE_MARKER,
+        &cursor_mcp_by_root,
+    );
+    let joined_antigravity_roots = emit_app_records(
         antigravity_app_records,
         "antigravity",
         is_antigravity_app_process,
-        antigravity_app_mcp_alive,
+        ANTIGRAVITY_APP_BUNDLE_MARKER,
+        &antigravity_mcp_by_root,
     );
-    // Cursor.app runs one shared `impeccable mcp` (`cursor-vscode`) for every chat. Once open
-    // `cursor-app` chat records are joined onto it, drop the raw shared MCP row so Loop and
-    // `--url` don't see a duplicate Grok Build entry.
-    if cursor_app_emitted {
-        out.retain(|a| a["harness"].as_str() != Some("cursor-vscode"));
+    // Cursor.app runs one shared `impeccable mcp` (`cursor-vscode`) per app instance. Once open
+    // `cursor-app` chat records are joined onto that instance, drop only that instance's raw shared
+    // MCP row so Loop and `--url` don't see a duplicate entry (leaving unjoined instances visible).
+    if !joined_cursor_roots.is_empty() {
+        let suppress: std::collections::HashSet<&str> = joined_cursor_roots
+            .iter()
+            .filter_map(|root| cursor_mcp_keys_by_root.get(root))
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        out.retain(|a| !a["key"].as_str().is_some_and(|k| suppress.contains(k)));
     }
     // Antigravity.app shares `language_server` across chats; once open `antigravity-app` records
-    // are joined, suppress only unnamed MCP rows whose parent is `language_server` (never `agy`
+    // are joined onto an instance, suppress only that instance's unnamed MCP rows (never `agy`
     // CLI sessions or rows with a clean `from` name of their own).
-    if antigravity_app_emitted {
-        out.retain(|a| !a["key"].as_str().is_some_and(|k| antigravity_app_unnamed_mcp_keys.contains(k)));
+    if !joined_antigravity_roots.is_empty() {
+        let suppress: std::collections::HashSet<&str> = joined_antigravity_roots
+            .iter()
+            .filter_map(|root| antigravity_unnamed_keys_by_root.get(root))
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        out.retain(|a| !a["key"].as_str().is_some_and(|k| suppress.contains(k)));
     }
     let mut seen: Vec<&Proc> = procs.values().filter(|p| harness_of(p).is_some() && !parents.contains(&p.pid)).collect();
     // A harness's own helpers (a child of the same harness) are one agent, not two.
@@ -912,7 +1073,8 @@ mod tests {
                 "v": 1, "pid": 702, "start": mcp_lstart,
                 "parent": { "pid": 701, "start": server_lstart },
                 "harness": "antigravity-client", "session": null, "from": null,
-                "cwd": "/", "repo": null, "since": mcp_sec
+                "cwd": "/", "repo": null, "since": mcp_sec,
+                "tools": "signed_in", "tools_at": 42, "issuer": "https://api.impeccable-staging.style"
             })
             .to_string(),
         )
@@ -923,7 +1085,8 @@ mod tests {
                 "v": 1, "pid": 703, "start": mcp_lstart,
                 "parent": { "pid": 701, "start": server_lstart },
                 "harness": "antigravity-client", "session": null, "from": "ia-simplify",
-                "cwd": repo_a.display().to_string(), "repo": null, "since": mcp_sec
+                "cwd": repo_a.display().to_string(), "repo": null, "since": mcp_sec,
+                "tools": "not_listed", "tools_at": 43, "issuer": "https://api.impeccable.style"
             })
             .to_string(),
         )
@@ -939,6 +1102,15 @@ mod tests {
         );
         assert!(loop_dir.join("antigravity-sess-closed.json").exists());
         assert!(loop_dir.join("antigravity-sess-stale.json").exists());
+
+        let joined = online.iter().find(|a| a["key"] == "antigravity:sess-1").unwrap();
+        assert_eq!(joined["tools"], "signed_in", "chat uses the unnamed shared MCP");
+        assert_eq!(joined["tools_at"], 42);
+        assert_eq!(joined["issuer"], "https://api.impeccable-staging.style");
+        let named = online.iter().find(|a| a["pid"] == 703).unwrap();
+        assert_eq!(named["tools"], "not_listed", "named session keeps its own tools state");
+        assert_eq!(named["tools_at"], 43);
+        assert_eq!(named["issuer"], "https://api.impeccable.style");
 
         // Without open `antigravity-app` Loop records, the unnamed app MCP (702) stays listed as fallback.
         let empty_loop = root.join("loop-empty");
@@ -1094,13 +1266,15 @@ mod tests {
                 "v": 1, "pid": 600, "start": mcp_lstart,
                 "parent": { "pid": 599, "start": mcp_lstart },
                 "harness": "cursor-vscode", "session": null, "from": null,
-                "cwd": "/", "repo": null, "since": mcp_sec
+                "cwd": "/", "repo": null, "since": mcp_sec,
+                "issuer": "https://api.impeccable-staging.style"
             })
             .to_string(),
         )
         .unwrap();
         let online = agents_with_loop(Some(&running_dir), Some(&loop_dir), &env, || procs.clone());
         assert_eq!(online.len(), 2, "{online:?}");
+        assert!(online.iter().all(|a| a["issuer"] == "https://api.impeccable-staging.style"));
         assert!(online.iter().all(|a| a["connected"] == true && a["harness"] == "cursor"), "{online:?}");
         // key_in resolves each single-chat host to its session key (matching `--url`).
         assert_eq!(key_in(&online, 501).as_deref(), Some("cursor:sess-agents"));
@@ -1125,6 +1299,7 @@ mod tests {
         assert_eq!(fallback.len(), 1, "{fallback:?}");
         assert_eq!(fallback[0]["harness"], "cursor-vscode");
         assert_eq!(fallback[0]["connected"], true);
+        assert_eq!(fallback[0]["issuer"], "https://api.impeccable-staging.style");
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1161,5 +1336,139 @@ mod tests {
         let padded = format!("{}review-session", " ".repeat(45));
         assert_eq!(clean_name(&padded).as_deref(), Some("review-session"));
         assert_eq!(clean_name(&" ".repeat(45)), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_chats_match_owning_app_instance_and_report_unknown_when_ambiguous() {
+        let root = std::env::temp_dir().join(format!("impeccable-presence-owners-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let running_dir = root.join("running");
+        let loop_dir = root.join("loop");
+        let repo_a = root.join("repo-a");
+        let repo_b = root.join("repo-b");
+        let repo_c = root.join("repo-c");
+        std::fs::create_dir_all(&running_dir).unwrap();
+        std::fs::create_dir_all(&loop_dir).unwrap();
+        std::fs::create_dir_all(&repo_a).unwrap();
+        std::fs::create_dir_all(&repo_b).unwrap();
+        std::fs::create_dir_all(&repo_c).unwrap();
+
+        let sec: i64 = 1_796_726_001;
+        let lstart = format_lstart_local(sec).unwrap();
+        // Two separate Cursor instances: the second (pid 800) is launched from a shell (pid 550)
+        // inside the first Cursor instance's integrated terminal (pid 500), plus one Antigravity
+        // instance with two conflicting MCP servers under the same language_server.
+        let ps = format!(
+            "  100     1 {lstart}     /bin/zsh\n\
+               500   100 {lstart}     /Applications/Cursor.app/Contents/MacOS/Cursor\n\
+               501   500 {lstart}     /Applications/Cursor.app/Contents/Resources/app/resources/helpers/node /Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs\n\
+               550   500 {lstart}     /bin/zsh\n\
+               599   500 {lstart}     /Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper --type=utility\n\
+               600   599 {lstart}     /Users/u/.impeccable/bin/impeccable mcp\n\
+               800   550 {lstart}     /Applications/Cursor.app/Contents/MacOS/Cursor\n\
+               801   800 {lstart}     /Applications/Cursor.app/Contents/Resources/app/resources/helpers/node /Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs\n\
+               899   800 {lstart}     /Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper --type=utility\n\
+               900   899 {lstart}     /Users/u/.impeccable/bin/impeccable mcp\n\
+               700   100 {lstart}     /Applications/Antigravity.app/Contents/MacOS/Antigravity\n\
+               701   700 {lstart}     /Applications/Antigravity.app/Contents/Resources/bin/language_server --stdio\n\
+               702   701 {lstart}     /Users/u/.impeccable/bin/impeccable mcp\n\
+               703   701 {lstart}     /Users/u/.impeccable/bin/impeccable mcp\n"
+        );
+        let procs = parse_ps(&ps);
+
+        std::fs::write(
+            loop_dir.join("cursor-a.json"),
+            json!({
+                "harness": "cursor", "session": "a", "host": "cursor-app",
+                "phase": "open", "pid": 501, "startSec": sec, "cwd": repo_a.display().to_string(),
+            }).to_string(),
+        ).unwrap();
+        std::fs::write(
+            loop_dir.join("cursor-b.json"),
+            json!({
+                "harness": "cursor", "session": "b", "host": "cursor-app",
+                "phase": "open", "pid": 801, "startSec": sec, "cwd": repo_b.display().to_string(),
+            }).to_string(),
+        ).unwrap();
+        std::fs::write(
+            loop_dir.join("antigravity-c.json"),
+            json!({
+                "harness": "antigravity", "session": "c", "host": "antigravity-app",
+                "phase": "open", "pid": 701, "startSec": sec, "cwd": repo_c.display().to_string(),
+            }).to_string(),
+        ).unwrap();
+
+        // Cursor instance 500 is signed_in on prod; instance 800 is signed_out on staging.
+        std::fs::write(
+            running_dir.join("600.json"),
+            json!({
+                "v": 1, "pid": 600, "start": lstart,
+                "parent": { "pid": 599, "start": lstart },
+                "harness": "cursor-vscode", "session": null, "from": null,
+                "cwd": "/", "repo": null, "since": sec,
+                "issuer": "https://api.impeccable.style", "tools": "signed_in", "tools_at": sec
+            }).to_string(),
+        ).unwrap();
+        std::fs::write(
+            running_dir.join("900.json"),
+            json!({
+                "v": 1, "pid": 900, "start": lstart,
+                "parent": { "pid": 899, "start": lstart },
+                "harness": "cursor-vscode", "session": null, "from": null,
+                "cwd": "/", "repo": null, "since": sec,
+                "issuer": "https://api.impeccable-staging.style", "tools": "signed_out", "tools_at": sec
+            }).to_string(),
+        ).unwrap();
+        // Antigravity instance 700 has two unnamed MCP servers with conflicting status.
+        std::fs::write(
+            running_dir.join("702.json"),
+            json!({
+                "v": 1, "pid": 702, "start": lstart,
+                "parent": { "pid": 701, "start": lstart },
+                "harness": "antigravity-client", "session": null, "from": null,
+                "cwd": "/", "repo": null, "since": sec,
+                "issuer": "https://api.impeccable.style", "tools": "signed_in", "tools_at": sec
+            }).to_string(),
+        ).unwrap();
+        std::fs::write(
+            running_dir.join("703.json"),
+            json!({
+                "v": 1, "pid": 703, "start": lstart,
+                "parent": { "pid": 701, "start": lstart },
+                "harness": "antigravity-client", "session": null, "from": null,
+                "cwd": "/", "repo": null, "since": sec,
+                "issuer": "https://api.impeccable-staging.style", "tools": "signed_out", "tools_at": sec
+            }).to_string(),
+        ).unwrap();
+
+        let rows = agents_with_loop(Some(&running_dir), Some(&loop_dir), &HashMap::new(), || procs.clone());
+        let chat_a = rows.iter().find(|r| r["key"] == "cursor:a").expect("cursor:a");
+        let chat_b = rows.iter().find(|r| r["key"] == "cursor:b").expect("cursor:b");
+        let chat_c = rows.iter().find(|r| r["key"] == "antigravity:c").expect("antigravity:c");
+
+        assert_eq!(chat_a["issuer"], "https://api.impeccable.style");
+        assert_eq!(chat_a["tools"], "signed_in");
+        assert_eq!(chat_b["issuer"], "https://api.impeccable-staging.style");
+        assert_eq!(chat_b["tools"], "signed_out");
+        assert_eq!(chat_c["connected"], true);
+        assert!(chat_c.get("issuer").is_none(), "conflicting MCP records must report unknown issuer: {chat_c}");
+        assert!(chat_c.get("tools").is_none(), "conflicting MCP records must report unknown tools: {chat_c}");
+
+        // Presence::save refuses a symlinked running directory without writing through it.
+        let target = root.join("outside-target");
+        std::fs::create_dir_all(&target).unwrap();
+        let link_dir = root.join("running-link");
+        std::os::unix::fs::symlink(&target, &link_dir).unwrap();
+        let p = Presence {
+            file: link_dir.join("999.json"),
+            record: json!({"v": 1}),
+            served_tools: false,
+            authenticated: None,
+        };
+        assert!(!p.save(&link_dir), "save must refuse symlinked running directory");
+        assert!(std::fs::read_dir(&target).unwrap().next().is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

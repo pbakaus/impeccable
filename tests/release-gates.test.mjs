@@ -13,7 +13,7 @@ import http from 'node:http';
 import {
   versionsGate, lockGate, proKeyringGate, changelogGate, tagsGate, branchGate,
   signedOutGate, paragraphs, runGates, workspaceVersion,
-  prelaunchWords, prelaunchCopyGate, signInOffered,
+  prelaunchWords, prelaunchCopyGate, signInOffered, fetchEngineIntegrities,
 } from '../scripts/release-gates.mjs';
 
 const V = '4.14.0';
@@ -167,6 +167,95 @@ describe('release gates', () => {
     assert.equal(stale.ok, false);
     assert.match(stale.detail, /engine-v4\.14\.0/);
     assert.match(r.detail, /engine-v4\.14\.0 \(origin\)/);
+  });
+
+  it('tags: resume accepts an engine ancestor only across checksum copies, with skill and CLI strict', () => {
+    const root = repo('tags-checksums', { mainFiles: agreeing() });
+    const engineTag = 'engine-v0.1.50';
+    git(root, 'tag', '-a', engineTag, '-m', 'engine');
+    git(root, 'push', '-q', 'origin', engineTag);
+    writeAll(root, {
+      'skill/scripts/engine-checksums.txt': 'new checksums\n',
+      'plugin/skills/impeccable/scripts/engine-checksums.txt': 'new checksums\n',
+      '.claude/skills/impeccable/scripts/engine-checksums.txt': 'new checksums\n',
+    });
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'record checksums');
+    for (const tag of [`skill-v${V}`, `cli-v${V}`]) {
+      git(root, 'tag', tag);
+      git(root, 'push', '-q', 'origin', tag);
+    }
+    const opts = { engineVersion: '0.1.50', allowExistingTagsAtHead: true };
+    assert.equal(tagsGate(root, V, opts).ok, true);
+    assert.equal(tagsGate(root, V, { engineVersion: '0.1.50' }).ok, false);
+    git(root, 'tag', '-f', `skill-v${V}`, 'HEAD~1');
+    assert.equal(tagsGate(root, V, opts).ok, false);
+    git(root, 'tag', '-f', `skill-v${V}`, 'HEAD');
+    git(root, 'tag', '-f', `cli-v${V}`, 'HEAD~1');
+    assert.equal(tagsGate(root, V, opts).ok, false);
+    git(root, 'tag', '-f', `cli-v${V}`, 'HEAD');
+    writeAll(root, { 'README.md': 'unapproved change\n' });
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'other change');
+    const refused = tagsGate(root, V, opts);
+    assert.equal(refused.ok, false);
+    assert.match(refused.detail, /engine-v0\.1\.50/);
+  });
+
+  it('tags: resume with bun.lock requires verified complete integrities and fails closed without them', async () => {
+    const shaA = `sha512-${'A'.repeat(86)}==`;
+    const shaB = `sha512-${'B'.repeat(86)}==`;
+    const makeLock = (eng, sha) => `{
+  "lockfileVersion": 1,
+  "workspaces": { "": { "optionalDependencies": {
+    "@impeccable/cli-darwin-arm64": "${eng}",
+    "@impeccable/cli-darwin-x64": "${eng}",
+    "@impeccable/cli-linux-arm64": "${eng}",
+    "@impeccable/cli-linux-x64": "${eng}",
+    "@impeccable/cli-windows-x64": "${eng}",
+  } } },
+  "packages": {
+    "@impeccable/cli-darwin-arm64": ["@impeccable/cli-darwin-arm64@${eng}", "", { "os": "darwin", "cpu": "arm64" }, "${sha}"],
+    "@impeccable/cli-darwin-x64": ["@impeccable/cli-darwin-x64@${eng}", "", { "os": "darwin", "cpu": "x64" }, "${sha}"],
+    "@impeccable/cli-linux-arm64": ["@impeccable/cli-linux-arm64@${eng}", "", { "os": "linux", "cpu": "arm64" }, "${sha}"],
+    "@impeccable/cli-linux-x64": ["@impeccable/cli-linux-x64@${eng}", "", { "os": "linux", "cpu": "x64" }, "${sha}"],
+    "@impeccable/cli-windows-x64": ["@impeccable/cli-windows-x64@${eng}", "", { "os": "win32", "cpu": "x64" }, "${sha}"],
+  },
+}\n`;
+    const root = repo('tags-lockfile', { mainFiles: { ...agreeing(), 'bun.lock': makeLock('0.1.49', shaA) } });
+    git(root, 'tag', '-a', 'engine-v0.1.50', '-m', 'engine');
+    git(root, 'push', '-q', 'origin', 'engine-v0.1.50');
+    writeAll(root, {
+      'skill/scripts/engine-checksums.txt': 'new checksums\n',
+      'bun.lock': makeLock('0.1.50', shaB),
+    });
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'record checksums and lockfile');
+    const good = Object.fromEntries(
+      ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64'].map((t) => [`@impeccable/cli-${t}`, shaB]),
+    );
+    assert.equal(tagsGate(root, V, { engineVersion: '0.1.50', allowExistingTagsAtHead: true }).ok, false, 'fails closed without integrities');
+    assert.equal(tagsGate(root, V, { engineVersion: '0.1.50', allowExistingTagsAtHead: true, integrities: { ...good, '@impeccable/cli-linux-x64': shaA } }).ok, false, 'fails on mismatched integrity');
+    assert.equal(tagsGate(root, V, { engineVersion: '0.1.50', allowExistingTagsAtHead: true, integrities: good }).ok, true, 'passes with verified integrities');
+
+    // fetchEngineIntegrities rejects redirects and validates name, version, and tarball URL.
+    const seen = [];
+    const okFetch = async (url, init) => {
+      seen.push({ url, redirect: init.redirect });
+      const target = url.match(/cli-([a-z0-9-]+)\//)[1];
+      const pkg = `@impeccable/cli-${target}`;
+      return {
+        ok: true,
+        json: async () => ({ name: pkg, version: '0.1.50', dist: { integrity: shaB, tarball: `https://registry.npmjs.org/${pkg}/-/cli-${target}-0.1.50.tgz` } }),
+      };
+    };
+    const fetched = await fetchEngineIntegrities('0.1.50', { fetchImpl: okFetch });
+    assert.deepEqual(fetched, good);
+    assert.ok(seen.every((s) => s.redirect === 'error'));
+    await assert.rejects(
+      fetchEngineIntegrities('0.1.50', { fetchImpl: async () => ({ ok: true, json: async () => ({ name: 'wrong', version: '0.1.50', dist: { integrity: shaB, tarball: 'https://evil.test/x.tgz' } }) }) }),
+      /unexpected npm metadata/,
+    );
   });
 
   it('tags: two-version mode checks the engine tag at the engine version', () => {

@@ -34,7 +34,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ENGINE_TARGETS, assetName, assetUrl, binaryName, download } from './fetch-engine.mjs';
-import { isPublished, packageName, stagePackage } from './publish-platform-packages.mjs';
+import { isPublished, packPackage, packageName, stagePackage } from './publish-platform-packages.mjs';
 import { checkEngineRelease, recordEngineChecksums } from './check-engine-release.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -91,13 +91,15 @@ export async function reuse(engine, outDir, { fetchBytes = download } = {}) {
 }
 
 /**
- * Publish the platform packages from verified assets. `publish(dir)` runs
- * `npm publish` there; `published(target)` asks the registry. Returns
+ * Publish the platform packages from verified assets. `pack(dir, { target })`
+ * builds a .tgz with Unix 0755 on non-Windows binaries; `publish(tgzPath)`
+ * runs `npm publish` on it; `published(target)` asks the registry. Returns
  * [{ target, status }] with status published | skipped | dry-run.
  */
 export async function publishPlatformPackages(engine, assetsDir, {
   dryRun = false,
   published = (target) => isPublished(target, engine),
+  pack = packPackage,
   publish = npmPublish,
   root = ROOT,
 } = {}) {
@@ -114,11 +116,12 @@ export async function publishPlatformPackages(engine, assetsDir, {
       const template = JSON.parse(fs.readFileSync(path.join(root, 'cli', 'platform-packages', target, 'package.json'), 'utf8'));
       const binary = fs.readFileSync(path.join(assetsDir, assetName(target)));
       const dir = stagePackage({ target, version: engine, binary, template, license, outDir });
+      const tgzPath = pack(dir, { target });
       if (dryRun) {
         results.push({ target, status: 'dry-run' });
         continue;
       }
-      publish(dir);
+      publish(tgzPath);
       results.push({ target, status: 'published' });
     }
   } finally {
@@ -133,9 +136,13 @@ export async function publishPlatformPackages(engine, assetsDir, {
  * The platform packages are pinned by exact version, so their dist-tag is
  * never read and stays npm's default.
  */
-function npmPublish(dir) {
-  const r = spawnSync('npm', ['publish', '--access', 'public', '--provenance'], { cwd: dir, stdio: 'inherit', shell: process.platform === 'win32' });
-  if (r.status !== 0) throw new Error(`npm publish failed in ${dir} (exit ${r.status})`);
+function npmPublish(tgzPath) {
+  const r = spawnSync('npm', ['publish', path.basename(tgzPath), '--access', 'public', '--provenance'], {
+    cwd: path.dirname(tgzPath),
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
+  if (r.status !== 0) throw new Error(`npm publish failed for ${tgzPath} (exit ${r.status})`);
 }
 
 /**

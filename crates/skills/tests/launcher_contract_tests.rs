@@ -48,8 +48,13 @@ fn cmd_launcher_asset_naming_matches_engine() {
     // arm64 falls back to the x64 asset (Windows on ARM runs x64 binaries).
     assert!(cmd.contains(r#"set "asset=impeccable-windows-x64.exe""#));
     assert!(cmd.contains(r#"if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "arch=arm64""#));
-    // sha256 verification via certutil against the committed manifest.
-    assert!(cmd.contains("certutil -hashfile"));
+    // sha256 verification via Windows' certutil, by full path because MSYS2
+    // puts NSS's certutil first on PATH (#2236), against the committed manifest.
+    assert!(cmd.contains(r#""%SystemRoot%\System32\certutil.exe" -hashfile"#));
+    assert!(
+        !cmd.lines().any(|line| line.trim_start().starts_with("certutil ")),
+        "certutil must not be resolved from PATH"
+    );
     assert!(cmd.contains("engine-checksums.txt"));
     // engine-probe handshake for PATH / unversioned home candidates.
     assert!(cmd.contains("engine-probe"));

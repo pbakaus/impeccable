@@ -221,7 +221,7 @@ fn refresh_inner(focus: Option<&str>, io: &Io, background: bool) -> Result<Value
     let whole_url = url.clone();
     if let Some(focus) = focus { url.query_pairs_mut().append_pair("focus", focus); }
     let mut answer = session.call(|c, token| c.get_taste(url.as_str(), token, etag));
-    if focus.is_some() && matches!(&answer, Err(SessionError::Api(ApiError::Status { status: 400, code })) if code.as_deref() == Some("focus")) {
+    if focus.is_some() && matches!(&answer, Err(SessionError::Api(ApiError::Status { status: 400, code, .. })) if code.as_deref() == Some("focus")) {
         // No focused validator on the whole-taste fallback.
         answer = session.call(|c, token| c.get_taste(whole_url.as_str(), token, None));
     }
@@ -410,8 +410,15 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             }
             0
         }
-        Err(message) => { io.err(&format!("{message}\n")); 1 }
+        Err(message) => failed(&message, io),
     }
+}
+
+/// Prints the error and exits [`crate::next_step::SIGNED_OUT`] when its line
+/// says to sign in, else 1.
+fn failed(message: &str, io: &mut Io) -> i32 {
+    io.err(&format!("{message}\n"));
+    if message == login_needed(&io.env) { crate::next_step::SIGNED_OUT } else { 1 }
 }
 
 fn run_read(args: &[String], io: &mut Io) -> i32 {
@@ -450,7 +457,7 @@ fn run_read(args: &[String], io: &mut Io) -> i32 {
             }
             0
         }
-        Err(message) => { io.err(&format!("{message}\n")); 1 }
+        Err(message) => failed(&message, io),
     }
 }
 

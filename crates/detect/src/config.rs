@@ -23,6 +23,38 @@ pub fn get_local_config_path(root: &str) -> String {
     jsp::join(&[root, ".impeccable", "config.local.json"])
 }
 
+/// Nearest directory at or above `target_path` that carries `.impeccable/config.json`
+/// or `.impeccable/config.local.json`, stopping before `home` and at a `.git`
+/// repository boundary (after checking the `.git` directory itself). Falls back
+/// to `cwd` when no closer config exists.
+pub fn find_config_root(target_path: &str, cwd: &str, home: &str) -> String {
+    let resolved = jsp::resolve(cwd, &[target_path]);
+    let mut dir = if std::path::Path::new(&resolved).is_dir() {
+        resolved
+    } else {
+        jsp::dirname(&resolved)
+    };
+    let home_dirs = crate::design_system::home_dir_forms(cwd, home);
+    loop {
+        if home_dirs.contains(&dir) {
+            return cwd.to_string();
+        }
+        if std::path::Path::new(&get_config_path(&dir)).is_file()
+            || std::path::Path::new(&get_local_config_path(&dir)).is_file()
+        {
+            return dir;
+        }
+        if std::path::Path::new(&jsp::join(&[&dir, ".git"])).exists() {
+            return cwd.to_string();
+        }
+        let parent = jsp::dirname(&dir);
+        if parent == dir {
+            return cwd.to_string();
+        }
+        dir = parent;
+    }
+}
+
 /// JS `safeReadJson`: a JSON object, or None for a missing / invalid / non-object file.
 fn safe_read_json(file_path: &str) -> Option<Map<String, Value>> {
     match read_json(file_path)? {

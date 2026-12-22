@@ -168,6 +168,8 @@ pub fn after_scan(io: &mut Io, root: &Path, quiet: bool) {
     let env = io.env.clone();
     let expected = digest.clone();
     let here = io.cwd.clone();
+    let expected_login = session.state.login;
+    let expected_subject = session.state.subject.clone();
     let Some(wait) = remaining(started) else {
         return;
     };
@@ -187,7 +189,14 @@ pub fn after_scan(io: &mut Io, root: &Path, quiet: bool) {
             let cached = std::fs::read_to_string(&path).ok().as_deref() == Some(&expected);
             let admission = crate::store::Store::design_lock_for(&home, Duration::ZERO).ok()?;
             // Under the lock `uploads off design` also takes, so a switch turned off meanwhile stops this upload.
-            if !crate::uploads::allowed_in(&env, &here, crate::uploads::Kind::Design, Some(&about)) {
+            if !crate::uploads::allowed_in_for_identity(
+                &env,
+                &here,
+                crate::uploads::Kind::Design,
+                Some(&about),
+                expected_login,
+                expected_subject.as_deref(),
+            ) {
                 return None;
             }
             Some((path, cache_lock, admission, cached))
@@ -438,6 +447,7 @@ mod notice_regressions {
             token_endpoint: "http://127.0.0.1:1/oauth/token".into(),
             revocation_endpoint: None,
             login: 1,
+            subject: Some("user-1".into()),
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,

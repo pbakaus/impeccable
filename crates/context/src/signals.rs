@@ -1,6 +1,6 @@
 //! JS: context-signals.mjs -> `impeccable signals` (alias: context-signals)
 
-use crate::context::{extract_platform, load_context};
+use crate::context::load_context;
 use crate::critique_storage::{js_number, read_latest_snapshot_across_targets};
 use crate::jsp;
 use crate::target_args::TargetOptions;
@@ -262,7 +262,7 @@ fn dev_server_signals() -> Value {
     Value::Object(m)
 }
 
-const SCANNABLE_EXT: [&str; 11] = [".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".js", ".ts", ".vue", ".svelte", ".astro"];
+const SCANNABLE_EXT: [&str; 13] = [".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".js", ".ts", ".vue", ".svelte", ".astro", ".swift", ".kt"];
 const SOURCE_DIRS: [&str; 5] = ["src", "app", "components", "pages", "public"];
 
 fn is_vendored_path(rel: &str) -> bool {
@@ -328,7 +328,7 @@ pub fn gather_signals(cwd: &str, env: &Env) -> Value {
     setup.insert("hasDesign".into(), Value::Bool(ctx.has_design));
     setup.insert("designPath".into(), opt_string(&ctx.design_path));
     setup.insert("hasCode".into(), Value::Bool(has_code(cwd)));
-    setup.insert("platform".into(), opt_string(&extract_platform(ctx.product.as_deref())));
+    setup.insert("platform".into(), opt_string(&ctx.platform));
     let mut critique = Map::new();
     critique.insert("latest".into(), latest_critique(cwd, env));
     let dev = dev_server_signals();

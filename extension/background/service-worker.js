@@ -62,10 +62,29 @@ function cancelTabScans(tabId) {
   return chrome.runtime.sendMessage({ target: 'impeccable-offscreen', action: 'scan-cancel-tab', tabId }).catch(() => {});
 }
 
+let askBadge = null;
+
+function paintAskBadge(tabId) {
+  chrome.action.setBadgeText({ text: askBadge.text, tabId }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ color: askBadge.color, tabId }).catch(() => {});
+  if (typeof chrome.action.setBadgeTextColor === 'function') {
+    const pending = chrome.action.setBadgeTextColor({ color: askBadge.textColor, tabId });
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+  }
+}
+
 function updateBadge(tabId) {
   const state = tabState.get(tabId);
   // A pick's check (REN-3145) scans the page again under the person's eyes: the badge waits for its end.
-  if (state?.quietBadge) return;
+  if (state?.quietBadge) {
+    if (askBadge) paintAskBadge(tabId);
+    return;
+  }
+  if (state) state.badgeWritten = true;
+  if (askBadge) {
+    paintAskBadge(tabId);
+    return;
+  }
   // Count total anti-pattern findings (an element may carry several), matching
   // the detector's count rather than the flagged-element count.
   // Without those taken off Slop check's list.
@@ -88,6 +107,28 @@ function updateBadge(tabId) {
     if (pending && typeof pending.catch === 'function') pending.catch(() => {});
   }
 }
+
+// Lets walks/toolbar.js give a waiting Yes/No question priority over per-tab scan badges and restore them afterward
+// without coupling service-worker.js (which also runs standalone in Firefox) to walks/. Tabs created only by
+// get-state after a worker restart have badgeWritten = false so stale-badge cleanup still inspects them.
+globalThis.impeccableBadges = {
+  setAsk(badge) {
+    askBadge = badge || null;
+    for (const [id, state] of tabState) {
+      if (!state.badgeWritten && !state.quietBadge) continue;
+      if (askBadge) paintAskBadge(id);
+      else if (state.quietBadge) chrome.action.setBadgeText({ text: '', tabId: id }).catch(() => {});
+      else updateBadge(id);
+    }
+  },
+  hasTab(tabId) {
+    const state = tabState.get(tabId);
+    return Boolean(state?.badgeWritten || state?.quietBadge);
+  },
+  hasBadgedTab(tabId) {
+    return Boolean(tabState.get(tabId)?.badgeWritten);
+  },
+};
 
 // The detector's Settings write these (popup/popup.js, the same defaults).
 async function getSettings() {
@@ -200,19 +241,14 @@ function reportScanFailure(tabId, raw, scanId) {
   chrome.runtime.sendMessage({ action: 'scan-failed', tabId, message, tooBig }).catch(() => {});
 }
 
-// The outlines show only while Slop check is open in the side panel (popup/popup.js `outlines`): the windows where it
-// was left, whose scanned pages have theirs put away. A scan still on its way when it is left draws hidden.
+// The outlines show only while Slop check is open in the side panel with its tab in front (popup/popup.js `outlines`): the
+// tabs where it was left, switched away from or closed have theirs put away. A scan still on its way then draws hidden.
 const putAway = new Set();
-async function showOutlines({ windowId, tabId, visible }) {
-  if (visible) putAway.delete(windowId); else putAway.add(windowId);
-  // The tab in front at once: the panel asks for its state next.
+function showOutlines(tabId, visible) {
+  if (visible) putAway.delete(tabId); else putAway.add(tabId);
   if (tabState.has(tabId)) getState(tabId).overlaysVisible = visible;
-  for (const { id } of await chrome.tabs.query({ windowId })) {
-    const now = !putAway.has(windowId);
-    if (tabState.has(id)) getState(id).overlaysVisible = now;
-    // Only a page with the content script answers.
-    chrome.tabs.sendMessage(id, { action: 'set-overlays', visible: now }).catch(() => {});
-  }
+  // Only a page with the content script answers.
+  chrome.tabs.sendMessage(tabId, { action: 'set-overlays', visible }).catch(() => {});
 }
 
 /**
@@ -222,7 +258,8 @@ async function showOutlines({ windowId, tabId, visible }) {
 // `unfold`: a pick's check asks the core for every element of each rule (`unfoldRepeats`), never one finding that counts
 // the rest ("(and 3 more)"), so what is inside the pick is known, not guessed (Paul, Loop 01a25907).
 async function sendScanToTab(tabId, { byHand = false, outlined = true, quiet = false, unfold = false } = {}) {
-  const away = new Set(putAway);
+  // Away before the press, not since it.
+  const back = byHand && putAway.delete(tabId);
   const state = getState(tabId);
   const scanId = crypto.randomUUID();
   const isCurrent = () => tabState.get(tabId) === state && state.scanId === scanId;
@@ -255,14 +292,7 @@ async function sendScanToTab(tabId, { byHand = false, outlined = true, quiet = f
     if (!isCurrent()) return;
     const config = { ...(await buildScanConfig()), ...(unfold ? { unfoldRepeats: true } : {}) };
     if (!isCurrent()) return;
-    const outlines = outlined ? {} : { outlines: false };
-    if (outlined && (away.size || putAway.size)) {
-      const { windowId } = await chrome.tabs.get(tabId);
-      if (!isCurrent()) return;
-      // Away before the press, not since it.
-      if (byHand && away.has(windowId)) { putAway.delete(windowId); outlines.outlines = true; }
-      else if (putAway.has(windowId)) outlines.outlines = false;
-    }
+    const outlines = !outlined || putAway.has(tabId) ? { outlines: false } : back ? { outlines: true } : {};
     await chrome.tabs.sendMessage(tabId, { action: 'scan', config, scanId, ...outlines });
   } catch (err) {
     reportScanFailure(tabId, `Couldn’t start the scan: ${err?.message || err}`, scanId);
@@ -326,7 +356,25 @@ async function viewTab(tabId, kind, dataUrl) {
 
 // What the agent's own looks (walks/agent.js, Chrome only: it can't import this classic script) call directly, never
 // through a message any page or panel could send.
-globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args) };
+globalThis.impeccableLooks = { align: (tabId) => measureTab(tabId, 'align'), measure: measureTab, view: viewTab, check: (...args) => checkTab(...args),
+  // The tab's newest check, as a number: read just after starting one, it names that check.
+  checkTurn: (tabId) => checkTurns.get(tabId) ?? 0,
+  // Live letting go of the pick's check it started: its answer goes stale, and the page's quiet and marks go.
+  // A newer check (the side panel's) has taken the page over: it is left alone.
+  clearCheck: (tabId, turn) => {
+    if (checkTurns.get(tabId) !== turn) return null;
+    nextCheckTurn(tabId);
+    return alignMarks({ action: 'align-clear', tabId });
+  },
+  // The side panel closed: a word it sends as it goes can be lost, so Slop check's outlines are put away and its Align
+  // check let go of here. A worker started anew since knows of no check, the panel's included, and takes the marks off
+  // all the same.
+  panelClosed: (tabId) => {
+    showOutlines(tabId, false);
+    const turn = panelChecks.get(tabId);
+    panelChecks.delete(tabId);
+    return globalThis.impeccableLooks.clearCheck(tabId, turn);
+  } };
 
 // The detector's scan of a tab, to its end: its findings, or why it stopped. A scan another one replaced, a failure, or one
 // that runs past DETECTOR_MS (a page far past the capture's caps) is not a result.
@@ -366,6 +414,8 @@ function scanToEnd(tabId, { quiet = false, unfold = false } = {}) {
 // never puts its rows on the page.
 const checkTurns = new Map();
 const nextCheckTurn = (tabId) => { const turn = (checkTurns.get(tabId) ?? 0) + 1; checkTurns.set(tabId, turn); return turn; };
+/** The side panel's own newest check of each tab, by its turn. */
+const panelChecks = new Map();
 // `design: false`: alignment and optical alone, without the detector (Align check), with alignment's marks on the page;
 // each row then has `miss: { card, name, say }`, what its card says.
 async function checkTab(tabId, { selector = '', design = true } = {}) {
@@ -562,6 +612,22 @@ async function tonesOf(dataUrl, { width, height }) {
   return best;
 }
 
+// Chrome MV3 keeps sender.url at the document's initial URL across SPA history.pushState/replaceState navigations,
+// whereas sender.tab.url tracks the live address bar. Prefer a same-origin URL captured with the snapshot (so an SPA
+// navigation mid-scan never relabels the old page's findings), falling back to sender.tab?.url, then sender.url.
+function scanUrlFor(msgUrl, sender) {
+  const trusted = sender.tab?.url || sender.url || '';
+  if (typeof msgUrl !== 'string' || !msgUrl || !trusted) return trusted;
+  try {
+    const reported = new URL(msgUrl);
+    const actual = new URL(trusted);
+    if ((reported.protocol === 'http:' || reported.protocol === 'https:') && reported.origin === actual.origin) {
+      return reported.href;
+    }
+  } catch { /* fall back to browser-supplied URL */ }
+  return trusted;
+}
+
 // Handle messages from content scripts and popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content script <-> offscreen document traffic (snapshots, facts, results)
@@ -601,7 +667,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === 'findings' && tabId) {
     void acceptScanMessage(tabId, msg.scanId, (state) => {
       state.findings = msg.findings || [];
-      state.url = sender.url || sender.tab?.url || '';
+      state.url = scanUrlFor(msg.url, sender);
       state.scanComplete = msg.scanComplete === true;
       state.scanning = !state.scanComplete;
       state.scanError = null;
@@ -621,7 +687,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   else if (msg.action === 'check') {
     if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) sendResponse({ ok: false, why: 'origin' });
-    else checkTab(msg.tabId, { design: msg.design !== false }).then(sendResponse, () => sendResponse({ ok: false, why: 'page' }));
+    else {
+      checkTab(msg.tabId, { design: msg.design !== false }).then(sendResponse, () => sendResponse({ ok: false, why: 'page' }));
+      panelChecks.set(msg.tabId, checkTurns.get(msg.tabId));
+    }
   }
 
   else if (msg.action === 'align' || msg.action === 'optical') {
@@ -635,7 +704,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   else if (msg.action === 'outlines') {
-    if (fromExtensionPage(sender) && Number.isInteger(msg.windowId)) void showOutlines({ windowId: msg.windowId, tabId: msg.tabId, visible: msg.visible === true }).catch(() => {});
+    if (fromExtensionPage(sender) && Number.isInteger(msg.tabId)) showOutlines(msg.tabId, msg.visible === true);
     sendResponse({ ok: true });
   }
 
@@ -650,6 +719,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   else if (msg.action === 'toggle-overlays' && tabId) {
+    putAway.delete(tabId);
     chrome.tabs.sendMessage(tabId, { action: 'toggle-overlays' }).catch(() => {});
     sendResponse({ ok: true });
   }
@@ -732,4 +802,5 @@ chrome.webNavigation?.onCompleted?.addListener((details) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   void cancelTabScans(tabId);
   tabState.delete(tabId);
+  putAway.delete(tabId);
 });

@@ -16,8 +16,8 @@
 // agent's own covered screenshot, never Chrome's capture of the tab in front.
 // The person's Allow comes from the side panel only, never from the page. How it ends: Stop, the tab
 // closing, `browser_end`, the agent going away, the host going away, ten minutes idle, or an hour in all.
-import { AGENT, DEVICES, ops, releaseMouse, stopOpening, walk, hooks } from './driver.js';
-import { askSite } from './control.js';
+import { AGENT, DEVICES, ops, redactWalkText, redactWalkUrl, releaseMouse, stopOpening, walk, walkSecretGen, hooks } from './driver.js';
+import { askSite, askingJourney, withdrawJourney } from './control.js';
 import { sync as rulesNow } from './net-hold.js';
 import { isConsentPage, isOwnPage, webOrigin } from './guard.js';
 import { current, dispatch, onView } from './store.js';
@@ -112,8 +112,8 @@ async function mayUse(origin) {
   if (session.allowed.includes(origin)) { allow(origin); return 'allowed'; }
   if (!askNext && (await alwaysSites()).includes(origin)) { allow(origin); return 'allowed'; }
   const host = new URL(origin).host;
-  const stopNotice = notice(host);
-  const said = await askSite(host).finally(stopNotice);
+  const unmark = markAsk(host);
+  const said = await askSite(host).finally(unmark);
   if (said === 'once' || said === 'always') askNext = false;
   if (said === 'always') await addSite(origin);
   if (said === 'once' || said === 'always') { allow(origin); return 'allowed'; }
@@ -138,14 +138,22 @@ function allow(origin) {
 function logged(did) {
   if (!walk?.agent) return;
   session.n += 1;
-  dispatch({ type: 'step', step: { n: session.n, did: did.slice(0, 400) } });
+  dispatch({ type: 'step', step: { n: session.n, did: redactWalkText(did).slice(0, 400) } });
 }
 
 /** The page's accessibility tree as the agent reads it: one line a node, a [ref] on each control, cut at its size. */
 async function treeText() {
-  const { value } = await ops.hear({ what: 'tree' });
-  const nodes = new Map((value?.nodes ?? []).map((n) => [n.nodeId, n]));
-  const root = value?.nodes?.find((n) => !n.parentId && n.role?.value === 'RootWebArea') ?? value?.nodes?.[0];
+  let { value } = await ops.hear({ what: 'tree' });
+  if (value?.unavailable || !Array.isArray(value?.nodes) || !value.nodes.length) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    ({ value } = await ops.hear({ what: 'tree' }));
+  }
+  if (value?.unavailable || !Array.isArray(value?.nodes) || !value.nodes.length) {
+    refs = new Map();
+    return null;
+  }
+  const nodes = new Map(value.nodes.map((n) => [n.nodeId, n]));
+  const root = value.nodes.find((n) => !n.parentId && n.role?.value === 'RootWebArea') ?? value.nodes[0];
   const CONTROLS = new Set(['link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'switch', 'slider', 'spinbutton', 'treeitem']);
   const QUIET = new Set(['generic', 'none', 'InlineTextBox', 'LineBreak', 'presentation']);
   refs = new Map();
@@ -162,7 +170,8 @@ async function treeText() {
       const ref = CONTROLS.has(role) && Number.isInteger(node.backendDOMNodeId) ? node.backendDOMNodeId : null;
       if (ref !== null) refs.set(ref, name || role);
       const val = node.value?.value;
-      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${node.secret ? ' (may hold a password, card or code: not read)' : ''}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
+      const hidden = node.secret ? ' (may hold a password, card or code: not read)' : node.withheld ? ' (name hidden)' : '';
+      const line = `${'  '.repeat(depth)}${role}${name ? ` "${name}"` : ''}${hidden}${val !== undefined && val !== '' ? ` = "${String(val).slice(0, 80)}"` : ''}${ref !== null ? ` [${ref}]` : ''}`;
       size += line.length + 1;
       if (size > TREE_CHARS) { cut = true; return; }
       lines.push(line);
@@ -177,9 +186,14 @@ async function treeText() {
 
 /** What the agent reads after a step: where the tab is now, and its tree. */
 async function page(note = '') {
-  const tab = await chrome.tabs.get(walk.tabId).catch(() => null);
-  const head = `${tab?.title ? `${tab.title.slice(0, 200)}\n` : ''}${walk.url}`;
-  return text(`${note ? `${note}\n` : ''}${head}\n\n${await treeText()}`);
+  const tree = await treeText();
+  const tab = walk ? await chrome.tabs.get(walk.tabId).catch(() => null) : null;
+  const title = tab?.title ? redactWalkText(tab.title).slice(0, 200) : '';
+  const url = walk?.url ? redactWalkUrl(walk.url) : '';
+  const head = `${title ? `${title}\n` : ''}${url}`;
+  const cleanNote = note ? redactWalkText(note) : '';
+  if (tree === null) return refused(`${cleanNote ? `${cleanNote}\n` : ''}${head}\n\nThe accessibility tree could not be read right now. Try again in a moment, or take a screenshot.`);
+  return text(`${cleanNote ? `${cleanNote}\n` : ''}${head}\n\n${tree}`);
 }
 
 /** Midpoint of a control by its ref at the current scroll position (without scrolling). */
@@ -224,7 +238,10 @@ async function dragPoints(args) {
 }
 
 const settle = () => ops.waitForNetworkIdle({ idleTime: 300, timeout: 3000 }).catch(() => undefined);
-const hostPath = (url) => { try { const u = new URL(url); return `${u.host}${u.pathname === '/' ? '' : u.pathname}`; } catch { return String(url).slice(0, 200); } };
+const hostPath = (url) => {
+  const clean = redactWalkUrl(String(url));
+  try { const u = new URL(clean); return `${u.host}${u.pathname === '/' ? '' : u.pathname}`; } catch { return clean.slice(0, 200); }
+};
 
 /** Opens the agent's tab on `url`, or goes there on the one it has. */
 async function open(url) {
@@ -233,6 +250,8 @@ async function open(url) {
   if (isOwnPage(url, true)) return refused('Impeccable’s own pages don’t open for agents.');
   if (isConsentPage(url)) return refused(CONSENT_LINE);
   if (walk?.agent) return go(url);
+  // A waiting journey's question in the side panel only offers one: it gives way to the agent.
+  withdrawJourney();
   if (isLive(current())) return refused('A journey is using the browser right now. Try again when it has finished.');
   if (!session.started) {
     await notePanel();
@@ -261,22 +280,19 @@ function endWaiting() {
   leavePanel();
 }
 
-/** The notice, the icon's mark, and a focused approval window (when the side panel didn't open) while a site question waits. */
-const NOTICE = 'impeccable-agent-site';
+/** The icon's mark, and a focused approval window (when the side panel didn't open) while a site question waits. */
 const ASK_BADGE_BG = '#d97706';
 const ASK_BADGE_FG = '#ffffff';
 let promptWindowId = null;
 chrome.windows?.onRemoved?.addListener((id) => {
   if (id === promptWindowId) promptWindowId = null;
 });
-function notice(host) {
+function markAsk(host) {
   let done = false;
   let ownPromptId = null;
   const agent = session?.name ?? 'Your agent';
   // Tell the local MCP relay that Chrome is waiting on a site approval so it can nudge Loop (older relays ignore frames without `id`).
   post(port, { event: 'ask-site', host, agent });
-  void Promise.resolve(chrome.notifications?.create(NOTICE, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon-128.png'), requireInteraction: true,
-    title: COPY.yourAgent.notice(session?.name, host), message: COPY.yourAgent.noticeHow })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeBackgroundColor?.({ color: ASK_BADGE_BG })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeTextColor?.({ color: ASK_BADGE_FG })).catch(() => undefined);
   void Promise.resolve(chrome.action.setBadgeText({ text: '?' })).catch(() => undefined);
@@ -301,12 +317,28 @@ function notice(host) {
       return;
     }
     if (typeof chrome.windows?.create !== 'function') return;
+    const POPUP_W = 440;
+    const POPUP_H = 460;
+    const parent = Number.isInteger(activeWindowId)
+      ? await Promise.resolve(chrome.windows?.get?.(activeWindowId)).catch(() => null)
+      : null;
+    if (done) return;
+    const hasBounds = parent
+      && Number.isFinite(parent.left) && Number.isFinite(parent.top)
+      && Number.isFinite(parent.width) && Number.isFinite(parent.height);
+    const bounds = hasBounds
+      ? {
+          left: Math.round(parent.left + (parent.width - POPUP_W) / 2),
+          top: Math.round(parent.top + (parent.height - POPUP_H) / 2),
+        }
+      : {};
     const win = await Promise.resolve(chrome.windows.create({
       url: chrome.runtime.getURL('walks/panel/panel.html?prompt=site'),
       type: 'popup',
       focused: true,
-      width: 380,
-      height: 440,
+      width: POPUP_W,
+      height: POPUP_H,
+      ...bounds,
     })).catch(() => null);
     if (!Number.isInteger(win?.id)) return;
     if (done) {
@@ -325,30 +357,9 @@ function notice(host) {
       if (promptWindowId === winId) promptWindowId = null;
       void Promise.resolve(chrome.windows?.remove?.(winId)).catch(() => undefined);
     }
-    void Promise.resolve(chrome.notifications?.clear(NOTICE)).catch(() => undefined);
     void Promise.resolve(chrome.action.setBadgeText({ text: '' })).catch(() => undefined);
   };
 }
-// The person's click on the notice is their press: focus the approval popup if open and open the side panel on the agent's tab.
-chrome.notifications?.onClicked.addListener((id) => {
-  if (id !== NOTICE) return;
-  if (promptWindowId !== null) {
-    void Promise.resolve(chrome.windows?.update?.(promptWindowId, { focused: true })).catch(() => undefined);
-  }
-  const targetTabId = (walk?.agent && Number.isInteger(walk.tabId)) ? walk.tabId : Number.isInteger(panelBefore?.tabId) ? panelBefore.tabId : null;
-  if (targetTabId !== null) {
-    if (panelBefore && !(panelBefore.open && targetTabId === panelBefore.tabId)) panelBefore.openedTabs.add(targetTabId);
-    void openTabPanel(targetTabId);
-  } else {
-    void chrome.tabs?.query?.({ active: true, lastFocusedWindow: true }).then(([front]) => {
-      if (!Number.isInteger(front?.id)) return;
-      if (panelBefore && !(panelBefore.open && front.id === panelBefore.tabId)) panelBefore.openedTabs.add(front.id);
-      return openTabPanel(front.id);
-    }).catch(() => undefined);
-  }
-  void Promise.resolve(chrome.notifications.clear(NOTICE)).catch(() => undefined);
-});
-
 /** At the session's start: was the side panel open? If not, it opens for the active tab during the run (where Chrome lets it). */
 async function notePanel() {
   if (panelBefore) return;
@@ -402,7 +413,7 @@ async function watching(run) {
     hooks.said.splice(hooks.said.indexOf(hear), 1);
   }
 }
-const blockedNote = (blocked) => (blocked.length && isConsentPage(blocked[0]) ? CONSENT_LINE : blocked.length ? `The page tried to go to ${blocked[0]}, a site you aren't allowed on. To go there, call browser_act with op goto and that url: the person is asked.` : '');
+const blockedNote = (blocked) => (blocked.length && isConsentPage(blocked[0]) ? CONSENT_LINE : blocked.length ? `The page tried to go to ${redactWalkUrl(blocked[0])}, a site you aren't allowed on. To go there, call browser_act with op goto and that url: the person is asked.` : '');
 
 async function act(args) {
   const { op } = args;
@@ -542,11 +553,13 @@ export function alignAnswer(m) {
 
 /** A motion filmstrip: stills across `seconds`, as one contact sheet of three by two, oldest first. */
 async function filmstrip(seconds) {
+  const genBefore = walkSecretGen();
   const stills = [];
   const gap = (seconds * 1000) / (FILM_FRAMES - 1);
   for (let n = 0; n < FILM_FRAMES; n++) {
     const started = Date.now();
     stills.push((await ops.screenshot({ format: 'jpeg', quality: 70 })).value.data);
+    if (walkSecretGen() !== genBefore || walk?.secretStoreFull) return refused('A secret appeared during capture; take the filmstrip again.');
     if (n < FILM_FRAMES - 1) await new Promise((resolve) => setTimeout(resolve, Math.max(0, gap - (Date.now() - started))));
   }
   const bitmaps = await Promise.all(stills.map(async (data) => createImageBitmap(await (await fetch(`data:image/jpeg;base64,${data}`)).blob())));
@@ -560,6 +573,7 @@ async function filmstrip(seconds) {
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   // Chrome pauses motion in a tab nobody is looking at: said, so still frames aren't read as nothing moving.
   const shown = (await chrome.tabs.get(walk.tabId).catch(() => null))?.active === true;
+  if (walkSecretGen() !== genBefore || walk?.secretStoreFull) return refused('A secret appeared during capture; take the filmstrip again.');
   const said = `${FILM_FRAMES} stills over ${seconds}s, left to right then down.${shown ? '' : ' The tab is in the background, where Chrome pauses motion: ask the person to bring it to the front for a true filmstrip.'}`;
   return { content: [{ type: 'text', text: said }, { type: 'image', data: btoa(binary), mimeType: 'image/jpeg' }] };
 }
@@ -614,7 +628,7 @@ function answer(frame) {
   let done = false;
   const finish = (out) => { if (!done) { done = true; reply(out); } };
   const off = onPause(() => finish(pausedLine()));
-  const run = call(frame).then(finish, (err) => finish(refused(String(err?.message ?? err).slice(0, 300)))).finally(off);
+  const run = call(frame).then(finish, (err) => finish(refused(redactWalkText(String(err?.message ?? err)).slice(0, 300)))).finally(off);
   return { replied, run };
 }
 
@@ -651,7 +665,7 @@ function stop() {
 // agent waits for its first Allow, when no tab closes at all. An agent that leaves meanwhile can't undo it.
 let agentLive = false;
 onView((view) => {
-  if (agentLive && view.state === 'stopped') stop();
+  if (agentLive && view.state === 'stopped' && !askingJourney()) stop();
   agentLive = view.agent && isLive(view);
 });
 

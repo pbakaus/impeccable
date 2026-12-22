@@ -235,19 +235,22 @@ pub fn run_detect_fix(args_in: &[String], io: &mut Io) -> i32 {
             }
             "--github"
             | "--sarif"
+            | "--gitlab"
             | "--list-rules"
             | "--before"
             | "--kept"
             | "--report-unused-ignores"
             | "--cdp"
             | "--target"
-            | "--viewport" => {
+            | "--viewport"
+            | "--element" => {
                 io.err(&format!("Error: --fix cannot be combined with {arg}\n"));
                 return 1;
             }
             a if a.starts_with("--cdp=")
                 || a.starts_with("--target=")
-                || a.starts_with("--viewport=") =>
+                || a.starts_with("--viewport=")
+                || a.starts_with("--element=") =>
             {
                 let flag = a.split('=').next().unwrap_or(a);
                 io.err(&format!("Error: --fix cannot be combined with {flag}\n"));
@@ -1773,6 +1776,17 @@ mod tests {
         assert!(stderr.contains("dry-run (pass --write to apply)"), "expected summary on stderr: {stderr}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fix_refuses_gitlab() {
+        let dir = std::env::temp_dir();
+        let (mut io, cap) = Io::captured("", dir, std::collections::HashMap::new());
+        let code = run_detect_fix(&["--fix".to_string(), "--gitlab".to_string()], &mut io);
+        assert_eq!(code, 1);
+        let stderr = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
+        assert_eq!(stderr, "Error: --fix cannot be combined with --gitlab\n");
+        assert!(cap.stdout.borrow().is_empty());
     }
 
     #[test]

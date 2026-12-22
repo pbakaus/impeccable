@@ -71,6 +71,52 @@ fn place_name(kind: &str) -> String {
     }
 }
 
+fn with_note(name: &str, note: &str) -> String {
+    match name.strip_suffix(')') {
+        Some(prefix) => format!("{prefix}, {note})"),
+        None => format!("{name} ({note})"),
+    }
+}
+
+/// Active paid or trial plan line for plain `impeccable status` and `impeccable whoami`,
+/// so the two name one plan. Free and unknown/missing tiers return `None`.
+pub(crate) fn plan_line(v: &Value) -> Option<String> {
+    let plan = v.get("plan")?.as_object()?;
+    let tier = plan.get("tier")?.as_str()?;
+    let label = match tier {
+        "pro" => "Pro",
+        "team" => "Team",
+        "enterprise" => "Enterprise",
+        _ => return None,
+    };
+    let trial_end = plan
+        .get("trialEndsAt")
+        .and_then(Value::as_str)
+        .map(clean)
+        .filter(|s| !s.is_empty())
+        .map(|s| format_date_prefix(&s));
+    Some(match trial_end {
+        Some(end) => format!("Plan: {label} trial (ends {end}).\n"),
+        None => format!("Plan: {label}.\n"),
+    })
+}
+
+fn format_date_prefix(s: &str) -> String {
+    let b = s.as_bytes();
+    let is_iso = b.len() >= 10
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+        && (b.len() == 10 || matches!(b[10], b'T' | b' '));
+    if is_iso {
+        s[..10].to_string()
+    } else {
+        s.to_string()
+    }
+}
+
 /// Sanitized account display label for the signed-in person from `/cli/v1/setup`
 /// (`person.name` and/or `person.login`), or `None` when absent.
 pub fn person_label(v: &Value) -> Option<String> {
@@ -110,6 +156,16 @@ pub fn account_label(account: &Account, setup: Option<&Value>) -> String {
         who
     } else {
         format!("{who} · {}", account.display_name())
+    }
+}
+
+/// The first line of `status` and `whoami`: the person by name when the setup answer
+/// names them, else the service.
+pub(crate) fn signed_in_line(account: &Account, setup: Option<&Value>) -> String {
+    if setup.and_then(person_label).is_some() {
+        format!("Signed in as {}.\n", account_label(account, setup))
+    } else {
+        format!("Signed in to {}.\n", account.display_name())
     }
 }
 
@@ -172,8 +228,8 @@ pub(crate) fn lines_for(v: &Value, env: Option<&std::collections::HashMap<String
         }
         match p["state"].as_str() {
             Some("on") => on.push(name),
-            Some("added") => on.push(format!("{name} (ready on next agent session)")),
-            Some("quiet") => on.push(format!("{name} (quiet)")),
+            Some("added") => on.push(with_note(&name, "ready on next agent session")),
+            Some("quiet") => on.push(with_note(&name, "quiet")),
             Some("off") => off.push(name),
             // Pro isn't on sale yet: what a plan doesn't include isn't listed (Paul, 17 Nov).
             _ => {}
@@ -209,6 +265,9 @@ fn project_line(v: &Value) -> Option<String> {
         None => format!("This project: {name}.\n"),
     })
 }
+
+/// The places the service picks `next` from; nothing else is ever promoted to it.
+const NEXT_PLACES: [&str; 4] = ["agent", "agent-tools", "extension", "github"];
 
 /// `login`'s closing lines, after its follow-ups, for the account this environment names: on stderr with the
 /// rest of login's words, so stdout keeps only what a script reads, and quiet when the read fails. When login just gave
@@ -252,12 +311,14 @@ fn closing(mut v: Value, tools_added: bool, named: bool) -> Value {
     };
     if v["next"].is_object() && is_suppressed(&v["next"]) {
         // Promote the next remaining eligible step from `places` so the person
-        // still gets one clear next step instead of a dead end.
+        // still gets one clear next step instead of a dead end. Only from the places
+        // the service itself picks a next step from: Loop is never the next step.
         let replacement = v["places"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|p| p["state"] == "off")
+            .filter(|p| NEXT_PLACES.contains(&p["kind"].as_str().unwrap_or("")))
             .filter_map(|p| p.get("step").filter(|s| s.is_object()))
             .find(|s| s["id"] != "upgrade" && !is_suppressed(s))
             .cloned()
@@ -265,6 +326,11 @@ fn closing(mut v: Value, tools_added: bool, named: bool) -> Value {
         v["next"] = replacement;
     }
     v
+}
+
+/// The setup answer through a session already loaded (`whoami`'s), when it is one this client can draw.
+pub(crate) fn read_in(session: &mut Session, io: &Io) -> Option<Value> {
+    read(session, &io.cwd.to_string_lossy(), &io.env).ok().filter(usable)
 }
 
 /// The service's setup answer for this folder, when it gave one this client can draw.
@@ -343,7 +409,7 @@ pub fn run_with(
                     "signInNeeded": reason.as_str(),
                 });
                 io.out(&format!("{v}\n"));
-                return 1;
+                return crate::next_step::SIGNED_OUT;
             }
             Err(e) => Err(e),
         }
@@ -364,7 +430,7 @@ pub fn run_with(
             // Not an error, and no pitch: Impeccable is whole without an account (REN-2886, REN-3177).
             io.err("Not signed in. Detection and the skill work without an account.\n");
             // --json promises the service's answer as it came; signed out there is none, so a script still sees a failure.
-            return i32::from(json);
+            return if json { crate::next_step::SIGNED_OUT } else { 0 };
         }
         Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {
             io.err("Couldn't read your setup: this account service doesn't offer it yet.\n");
@@ -372,7 +438,7 @@ pub fn run_with(
         }
         Err(SessionError::KeychainMigrationRefused(msg)) => {
             io.err(&format!("{msg}\n"));
-            return 1;
+            return crate::next_step::SIGNED_OUT;
         }
         Err(e) => {
             io.err(&format!("Couldn't read your setup: {e}.\n"));
@@ -383,10 +449,9 @@ pub fn run_with(
         io.out(&format!("{v}\n"));
         return 0;
     }
-    if person_label(&v).is_some() {
-        io.out(&format!("Signed in as {}.\n", account_label(&account, Some(&v))));
-    } else {
-        io.out(&format!("Signed in to {}.\n", account.display_name()));
+    io.out(&signed_in_line(&account, Some(&v)));
+    if let Some(line) = plan_line(&v) {
+        io.out(&line);
     }
     if let Some(line) = project_line(&v) {
         io.out(&line);
@@ -411,6 +476,20 @@ mod tests {
         assert_eq!(closing(with("github"), true, false)["next"]["place"], "github");
         // Greptile on #1944: the CLI's own "impeccable loop connect" sentence already printed, so the closing lines
         // don't name it again; without that sentence they still do.
+        // Loop is never promoted to the next step, so with only Loop left there is none.
+        let only_loop = json!({
+            "next": { "id": "x", "place": "agent-tools", "label": "L", "url": null, "command": "c" },
+            "places": [
+                { "kind": "agent-tools", "state": "off", "step": { "id": "x", "place": "agent-tools", "label": "L", "command": "c" } },
+                { "kind": "extension", "state": "off", "step": null },
+                { "kind": "loop", "state": "off", "step": { "id": "try-loop", "place": "loop", "label": "Try Loop", "command": "npx impeccable loop install" } },
+                { "kind": "github", "state": "off", "step": { "id": "gh", "place": "github", "label": "Add to GitHub", "url": "https://github.com/apps/x" } },
+            ],
+        });
+        assert_eq!(closing(only_loop.clone(), true, false)["next"]["id"], "gh");
+        let mut no_github = only_loop;
+        no_github["places"][3]["step"] = Value::Null;
+        assert!(closing(no_github, true, false)["next"].is_null());
         let repair = json!({ "next": { "id": "repair-agent", "place": "agent", "label": "Repair", "url": null, "command": "npx impeccable loop connect" } });
         assert!(closing(repair.clone(), false, true)["next"].is_null());
         assert_eq!(closing(repair, false, false)["next"]["id"], "repair-agent");
@@ -456,7 +535,8 @@ mod tests {
         assert!(text.contains("Connected: Impeccable CLI, MCP tools (ready on next agent session), telepathy.\n"), "{text}");
         assert!(text.contains("Not connected yet: Loop.\n"), "{text}");
         assert!(!text.contains("Not connected yet: MCP tools"), "{text}");
-        assert!(text.contains("Next: Get it for Mac: npx impeccable loop install\n"), "{text}");
+        // Loop is never promoted to the next step: the service never makes it one.
+        assert!(!text.contains("loop install"), "{text}");
 
         // Both bare `impeccable …` and `npx impeccable …` service commands follow IMPECCABLE_SELF.
         let beta_env = std::collections::HashMap::from([(
@@ -564,5 +644,26 @@ mod tests {
             assert_eq!(plan_includes_loop(&v), want, "{tier}");
         }
         assert!(!plan_includes_loop(&json!({})));
+    }
+
+    #[test]
+    fn plan_line_shows_active_paid_and_trial_tiers_and_omits_free() {
+        assert_eq!(plan_line(&example()), None);
+        assert_eq!(plan_line(&json!({})), None);
+
+        let pro = json!({ "plan": { "tier": "pro", "trialEndsAt": null } });
+        assert_eq!(plan_line(&pro).as_deref(), Some("Plan: Pro.\n"));
+
+        let pro_trial = json!({ "plan": { "tier": "pro", "trialEndsAt": "2026-12-28T00:00:00.000Z" } });
+        assert_eq!(plan_line(&pro_trial).as_deref(), Some("Plan: Pro trial (ends 2026-12-28).\n"));
+
+        let team = json!({ "plan": { "tier": "team", "trialEndsAt": null } });
+        assert_eq!(plan_line(&team).as_deref(), Some("Plan: Team.\n"));
+
+        let team_trial = json!({ "plan": { "tier": "team", "trialEndsAt": "2027-01-10T12:30:00Z" } });
+        assert_eq!(plan_line(&team_trial).as_deref(), Some("Plan: Team trial (ends 2027-01-10).\n"));
+
+        let escaped = json!({ "plan": { "tier": "pro", "trialEndsAt": "2026-12-28\u{1b}[31m" } });
+        assert_eq!(plan_line(&escaped).as_deref(), Some("Plan: Pro trial (ends 2026-12-28[31m).\n"));
     }
 }

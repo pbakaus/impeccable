@@ -392,6 +392,22 @@ pub fn check_flat_type_hierarchy_from_dom(
     check_flat_type_hierarchy_samples(&flat_type_samples_from_dom(dom, skip_selector))
 }
 
+fn is_in_footer_landmark(dom: &dyn Dom, el: ElId) -> bool {
+    let mut current = Some(el);
+    while let Some(node) = current {
+        if tag_lower(dom, node) == "footer"
+            || dom.attr(node, "role").is_some_and(|role| {
+                role.split_ascii_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("contentinfo"))
+            })
+        {
+            return true;
+        }
+        current = dom.parent(node);
+    }
+    false
+}
+
 /// The type samples the flat-type-hierarchy check reads off a live DOM.
 pub fn flat_type_samples_from_dom(dom: &dyn Dom, skip_selector: Option<&str>) -> Vec<TypeSample> {
     let mut samples: Vec<TypeSample> = Vec::new();
@@ -412,6 +428,9 @@ pub fn flat_type_samples_from_dom(dom: &dyn Dom, skip_selector: Option<&str>) ->
             continue;
         }
         let role = type_hierarchy_role(&tag_lower(dom, el));
+        if role != "body" && is_in_footer_landmark(dom, el) {
+            continue;
+        }
         // A body element that sets one or two characters of its own is a
         // chip or a cell value, not body text: hardyn.com.br's 415 size
         // swatches ("P", "M", "GG") at 20px outvoted the 16px copy. An
@@ -6036,6 +6055,46 @@ mod tests {
         let f = check_typography(&build(false));
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].type_, "flat-type-hierarchy");
+    }
+
+    #[test]
+    fn flat_type_hierarchy_excludes_footer_and_contentinfo_headings() {
+        let build = |container_tag: &str, role: Option<&str>| {
+            let mut d = FakeDom::new();
+            let (_h, body) = d.with_page();
+            // Content ladder: body 16px, h3 19px, h2 24px (largest step 24/19 = 1.26:1 -> healthy).
+            // Four 13px (0.8rem) h2 column titles would outvote the 24px h2 mode, making the
+            // ladder 13px / 16px / 19px (largest step 1.23:1 -> flat) unless footer/contentinfo excludes them.
+            for (tag, size) in [("h2", "24px"), ("h3", "19px"), ("p", "16px"), ("p", "16px")] {
+                let el = d.add(Some(body), tag);
+                d.add_text(el, "Main content copy");
+                d.set_style(el, "fontSize", size);
+                d.set_rect(el, 0.0, 0.0, 600.0, 40.0);
+            }
+            let container = d.add(Some(body), container_tag);
+            if let Some(r) = role {
+                d.set_attr(container, "role", r);
+            }
+            d.set_rect(container, 0.0, 400.0, 600.0, 200.0);
+            for label in ["Product", "Company", "Resources", "Legal"] {
+                let h2 = d.add(Some(container), "h2");
+                d.add_text(h2, label);
+                d.set_style(h2, "fontSize", "13px");
+                d.set_rect(h2, 0.0, 420.0, 120.0, 20.0);
+            }
+            d
+        };
+        assert!(
+            check_flat_type_hierarchy_from_dom(&build("footer", None), None).is_empty(),
+            "footer column h2s must not flatten page hierarchy"
+        );
+        assert!(
+            check_flat_type_hierarchy_from_dom(&build("div", Some("contentinfo")), None).is_empty(),
+            "role=contentinfo column h2s must not flatten page hierarchy"
+        );
+        let in_main = check_flat_type_hierarchy_from_dom(&build("main", None), None);
+        assert_eq!(in_main.len(), 1, "{in_main:?}");
+        assert_eq!(in_main[0].id, "flat-type-hierarchy");
     }
 
     /// rtx.com: closed mega-nav panels, `ul.esds-mega-nav__dropdown-level2`

@@ -30,8 +30,8 @@ const onlyStoreHosts = (entries) => entries
   .map((entry) => ({ ...entry, matches: entry.matches.filter((match) => STORE_HOSTS.some((host) => match.startsWith(host)) || (entry.js.includes(FENCE) && LOOPBACK.test(match))) }))
   .filter((entry) => entry.matches.length > 0);
 
-/** The account's own permissions: signing in, and the check-in with its notice (account/waiting.js). */
-const ACCOUNT_PERMISSIONS = ['identity', 'alarms', 'notifications'];
+/** The account's own permissions: signing in, and the check-in (account/waiting.js). */
+const ACCOUNT_PERMISSIONS = ['identity', 'alarms'];
 /** The line to Loop (account/live/loop.js REN-2916) and the person's own CLI (walks/agent.js REN-2053, REN-3189). */
 const AGENT_PERMISSIONS = ['nativeMessaging'];
 

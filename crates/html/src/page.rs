@@ -118,6 +118,22 @@ pub fn flat_type_hierarchy_severity_for_doc(doc: &StaticDocument) -> Option<&'st
     flat_type_hierarchy_severity(&flat_type_samples_from_doc(doc))
 }
 
+fn is_in_footer_landmark(el: &StaticElement<'_>) -> bool {
+    let mut current = Some(el.clone());
+    while let Some(node) = current {
+        if node.tag_lower() == "footer"
+            || node.get_attribute("role").is_some_and(|role| {
+                role.split_ascii_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("contentinfo"))
+            })
+        {
+            return true;
+        }
+        current = node.parent_element();
+    }
+    false
+}
+
 fn flat_type_samples_from_doc(doc: &StaticDocument) -> Vec<TypeSample> {
     let mut samples: Vec<TypeSample> = Vec::new();
     for el in doc.query_selector_all(TYPE_HIERARCHY_SELECTOR) {
@@ -128,8 +144,12 @@ fn flat_type_samples_from_doc(doc: &StaticDocument) -> Vec<TypeSample> {
         if !font_size.is_finite() || font_size < 8.0 || font_size >= 200.0 {
             continue;
         }
+        let role = type_hierarchy_role(&el.tag_lower());
+        if role != "body" && is_in_footer_landmark(&el) {
+            continue;
+        }
         samples.push(TypeSample {
-            role: type_hierarchy_role(&el.tag_lower()),
+            role,
             size: font_size,
             weight: parse_font_weight(sv(el.style(), "fontWeight")),
         });
@@ -688,5 +708,50 @@ mod tests {
         for cls in ["border-t", "border-b-[4px]", "border-x", "border-black", "border-dashed", "border-t-px"] {
             assert!(!class_draws_four_sided_border(cls), "{cls}");
         }
+    }
+
+    #[test]
+    fn flat_type_hierarchy_excludes_footer_and_contentinfo_headings() {
+        let with_container = |open: &str, close: &str| {
+            let html = format!(
+                r#"<!doctype html><html><head><style>
+                h2 {{ font-size: 24px; }}
+                h3 {{ font-size: 19px; }}
+                p {{ font-size: 16px; }}
+                .col-title {{ font-size: 13px; }}
+                </style></head><body>
+                <h2>Section Heading</h2>
+                <h3>Subsection Heading</h3>
+                <p>Body paragraph one with normal reading size.</p>
+                <p>Body paragraph two with normal reading size.</p>
+                {open}
+                  <h2 class="col-title">Product</h2>
+                  <h2 class="col-title">Company</h2>
+                  <h2 class="col-title">Resources</h2>
+                  <h2 class="col-title">Legal</h2>
+                {close}
+                </body></html>"#
+            );
+            let findings = crate::engine::detect_html_source(
+                &html,
+                std::path::Path::new("footer-headings.html"),
+                &crate::engine::DetectHtmlOptions::default(),
+            );
+            findings
+                .into_iter()
+                .filter(|f| f.antipattern == "flat-type-hierarchy")
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            with_container("<footer>", "</footer>").is_empty(),
+            "footer column h2s must not flatten page hierarchy"
+        );
+        assert!(
+            with_container(r#"<div role="contentinfo">"#, "</div>").is_empty(),
+            "role=contentinfo column h2s must not flatten page hierarchy"
+        );
+        let in_main = with_container("<main>", "</main>");
+        assert_eq!(in_main.len(), 1, "{in_main:?}");
+        assert_eq!(in_main[0].antipattern, "flat-type-hierarchy");
     }
 }

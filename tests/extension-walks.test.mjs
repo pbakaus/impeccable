@@ -52,7 +52,7 @@ describe('walk contract with the web app', () => {
     ['close reasons', 'link.js', /const CLOSED = (.+);/, "{ replaced: 'replaced', over: 'outing over', cancelled: 'cancelled', undriven: 'no driver came', switchedOff: 'switched off' }"],
     ['field limits', 'handoff.js', /const MAX = (.+);/, '{ name: 120, role: 200, errand: 120, goal: 2000, check: 300 }'],
     ['device names', 'handoff.js', /const DEVICES = (.+);/, "['desktop', 'mobile', 'tablet']"],
-    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover']"],
+    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover', 'q']"],
     ['most other sites a walk may go to', 'guard.js', /const MAX_OTHER_SITES = (.+);/, '8'],
   ]) {
     it(`keeps the ${what}`, () => { assert.equal(source(file).match(pattern)?.[1], expected); });
@@ -497,6 +497,22 @@ describe('walk page helpers', () => {
     } finally { await browser.close(); }
   });
 
+  // A page that scrolls smoothly, in a real Chrome: the point a click is sent to is where the control lies once it is in
+  // view. Catches a point read before a smooth scroll has moved anything, which presses whatever scrolls under it.
+  it('gives the point of a control where it lies once scrolled into view, on a page that scrolls smoothly', async () => {
+    const { helpers } = await import('../extension/walks/page-helpers.js');
+    const { default: puppeteer } = await import('puppeteer');
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1200, height: 800 });
+      const rows = Array.from({ length: 40 }, (_, i) => `<li style="height:60px"><a href="${i === 20 ? '/reports' : `/items/${i}`}" style="display:block;height:60px">${i === 20 ? 'Reports' : `Item ${i}`}</a></li>`).join('');
+      await page.setContent(`<!doctype html><style>html{scroll-behavior:smooth}body{margin:0}ul{margin:0;padding:0;list-style:none}</style><ul>${rows}</ul>`);
+      const { point } = await page.evaluate(helpers.clickByText, 'Reports', { locateOnly: true });
+      assert.equal(await page.evaluate((x, y) => document.elementFromPoint(x, y)?.closest('a')?.getAttribute('href') ?? null, point.x, point.y), '/reports');
+    } finally { await browser.close(); }
+  });
+
   // What an agent finds on a page carries labels only: never a field's value, a textarea's text, a list's choices, an
   // editable region's text or a password, however the field is wrapped.
   it('lists what an agent can use without any field contents', async () => {
@@ -590,12 +606,20 @@ describe('walk worker', () => {
   const panelOpened = [];
   const panelClosed = [];
   const titles = [];
+  const badges = [];
   globalThis.chrome = {
     runtime: {
       id: 'ext', onMessage: event('message'), onConnect: event('connect'), onInstalled: event('installed'), onStartup: event('startup'),
       getURL: (file) => `chrome-extension://ext/${file}`, async sendMessage() {}, getManifest: () => MANIFEST,
     },
-    action: { onClicked: event('action-clicked'), async setPopup({ popup }) { toolbar.push({ popup }); }, async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle({ title }) { titles.push(title); } },
+    action: {
+      onClicked: event('action-clicked'),
+      async setPopup({ popup }) { toolbar.push({ popup }); },
+      async setBadgeText({ text }) { badges.push({ text }); },
+      async setBadgeBackgroundColor({ color }) { badges.push({ color }); },
+      async setBadgeTextColor({ color }) { badges.push({ textColor: color }); },
+      async setTitle({ title }) { titles.push(title); },
+    },
     debugger: { onEvent: event('debugger-event'), onDetach: event('detach') },
     storage: { session: area(), local: area(), sync: { async get(defaults) { return defaults; } } },
     tabs: { onRemoved: event('removed'), onReplaced: event('replaced'), onCreated: event('created'), onUpdated: event('updated'), async sendMessage() {} },
@@ -608,7 +632,7 @@ describe('walk worker', () => {
     // The walked tab's frames: the top document alone, unless a test gives it more.
     webNavigation: { frames: [{ frameId: 0, parentFrameId: -1 }], async getAllFrames() { return this.frames; }, onCommitted: event('committed') },
     // The extension's own cover, and its blank fields for a sign-in's still, run in the top document (frame 0); nothing else answers.
-    scripting: { async executeScript({ func }) { return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
+    scripting: { async executeScript({ func }) { if (func?.name === 'coverEchoes') return [{ frameId: 0, result: { covered: 0, bare: 0, learned: [] } }]; return ['coverSecrets', 'coverHolds', 'blankFields'].includes(func?.name) ? [{ frameId: 0, result: 0 }] : []; } },
     // Chrome's session rules (net-hold.js), with the two a walk left before this worker restarted.
     declarativeNetRequest: {
       rules: [{ id: 20541 }, { id: 20542 }],
@@ -616,12 +640,15 @@ describe('walk worker', () => {
       async updateSessionRules({ removeRuleIds = [], addRules = [] }) { this.rules = [...this.rules.filter((rule) => !removeRuleIds.includes(rule.id)), ...addRules]; },
     },
   };
+  // The last worker was asking about a site for the person's agent, before any tab: nobody is left to hear the answer.
+  void chrome.storage.session.set({ view: { v: 1, state: 'waiting', linked: false, agent: true, ask: { kind: 'site', what: 'linear.app' } } });
   const loaded = import('../extension/walks/worker.js');
 
-  it('clears the network rules a walk left when the worker starts', async () => {
+  it('clears the network rules a walk left, and a question nobody is left to hear, when the worker starts', async () => {
     await loaded;
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(chrome.declarativeNetRequest.rules, []);
+    const { current } = await import('../extension/walks/store.js');
+    assert.deepEqual([chrome.declarativeNetRequest.rules, current().state, current().ask], [[], 'signed-out', null]);
   });
 
   const handOver = (sender) => new Promise((resolve) => {
@@ -647,14 +674,15 @@ describe('walk worker', () => {
     assert.deepEqual({ url, protocols }, { url: block().socket, protocols: ['impeccable-outing', block().ticket] });
   });
 
-  // The server walks the person's Chrome only with a helper that says it holds every write.
-  it('says in its hello that it holds the tab’s writes, and which page helpers it carries', async () => {
+  // The server walks the person's Chrome only with a helper that says it holds every write. It names its questions (`q`)
+  // only to one that says it takes an answer from elsewhere for its own question alone.
+  it('says in its hello that it holds the tab’s writes, takes answers by their question, and which page helpers it carries', async () => {
     await loaded;
     const ws = sockets.at(-1);
     const heard = [];
     Object.assign(ws, { readyState: 1, send: (text) => heard.push(JSON.parse(text)) });
     ws.onopen();
-    assert.ok(heard[0].hello.can.includes('hold'));
+    assert.ok(['hold', 'q'].every((can) => heard[0].hello.can.includes(can)));
     assert.equal(heard[0].hello.version, MANIFEST.version);
     // Which page helpers it carries: the hash of the two files as they are, so a server can tell an older set.
     const [helperFile, consentFile] = ['page-helpers.js', 'consent-rules.js'].map((f) => readFileSync(path.join(ROOT, 'extension/walks', f), 'utf8'));
@@ -673,7 +701,7 @@ describe('walk worker', () => {
     // Clicking the toolbar icon enables and opens the side panel for that tab only.
     const [optsBefore, opensBefore, closesBefore] = [panelOptions.length, panelOpened.length, panelClosed.length];
     for (const listener of listeners['action-clicked']) listener({ id: 4, windowId: 1 });
-    assert.deepEqual(panelOptions.slice(optsBefore), [{ tabId: 4, path: MANIFEST.side_panel.default_path, enabled: true }]);
+    assert.deepEqual(panelOptions.slice(optsBefore), [{ tabId: 4, path: `${MANIFEST.side_panel.default_path}?tab=4`, enabled: true }]);
     assert.deepEqual(panelOpened.slice(opensBefore), [{ tabId: 4 }]);
 
     // Once that tab's panel connects, clicking the toolbar icon on that tab toggles it closed and disables it.
@@ -703,13 +731,20 @@ describe('walk worker', () => {
     };
     for (const listener of listeners.connect) listener(otherPort);
     for (const listener of otherListeners.message) listener({ tabId: 9 });
+    const { impeccableLooks } = globalThis;
+    const left = [];
+    globalThis.impeccableLooks = { ...impeccableLooks, panelClosed: async (tabId) => { left.push(tabId); } };
     for (const listener of otherListeners.disconnect) listener();
+    // The icon's close too, whose tab is let go of before its panel is gone.
+    for (const listener of portListeners.disconnect) listener();
+    globalThis.impeccableLooks = impeccableLooks;
     assert.deepEqual(panelOptions.at(-1), { tabId: 9, enabled: false });
+    assert.deepEqual(left, [9, 4], 'what its check drew is let go of with it');
 
     // An outing page's open request enables and opens the side panel for its own tab only.
     const beforePageOpen = panelOpened.length;
     for (const listener of listeners.message) listener({ panel: 'open' }, fromPage, () => undefined);
-    assert.deepEqual(panelOptions.at(-1), { tabId: 4, path: MANIFEST.side_panel.default_path, enabled: true });
+    assert.deepEqual(panelOptions.at(-1), { tabId: 4, path: `${MANIFEST.side_panel.default_path}?tab=4`, enabled: true });
     assert.deepEqual(panelOpened.slice(beforePageOpen), [{ tabId: 4 }]);
   });
 
@@ -754,6 +789,33 @@ describe('walk worker', () => {
     } finally {
       Object.assign(globalThis, { createImageBitmap: kept.bitmap, OffscreenCanvas: kept.canvas });
     }
+  });
+
+  // A journey an agent asked for, on a site not always allowed yet, is asked about with the side panel's own site question
+  // (account/waiting.js): the browser is free again once it is answered, so the journey can start at once, and our page's
+  // hand-off takes the browser from a question nobody answered.
+  it('asks about a waiting journey’s site with the panel’s site question, out of the way once answered or a walk is taken on', async () => {
+    await loaded;
+    const { command, askJourney } = await import('../extension/walks/control.js');
+    const { current } = await import('../extension/walks/store.js');
+    const { isLive } = await import('../extension/walks/view.js');
+    const ask = async () => {
+      const asked = askJourney('https://linear.app');
+      for (let turn = 0; turn < 50 && current().ask?.kind !== 'site'; turn++) await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual([current().state, current().agent, current().ask?.what], ['waiting', true, 'linear.app']);
+      return { asked };
+    };
+    for (const answer of ['once', 'always', 'no']) {
+      const { asked } = await ask();
+      assert.equal(await command(answer), true);
+      assert.deepEqual([await asked, isLive(current())], [answer, false]);
+    }
+    const { asked } = await ask();
+    const before = sockets.length;
+    assert.deepEqual(await handOver(fromPage), { ok: true });
+    assert.equal(await asked, 'void');
+    for (let turn = 0; turn < 50 && sockets.length === before; turn++) await new Promise((resolve) => setImmediate(resolve));
+    sockets.at(-1).onclose({ reason: 'cancelled' });
   });
 
   // A reload mid-hand-off loses the walk: added, the extension reloads only the start pages that cannot have handed one over.
@@ -1149,8 +1211,8 @@ describe('walk worker', () => {
       assert.doesNotMatch(JSON.stringify(value), /4242|hunter22|123456/);
       assert.deepEqual([byId.get('9').name, byId.get('9').secret, byId.get('9').properties], [undefined, true, [{ name: 'checked', value: { type: 'tristate', value: 'true' } }]], 'a check box counted as secret unread still says it is checked');
       assert.deepEqual(value.frames.map(([el, nodes]) => [el, nodes ? nodes.filter((n) => n.nodeId !== '1').map((n) => n.value ?? 'blank') : null]), [[60, ['blank', 'blank', 'blank']], [70, null]], 'the same site’s frame is read, its code field and its passwords shown as text (marked, or a new field a button swapped in) blank; another site’s is not');
-      // A frame inside the card field goes with it, never read (Codex on #2002).
-      assert.deepEqual(args.slice(at).filter((_, i) => sent[at + i] === 'Accessibility.getFullAXTree').map((p) => p?.frameId ?? 'top'), ['top', 'own']);
+      // A frame inside the card field goes with it, never read; top and same-site frames each take a pre+post read when they hold fields.
+      assert.deepEqual([...new Set(args.slice(at).filter((_, i) => sent[at + i] === 'Accessibility.getFullAXTree').map((p) => p?.frameId ?? 'top'))], ['top', 'own']);
       // One node by its number: its box, in view, focused. Nothing for another tab, a node by no number, or a method by name.
       answers['DOM.getBoxModel'] = () => ({ model: { border: [1, 2, 3, 2, 3, 4, 1, 4] } });
       assert.deepEqual(await ops.hear({ what: 'box', node: 40 }), { value: [1, 2, 3, 2, 3, 4, 1, 4] });
@@ -1163,6 +1225,820 @@ describe('walk worker', () => {
     } finally {
       Object.assign(answers, was);
       for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'DOM.getBoxModel']) if (!(key in was)) delete answers[key];
+    }
+  });
+
+  it('keeps ordinary fields readable while hiding computed secret names, marked wrappers, mid-read flips, and unreadable trees', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const field = (id, role, name, value) => ({ nodeId: String(id), role: { value: role }, name: { value: name }, ...(value !== undefined ? { value: { value } } : {}), backendDOMNodeId: id, childIds: [], properties: [{ name: 'focusable', value: { value: true } }] });
+    const tree = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, backendDOMNodeId: 1, childIds: ['2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19'] },
+      { ...field(2, 'textbox', 'Email', 'maya@example.com'), description: { value: "We'll send you a verification code" } },
+      { nodeId: '19', role: { value: 'group' }, name: { value: 'Credit card' }, backendDOMNodeId: 19, childIds: ['3'] },
+      field(3, 'textbox', 'Postal code', '94107'),
+      field(4, 'textbox', 'Promo code', 'SAVE20'),
+      field(5, 'textbox', 'Card title', 'Launch checklist'),
+      field(6, 'textbox', 'Map pin', 'Golden Gate'),
+      field(7, 'checkbox', 'Remember password'),
+      field(8, 'radio', 'Pay with credit card'),
+      // Toggled Show-password input with plain type="text": caught via computed accessible name.
+      field(9, 'textbox', 'Password', 'hunter22'),
+      // Unmarked CVV field: caught via computed accessible name.
+      field(10, 'textbox', 'CVV', '991'),
+      // Fieldset-grouped verification code digit box: caught via enclosing group name.
+      { nodeId: '11', role: { value: 'group' }, name: { value: 'Verification code' }, backendDOMNodeId: 11, childIds: ['110'] },
+      field(110, 'textbox', 'Digit 1', '7'),
+      // Attribute flips from type="password" on pre-check to type="text" on post-check.
+      field(12, 'textbox', 'Notes', 'flipped-secret'),
+      // Single field whose DOM.describeNode fails: only this field is hidden.
+      field(13, 'textbox', 'Unreadable field', 'hidden-value'),
+      // Marked wrapper drops its whole subtree.
+      { nodeId: '14', role: { value: 'generic' }, backendDOMNodeId: 14, childIds: ['140'] },
+      { nodeId: '140', role: { value: 'StaticText' }, name: { value: 'wrapped-secret' }, childIds: [] },
+      // Chrome's actual aria-labelledby shape: sources[].attributeValue.relatedNodes.
+      { nodeId: '15', role: { value: 'button' }, name: { value: 'hunter22', sources: [{ attributeValue: { relatedNodes: [{ backendDOMNodeId: 9 }] } }] }, backendDOMNodeId: 15, childIds: [] },
+      // Substring pwd/passWd attributes stay hidden even with non-English labels.
+      field(16, 'textbox', 'Mot de passe', 'secret-newpwd'),
+      field(17, 'textbox', 'Passwort', 'secret-passWd'),
+      // Marked iframe is never loaded or read.
+      { nodeId: '18', role: { value: 'Iframe' }, name: { value: 'Secret frame' }, backendDOMNodeId: 18, childIds: [] },
+    ];
+    let flipDescribes = 0;
+    let secretFrameLoaded = false;
+    const dom = {
+      2: { nodeName: 'INPUT', attributes: ['type', 'email', 'name', 'email'] },
+      3: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'postalCode', 'autocomplete', 'postal-code'] },
+      4: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'promoCode'] },
+      5: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'cardTitle'] },
+      6: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'mapPin'] },
+      7: { nodeName: 'INPUT', attributes: ['type', 'checkbox', 'name', 'rememberPassword'] },
+      8: { nodeName: 'INPUT', attributes: ['type', 'radio', 'name', 'paymentMethod'] },
+      9: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'f9'] },
+      10: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'f10'] },
+      11: { nodeName: 'FIELDSET', attributes: [] },
+      110: { nodeName: 'INPUT', attributes: ['type', 'tel', 'autocomplete', 'tel', 'id', 'd1'] },
+      14: { nodeName: 'DIV', attributes: ['data-impeccable-secret-field', ''] },
+      16: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'newpwd'] },
+      17: { nodeName: 'INPUT', attributes: ['type', 'text', 'id', 'passWd'] },
+      18: { nodeName: 'IFRAME', frameId: 'secret-frame', attributes: ['data-impeccable-secret-field', ''] },
+      19: { nodeName: 'FIELDSET', attributes: [] },
+    };
+    const was = { ...answers };
+    Object.assign(answers, {
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' }, childFrames: [{ frame: { id: 'secret-frame', url: 'http://localhost:3000/secret' } }] } }),
+      'Accessibility.getFullAXTree': (params) => {
+        if (params?.frameId === 'secret-frame') { secretFrameLoaded = true; return { nodes: [{ nodeId: '99', role: { value: 'StaticText' }, name: { value: 'leaked-iframe' }, childIds: [] }] }; }
+        return { nodes: tree };
+      },
+      'DOM.describeNode': (params) => {
+        if (params.objectId === 'marked-el-14') return { node: { backendNodeId: 14 } };
+        if (params.objectId === 'marked-el-18') return { node: { backendNodeId: 18 } };
+        if (params.backendNodeId === 12) {
+          flipDescribes += 1;
+          return { node: { nodeName: 'INPUT', attributes: ['type', flipDescribes === 1 ? 'password' : 'text'] } };
+        }
+        return { node: dom[params.backendNodeId] };
+      },
+      'Runtime.evaluate': (params) => (params?.returnByValue === false && String(params?.expression ?? '').includes('data-impeccable-secret-field') ? { result: { objectId: 'marked-arr', subtype: 'array' } } : was['Runtime.evaluate'](params)),
+      'Runtime.getProperties': () => ({ result: [{ name: '0', value: { objectId: 'marked-el-14' } }, { name: '1', value: { objectId: 'marked-el-18' } }] }),
+      'Runtime.releaseObject': () => ({}),
+    });
+    try {
+      const { value } = await ops.hear({ what: 'tree' });
+      const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
+      for (const [id, name] of [['2', 'Email'], ['3', 'Postal code'], ['4', 'Promo code'], ['5', 'Card title'], ['6', 'Map pin'], ['7', 'Remember password'], ['8', 'Pay with credit card']]) {
+        assert.equal(byId.get(id)?.name?.value, name, `ordinary field ${name} stays readable`);
+        assert.equal(byId.get(id)?.secret, undefined, `ordinary field ${name} is not marked secret`);
+      }
+      for (const id of ['9', '10', '110', '12', '13', '14', '16', '17', '18']) {
+        assert.equal(byId.get(id)?.secret, true, `node ${id} is hidden`);
+      }
+      assert.equal(secretFrameLoaded, false, 'marked iframe inner document is never loaded');
+      assert.equal(byId.has('140'), false, 'marked wrapper subtree is dropped');
+      assert.deepEqual([byId.get('15')?.withheld, byId.get('15')?.name], [true, undefined], 'label referencing secret field is withheld');
+      assert.doesNotMatch(JSON.stringify(value), /hunter22|991|flipped-secret|hidden-value|wrapped-secret|secret-newpwd|secret-passWd|leaked-iframe/);
+
+      // Unreadable tree reports unavailable: true rather than an empty tree.
+      answers['Accessibility.getFullAXTree'] = () => ({ nodes: [] });
+      const failed = await ops.hear({ what: 'tree' });
+      assert.deepEqual(failed.value, { nodes: [], frames: [], unavailable: true });
+    } finally {
+      Object.assign(answers, was);
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.evaluate', 'Runtime.getProperties', 'Runtime.releaseObject']) if (!(key in was)) delete answers[key];
+    }
+  });
+
+  // Confirmed typed secret values echoed outside their field (e.g. OTP slot divs, live regions, card-preview buttons,
+  // formatted separators, overlapping secrets, and >128-char tokens) are redacted in place while expiry menus and
+  // unchecked fields past 200 teach nothing.
+  it('redacts confirmed typed secret values echoed outside their field without touching menus or surrounding text', async () => {
+    const { ops } = await walked();
+    const longToken = `tok_${'a1b2c3d4'.repeat(18)}`;
+    const tree = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Verify' }, backendDOMNodeId: 2001, childIds: ['2', '3', '4', '5', '6', '7', '8', '9', '13', '14', '15', '16', '17', '18', '19', '10', '11', '12'] },
+      { nodeId: '2', role: { value: 'StaticText' }, name: { value: 'Enter code' }, childIds: [] },
+      { nodeId: '3', role: { value: 'generic' }, childIds: ['31', '32', '33', '34', '35', '36'] },
+      { nodeId: '31', role: { value: 'StaticText' }, name: { value: '1' }, childIds: ['310'] },
+      { nodeId: '310', role: { value: 'InlineTextBox' }, name: { value: '1' }, childIds: [] },
+      { nodeId: '32', role: { value: 'StaticText' }, name: { value: '2' }, childIds: [] },
+      { nodeId: '33', role: { value: 'StaticText' }, name: { value: '3' }, childIds: [] },
+      { nodeId: '34', role: { value: 'StaticText' }, name: { value: '4' }, childIds: [] },
+      { nodeId: '35', role: { value: 'StaticText' }, name: { value: '5' }, childIds: [] },
+      { nodeId: '36', role: { value: 'StaticText' }, name: { value: '6' }, childIds: [] },
+      { nodeId: '4', role: { value: 'StaticText' }, name: { value: '59s left' }, childIds: [] },
+      { nodeId: '5', role: { value: 'textbox' }, name: { value: 'Code' }, value: { value: '123456' }, backendDOMNodeId: 5, childIds: [] },
+      { nodeId: '6', role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'hunter22' }, backendDOMNodeId: 6, childIds: [] },
+      { nodeId: '7', role: { value: 'status' }, childIds: ['71'] },
+      { nodeId: '71', role: { value: 'StaticText' }, name: { value: 'Entered: hunter22' }, childIds: [] },
+      { nodeId: '8', role: { value: 'textbox' }, name: { value: 'Card number' }, value: { value: '4111111111111111' }, backendDOMNodeId: 8, childIds: [] },
+      { nodeId: '9', role: { value: 'button' }, name: { value: 'Use card 4111 - 1111 - 1111 - 1111' }, backendDOMNodeId: 9, childIds: ['91', '92', 'missing-child'] },
+      { nodeId: '91', role: { value: 'StaticText' }, name: { value: 'Use card 4111 - 1111' }, childIds: [] },
+      { nodeId: '92', role: { value: 'StaticText' }, name: { value: ' - 1111 - 1111' }, childIds: [] },
+      { nodeId: '13', role: { value: 'textbox' }, name: { value: 'PIN' }, value: { value: '4111' }, backendDOMNodeId: 13, childIds: [] },
+      { nodeId: '14', role: { value: 'StaticText' }, name: { value: 'Card: 4111 1111 1111 1111' }, childIds: [] },
+      { nodeId: '15', role: { value: 'paragraph' }, childIds: ['151', '152'] },
+      { nodeId: '151', role: { value: 'StaticText' }, name: { value: 'Preview 4111 - 1111' }, childIds: [] },
+      { nodeId: '152', role: { value: 'StaticText' }, name: { value: ' - 1111 - 1111' }, childIds: [] },
+      { nodeId: '16', role: { value: 'StaticText' }, name: { value: 'All good' }, childIds: [] },
+      { nodeId: '17', role: { value: 'textbox' }, name: { value: 'Access token' }, value: { value: longToken }, backendDOMNodeId: 17, childIds: [] },
+      { nodeId: '18', role: { value: 'StaticText' }, name: { value: `Copied: ${longToken}` }, childIds: [] },
+      { nodeId: '19', role: { value: 'heading' }, name: { value: 'Code 123456 Resend code' }, backendDOMNodeId: 19, childIds: ['191', '192'] },
+      { nodeId: '191', role: { value: 'StaticText' }, name: { value: 'Code 123456 ' }, childIds: [] },
+      { nodeId: '192', role: { value: 'link' }, name: { value: 'Resend code' }, backendDOMNodeId: 192, childIds: [] },
+      { nodeId: '10', role: { value: 'combobox' }, name: { value: 'Expiry month' }, value: { value: 'Month' }, backendDOMNodeId: 10, childIds: [] },
+      { nodeId: '11', role: { value: 'combobox' }, name: { value: 'Expiry year' }, value: { value: '2027' }, backendDOMNodeId: 11, childIds: [] },
+      { nodeId: '12', role: { value: 'StaticText' }, name: { value: 'Monthly plan billed through 2027' }, childIds: [] },
+    ];
+    const dom = {
+      5: { nodeName: 'INPUT', attributes: ['autocomplete', 'one-time-code'] },
+      6: { nodeName: 'INPUT', attributes: ['type', 'password'] },
+      8: { nodeName: 'INPUT', attributes: ['autocomplete', 'cc-number'] },
+      13: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'pin'] },
+      17: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'accessToken'] },
+      10: { nodeName: 'SELECT', attributes: ['autocomplete', 'cc-exp-month'] },
+      11: { nodeName: 'SELECT', attributes: ['autocomplete', 'cc-exp-year'] },
+    };
+    const was = { ...answers };
+    Object.assign(answers, {
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l2', url: 'http://localhost:3000/' }, childFrames: [] } }),
+      'Accessibility.getFullAXTree': () => ({ nodes: tree }),
+      'DOM.describeNode': (params) => ({ node: dom[params.backendNodeId] ?? { nodeName: 'DIV', attributes: [] } }),
+      'Runtime.evaluate': (params) => (params?.returnByValue === false && String(params?.expression ?? '').includes('data-impeccable-secret-field') ? { result: { value: null } } : was['Runtime.evaluate'](params)),
+    });
+    try {
+      const { value } = await ops.hear({ what: 'tree' });
+      const byId = new Map(value.nodes.map((n) => [n.nodeId, n]));
+      const dumped = JSON.stringify(value);
+      for (const leaked of ['123456', 'hunter22', '4111', '1111', longToken]) assert.equal(dumped.includes(leaked), false, `must not leak ${leaked}`);
+      assert.equal(byId.get('2')?.name?.value, 'Enter code');
+      assert.equal(byId.get('31')?.name?.value, '(number hidden)');
+      assert.equal(byId.has('310'), false);
+      assert.equal(byId.has('32'), false);
+      assert.equal(byId.get('4')?.name?.value, '59s left');
+      assert.equal(byId.get('71')?.name?.value, 'Entered: (hidden)');
+      assert.equal(byId.get('9')?.name?.value, 'Use card (number hidden)');
+      assert.equal(byId.get('14')?.name?.value, 'Card: (number hidden)');
+      assert.equal(byId.get('151')?.name?.value, 'Preview (number hidden)');
+      assert.equal(byId.has('152'), false);
+      assert.equal(byId.get('16')?.name?.value, 'All good');
+      assert.equal(byId.get('18')?.name?.value, 'Copied: (hidden)');
+      assert.equal(byId.get('19')?.name?.value, 'Code (number hidden) Resend code');
+      assert.equal(byId.get('191')?.name?.value, 'Code (number hidden)');
+      assert.equal(byId.get('192')?.name?.value, 'Resend code');
+      assert.equal(byId.get('192')?.backendDOMNodeId, 192);
+      assert.equal(byId.get('12')?.name?.value, 'Monthly plan billed through 2027');
+
+      // Unchecked fields past 200 stay hidden themselves without teaching their values to redact ordinary page text.
+      const manyTree = [
+        { nodeId: 'root', role: { value: 'RootWebArea' }, name: { value: 'Table' }, backendDOMNodeId: 2002, childIds: ['status', ...Array.from({ length: 201 }, (_, i) => `f${i}`)] },
+        { nodeId: 'status', role: { value: 'StaticText' }, name: { value: 'Status: Active' }, childIds: [] },
+        ...Array.from({ length: 201 }, (_, i) => ({
+          nodeId: `f${i}`, role: { value: 'textbox' }, name: { value: `Field ${i}` }, value: { value: i === 200 ? 'Active' : `v${i}` }, backendDOMNodeId: i + 100, childIds: [],
+        })),
+      ];
+      answers['Accessibility.getFullAXTree'] = () => ({ nodes: manyTree });
+      answers['DOM.describeNode'] = () => ({ node: { nodeName: 'INPUT', attributes: ['type', 'text'] } });
+      const many = await ops.hear({ what: 'tree' });
+      const manyById = new Map(many.value.nodes.map((n) => [n.nodeId, n]));
+      assert.equal(manyById.get('f200')?.secret, true);
+      assert.equal(manyById.get('status')?.name?.value, 'Status: Active');
+    } finally {
+      Object.assign(answers, was);
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.evaluate']) if (!(key in was)) delete answers[key];
+    }
+  });
+
+  // Walk-lifetime persistence, nested AX metadata, encoded echoes, cross-control splits, short secrets (CVV + single-digit
+  // OTP inputs), paragraph boundary separation, URL/dialog/evaluate redaction, and screenshot/filmstrip echo cover.
+  it('redacts remembered secrets across snapshots, iframes, nested metadata, encodings, split controls, short codes, and non-tree outputs', async () => {
+    const { ops } = await walked();
+    const { walk: now, coverEchoes } = await import('../extension/walks/driver.js');
+    const clearSecrets = () => {
+      now.secretValues?.clear();
+      now.liveSecretByField?.clear();
+      now.secretByField?.clear();
+      now.secretStoreFull = false;
+      now.secretMatcher = null;
+    };
+    const was = { ...answers };
+    const prevExec = chrome.scripting.executeScript;
+    const prevUrl = now.url;
+    try {
+      clearSecrets();
+      // Snapshot 1: teaches a 6-digit OTP from 6 single-digit inputs, a 3-digit CVV, and a token with special chars.
+      const snap1 = [
+        { nodeId: 'r1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' }, backendDOMNodeId: 3001, childIds: ['grp', 'cvv', 'tok'] },
+        { nodeId: 'grp', role: { value: 'group' }, name: { value: 'Verification code' }, childIds: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'] },
+        ...['7', '3', '9', '1', '0', '4'].map((digit, i) => ({
+          nodeId: `d${i + 1}`, role: { value: 'textbox' }, name: { value: `Digit ${i + 1}` }, value: { value: digit }, backendDOMNodeId: 310 + i, childIds: [],
+        })),
+        { nodeId: 'cvv', role: { value: 'textbox' }, name: { value: 'Security code' }, value: { value: '842' }, backendDOMNodeId: 320, childIds: [] },
+        { nodeId: 'tok', role: { value: 'textbox' }, name: { value: 'Access token' }, value: { value: 'My Pass&1' }, backendDOMNodeId: 321, childIds: [] },
+      ];
+      const dom1 = {
+        310: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        311: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        312: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        313: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        314: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        315: { nodeName: 'INPUT', attributes: ['type', 'tel', 'maxlength', '1'] },
+        320: { nodeName: 'INPUT', attributes: ['type', 'text', 'autocomplete', 'cc-csc'] },
+        321: { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'accessToken'] },
+      };
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-s1', url: `${SITE}/checkout` }, childFrames: [] } }),
+        'Accessibility.getFullAXTree': () => ({ nodes: snap1 }),
+        'DOM.describeNode': (params) => ({ node: dom1[params.backendNodeId] ?? { nodeName: 'DIV', attributes: [] } }),
+        'Runtime.evaluate': (params) => (params?.returnByValue === false && String(params?.expression ?? '').includes('data-impeccable-secret-field') ? { result: { value: null } } : was['Runtime.evaluate'](params)),
+      });
+      const first = await ops.hear({ what: 'tree' });
+      assert.ok(!JSON.stringify(first.value).includes('842'));
+      assert.ok(!JSON.stringify(first.value).includes('My Pass&1'));
+
+      // Snapshot 2: all secret fields are GONE (0 fields on the page!), yet echoes appear in:
+      // - plain text, nested link properties (url, roledescription, sources, relatedNodes),
+      // - URL-encoded, double-URL-encoded, base64, base64url, embedded base64, HTML entity, whitespace & zero-width split, hex,
+      // - split across two buttons,
+      // - a same-origin iframe,
+      // while separate paragraphs (<p>739</p><p>104</p>) and longer numbers (#18429) remain intact.
+      const snap2Top = [
+        { nodeId: 'r2', role: { value: 'RootWebArea' }, name: { value: 'Done' }, backendDOMNodeId: 3002, childIds: ['lnk', 'enc1', 'enc2', 'enc3', 'enc4', 'enc5', 'enc6', 'enc7', 'enc8', 'enc9', 'enc10', 'btns', 'p1', 'p2', 'safe1', 'safe2', 'frm'] },
+        {
+          nodeId: 'lnk', role: { value: 'link' }, name: { value: 'Continue' }, backendDOMNodeId: 401, childIds: [],
+          properties: [
+            { name: 'url', value: { type: 'string', value: 'https://shop.test/done?otp=739104&tok=My%20Pass%261' } },
+            { name: 'roledescription', value: { type: 'string', value: 'Link for 739104', relatedNodes: [{ text: 'Ref My Pass&1' }], sources: [{ attributeValue: { value: '842' }, nativeSourceValue: { value: '739104' } }] } },
+          ],
+        },
+        { nodeId: 'enc1', role: { value: 'StaticText' }, name: { value: 'URL: My%20Pass%261 / My+Pass%261 / %37%33%39%31%30%34 / %2537%2533%2539%2531%2530%2534' }, childIds: [] },
+        { nodeId: 'enc2', role: { value: 'StaticText' }, name: { value: `B64: ${btoa('739104')} / ${btoa('My Pass&1').replace(/=+$/, '')} / ${btoa('otp=739104')} / ${btoa('842')}` }, childIds: [] },
+        { nodeId: 'enc3', role: { value: 'StaticText' }, name: { value: 'Ent: &#55;&#51;&#57;&#49;&#48;&#52; / My Pass&amp;1 / &amp;#55;&#51;&#57;&#49;&#48;&#52;' }, childIds: [] },
+        { nodeId: 'enc4', role: { value: 'StaticText' }, name: { value: 'Split: 7\u200b3\u200b9\u200b1\u200b0\u200b4 / M y P a s s & 1 / MY PASS&1' }, childIds: [] },
+        { nodeId: 'enc5', role: { value: 'StaticText' }, name: { value: 'CVV: 842 and 8 4 2 and %38%34%32' }, childIds: [] },
+        { nodeId: 'enc6', role: { value: 'StaticText' }, name: { value: 'Hex: 373339313034' }, childIds: [] },
+        { nodeId: 'enc7', role: { value: 'StaticText' }, name: { value: 'B64Split: NzM5 MTA0' }, childIds: [] },
+        { nodeId: 'enc8', role: { value: 'StaticText' }, name: { value: 'URLB64: TXklMjBQYXNzJTI2MQ%3D%3D / TXkgUGFzcyYx%3D%3D' }, childIds: [] },
+        { nodeId: 'enc9', role: { value: 'StaticText' }, name: { value: 'Page 7 of 9' }, childIds: [] },
+        { nodeId: 'enc10', role: { value: 'paragraph' }, childIds: ['pSame1', 'pSame2'] },
+        { nodeId: 'pSame1', role: { value: 'StaticText' }, name: { value: 'Same para 739' }, childIds: [] },
+        { nodeId: 'pSame2', role: { value: 'StaticText' }, name: { value: '104 ok' }, childIds: [] },
+        { nodeId: 'btns', role: { value: 'generic' }, childIds: ['b1', 'bsp', 'b2'] },
+        { nodeId: 'b1', role: { value: 'button' }, name: { value: 'Use 739' }, backendDOMNodeId: 402, childIds: ['b1t'] },
+        { nodeId: 'b1t', role: { value: 'StaticText' }, name: { value: 'Use 739' }, childIds: [] },
+        { nodeId: 'bsp', role: { value: 'StaticText' }, name: { value: ' ' }, childIds: [] },
+        { nodeId: 'b2', role: { value: 'button' }, name: { value: '104 now' }, backendDOMNodeId: 403, childIds: ['b2t'] },
+        { nodeId: 'b2t', role: { value: 'StaticText' }, name: { value: '104 now' }, childIds: [] },
+        { nodeId: 'p1', role: { value: 'paragraph' }, childIds: ['p1t'] },
+        { nodeId: 'p1t', role: { value: 'StaticText' }, name: { value: '739' }, childIds: [] },
+        { nodeId: 'p2', role: { value: 'paragraph' }, childIds: ['p2t'] },
+        { nodeId: 'p2t', role: { value: 'StaticText' }, name: { value: '104' }, childIds: [] },
+        { nodeId: 'safe1', role: { value: 'StaticText' }, name: { value: 'Order #18429' }, childIds: [] },
+        { nodeId: 'safe2', role: { value: 'StaticText' }, name: { value: 'Top assist' }, childIds: [] },
+        { nodeId: 'frm', role: { value: 'Iframe' }, backendDOMNodeId: 410, childIds: [] },
+      ];
+      const snap2Frame = [
+        { nodeId: 'fr', role: { value: 'RootWebArea' }, name: { value: 'Receipt' }, backendDOMNodeId: 3003, childIds: ['ft'] },
+        { nodeId: 'ft', role: { value: 'StaticText' }, name: { value: 'Receipt code 739104 / My Pass&1 / CVV 842' }, childIds: [] },
+      ];
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-s2', url: `${SITE}/done?otp=739104&tok=My%20Pass%261` }, childFrames: [{ frame: { id: 'child-1', url: `${SITE}/receipt` } }] } }),
+        'Accessibility.getFullAXTree': (params) => ({ nodes: params?.frameId === 'child-1' ? snap2Frame : snap2Top }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 410 ? { nodeName: 'IFRAME', frameId: 'child-1', attributes: [] } : { nodeName: 'DIV', attributes: [] } }),
+      });
+      const second = await ops.hear({ what: 'tree' });
+      const byId2 = new Map(second.value.nodes.map((n) => [n.nodeId, n]));
+      const dumped2 = JSON.stringify(second.value);
+      for (const secret of ['739104', 'My Pass&1', 'My%20Pass%261', 'My+Pass%261', '%37%33%39', btoa('739104'), btoa('My Pass&1').replace(/=+$/, ''), btoa('otp=739104'), btoa('842'), '&#55;', 'My Pass&amp;1', '373339313034', 'NzM5 MTA0', 'TXkgUGFzcyYx', 'TXklMjBQYXNzJTI2MQ', 'Use 739', '104 now', 'CVV: 842', '8 4 2', '%38%34%32', 'CVV 842']) {
+        assert.equal(dumped2.includes(secret), false, `must not leak ${secret}`);
+      }
+      // Link stays clickable with host/path intact and secret scrubbed from nested properties.
+      assert.equal(byId2.get('lnk')?.backendDOMNodeId, 401);
+      assert.equal(byId2.get('lnk')?.properties?.[0]?.value?.value, 'https://shop.test/done?otp=(number hidden)&tok=(hidden)');
+      // Split buttons stay clickable and their child StaticText is removed.
+      assert.equal(byId2.get('b1')?.backendDOMNodeId, 402);
+      assert.equal(byId2.get('b1')?.name?.value, 'Use (number hidden)');
+      assert.equal(byId2.has('b1t'), false);
+      assert.equal(byId2.has('bsp'), false);
+      assert.equal(byId2.get('b2')?.backendDOMNodeId, 403);
+      assert.equal(byId2.get('b2')?.name?.value, '(number hidden) now');
+      assert.equal(byId2.has('b2t'), false);
+      // Same-paragraph split IS redacted, while separate paragraphs, Order #18429, and single-digit counts stay intact.
+      assert.equal(byId2.get('pSame1')?.name?.value, 'Same para (number hidden) ok');
+      assert.equal(byId2.has('pSame2'), false);
+      assert.equal(byId2.get('p1t')?.name?.value, '739');
+      assert.equal(byId2.get('p2t')?.name?.value, '104');
+      assert.equal(byId2.get('safe1')?.name?.value, 'Order #18429');
+      assert.equal(byId2.get('safe2')?.name?.value, 'Top assist');
+      assert.equal(byId2.get('enc9')?.name?.value, 'Page 7 of 9');
+      // Same-origin iframe echoed values are redacted too.
+      assert.equal(second.value.frames[0][1].find((n) => n.nodeId === 'ft')?.name?.value, 'Receipt code (number hidden) / (hidden) / CVV (number hidden)');
+
+      // Reverse cross-frame: secret field inside a same-origin iframe redacts its echo in the top frame on the first read,
+      // even when the 64-entry walk secret store is already at capacity and evicts the oldest entry.
+      clearSecrets();
+      const { rememberSecret, compileSecretMatcher } = await import('../extension/walks/redact.js');
+      // Expanding Unicode case-folding (İ -> i\u0307), Greek final sigma (ΚΩΔΙΚΟΣ), non-BMP letters (𐐀abc), and base64 of +-form encoding.
+      const uniMatcher = compileSecretMatcher(['hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc', 'My Pass&1']);
+      assert.equal(uniMatcher.redact('İİİİİİİİ hunter22'), 'İİİİİİİİ (hidden)');
+      assert.equal(uniMatcher.redact('İ hun%74er22'), 'İ (hidden)');
+      assert.equal(uniMatcher.redact('Code ΚΩΔΙΚΟΣ and κωδικος and 𐐀abc and 𐐨abc'), 'Code (hidden) and (hidden) and (hidden) and (hidden)');
+      assert.equal(uniMatcher.redact(`form ${btoa('My+Pass%261')}`), 'form (hidden)');
+      // 3-char hex secrets (direct 6-hex and embedded payload) are redacted while boundary-violating hex ('18429') stays intact.
+      assert.equal(uniMatcher.redact('hex 383432 and 7838343278 and 3138343239'), 'hex (number hidden) and (number hidden) and 3138343239');
+
+      // Typing 70 characters one by one into a field keeps 1 live entry (zero prefix spam, never evicts earlier secrets), and settles cleanly.
+      rememberSecret(now.secretValues, 'earlySecret00');
+      let typed = '';
+      for (let i = 0; i < 70; i++) {
+        typed += String.fromCharCode(97 + (i % 26));
+        if (typed.length >= 3) {
+          fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'f1', value: typed, settled: false }) });
+        }
+      }
+      assert.equal(now.secretValues.size, 1, 'intermediate typed prefixes must never flood or evict settled secrets');
+      assert.equal(now.secretValues.has('earlySecret00'), true);
+      assert.equal(now.liveSecretByField.size, 1);
+      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'f1', value: typed, settled: true }) });
+      assert.equal(now.secretValues.size, 2);
+      assert.equal(now.liveSecretByField.size, 0);
+
+      // Backspace-to-clear keeps the longest live value seen per field and promotes it when cleared (never forgets '482910').
+      for (const v of ['482', '4829', '48291', '482910', '48291', '4829', '482', '48', '4', '']) {
+        fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'f2', value: v, settled: false }) });
+      }
+      assert.equal(now.secretValues.has('482910'), true, 'backspace-to-clear must settle the full 482910 value');
+      assert.equal(now.secretValues.has('482'), false, 'shortened backspace prefix must not replace the full value');
+
+      // Overlength (> 2048 char) confirmed secret fails closed instead of being silently dropped.
+      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'f3', value: 'K'.repeat(2049), settled: true }) });
+      assert.equal(now.secretStoreFull, true, 'overlength confirmed secret must fail closed');
+      clearSecrets();
+
+      // Learning via lookout input/paste binding, numeric spinbutton CVVs, numeric AX values, origin scrubbing, and evaluate keys/numbers/depth.
+      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'p1', value: 'pastedSecret42', settled: true }) });
+      const spinTree = [
+        { nodeId: 'sr', role: { value: 'RootWebArea' }, name: { value: 'Pay' }, backendDOMNodeId: 3099, childIds: ['scvv', 'ssld', 'stxt'] },
+        { nodeId: 'scvv', role: { value: 'spinbutton' }, name: { value: 'CVV' }, value: { type: 'number', value: 749 }, backendDOMNodeId: 491, childIds: [] },
+        { nodeId: 'ssld', role: { value: 'slider' }, name: { value: 'Step' }, value: { type: 'number', value: 749 }, properties: [{ name: 'valuemax', value: { type: 'number', value: 749 } }], backendDOMNodeId: 492, childIds: [] },
+        { nodeId: 'stxt', role: { value: 'StaticText' }, name: { value: 'Pasted pastedSecret42 and 749' }, childIds: [] },
+      ];
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-sp', url: `${SITE}/pay` }, childFrames: [] } }),
+        'Accessibility.getFullAXTree': () => ({ nodes: spinTree }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 491 ? { nodeName: 'INPUT', attributes: ['type', 'number', 'name', 'cvv'] } : { nodeName: 'DIV', attributes: [] } }),
+      });
+      const spinRes = await ops.hear({ what: 'tree' });
+      assert.equal(JSON.stringify(spinRes.value).includes('749'), false, 'spinbutton CVV and numeric slider value/valuemax must be redacted');
+      assert.equal(JSON.stringify(spinRes.value).includes('pastedSecret42'), false, 'binding-learned secret must be redacted');
+      const { say: emitSay } = await import('../extension/walks/driver.js');
+      const originMark = told.length;
+      emitSay({ event: 'asking', kind: 'go', origin: 'https://pastedSecret42.example.com' });
+      assert.equal(told.slice(originMark).find((m) => m.event === 'asking')?.origin, 'https://(hidden).example.com');
+      let deep = { leaf: 'pastedSecret42' };
+      for (let d = 0; d < 36; d++) deep = { nested: deep };
+      answers['Runtime.evaluate'] = (params) => (params.expression.includes('documentTitle') ? { result: { value: { pastedSecret42: 749, deep } } } : was['Runtime.evaluate'](params));
+      const evalObj = await ops.evaluate({ helper: 'documentTitle', args: [] });
+      assert.equal(JSON.stringify(evalObj.value).includes('pastedSecret42'), false, 'evaluate keys and deep subtrees must be redacted');
+      assert.equal(JSON.stringify(evalObj.value).includes('749'), false, 'evaluate numeric values must be redacted');
+      clearSecrets();
+
+      for (let i = 0; i < 63; i++) rememberSecret(now.secretValues, `seedSecret${String(i).padStart(2, '0')}`);
+      assert.equal(now.secretValues.size, 63);
+      const topEcho = [
+        { nodeId: 'tr', role: { value: 'RootWebArea' }, name: { value: 'Host' }, backendDOMNodeId: 3010, childIds: ['tt', 'tf'] },
+        { nodeId: 'tt', role: { value: 'StaticText' }, name: { value: 'Echoed iframe token: frmSecret88' }, childIds: [] },
+        { nodeId: 'tf', role: { value: 'Iframe' }, backendDOMNodeId: 411, childIds: [] },
+      ];
+      const childSecret = [
+        { nodeId: 'cr', role: { value: 'RootWebArea' }, name: { value: 'Inner' }, backendDOMNodeId: 3011, childIds: ['cf'] },
+        { nodeId: 'cf', role: { value: 'textbox' }, name: { value: 'API key' }, value: { value: 'frmSecret88' }, backendDOMNodeId: 412, childIds: [] },
+      ];
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-cf', url: `${SITE}/host` }, childFrames: [{ frame: { id: 'child-2', url: `${SITE}/inner` } }] } }),
+        'Accessibility.getFullAXTree': (params) => ({ nodes: params?.frameId === 'child-2' ? childSecret : topEcho }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 411 ? { nodeName: 'IFRAME', frameId: 'child-2', attributes: [] } : params.backendNodeId === 412 ? { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'apiKey'] } : { nodeName: 'DIV', attributes: [] } }),
+      });
+      const cross = await ops.hear({ what: 'tree' });
+      assert.equal(now.secretValues.size, 64);
+      assert.equal(cross.value.nodes.find((n) => n.nodeId === 'tt')?.name?.value, 'Echoed iframe token: (hidden)');
+
+      // Non-tree outputs: URL op, url event, dialog event, evaluate return value, and screenshot/filmstrip echo cover.
+      const heard = told.length;
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-cf', url: `${SITE}/done?k=frmSecret88&b=${btoa('frmSecret88')}` }, childFrames: [] } });
+      const u = await ops.url();
+      assert.equal(u.value, `${SITE}/done?k=(hidden)&b=(hidden)`);
+      assert.equal(told.slice(heard).find((m) => m.event === 'url')?.url, `${SITE}/done?k=(hidden)&b=(hidden)`);
+      fire('Page.javascriptDialogOpening', { type: 'alert', message: 'Confirmed frmSecret88' });
+      assert.equal(told.slice(heard).find((m) => m.event === 'dialog')?.message, 'Confirmed (hidden)');
+      answers['Runtime.evaluate'] = (params) => (params.expression.includes('documentTitle') ? { result: { value: 'Title frmSecret88' } } : was['Runtime.evaluate'](params));
+      const titleRes = await ops.evaluate({ helper: 'documentTitle', args: [] });
+      assert.equal(titleRes.value, 'Title (hidden)');
+
+      // Screenshot & filmstrip pass remembered secrets into coverEchoes, fail closed on bare > 0, and restore on off.
+      const echoCalls = [];
+      chrome.scripting.executeScript = async ({ func, args }) => {
+        if (func === coverEchoes) {
+          echoCalls.push({ on: args[0], needles: args[2] });
+          return [{ frameId: 0, result: { covered: 1, bare: 0, learned: [] } }];
+        }
+        return prevExec({ func, args });
+      };
+      await ops.screenshot({ format: 'png' });
+      assert.ok(echoCalls.some((c) => c.on === true && c.needles.includes('frmSecret88')), 'screenshot passes remembered secrets to coverEchoes');
+      assert.equal(echoCalls.at(-1)?.on, false, 'screenshot takes echo cover off afterwards');
+      const filmFrom = echoCalls.length;
+      await ops.cdp({ method: 'Page.startScreencast', params: { maxWidth: 50 } });
+      await settle(120);
+      await ops.cdp({ method: 'Page.stopScreencast' });
+      assert.ok(echoCalls.slice(filmFrom).some((c) => c.on === true && c.needles.includes('frmSecret88')), 'filmstrip passes remembered secrets to coverEchoes');
+      assert.equal(echoCalls.at(-1)?.on, false, 'filmstrip takes echo cover off when stopped');
+      chrome.scripting.executeScript = async ({ func, args }) => {
+        if (func === coverEchoes && args?.[0] === true) return [{ frameId: 0, result: { covered: 1, bare: 1, learned: [] } }];
+        return prevExec({ func, args });
+      };
+      await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed when an echo stays bare');
+      chrome.scripting.executeScript = async ({ func, args }) => {
+        if (func === coverEchoes && args?.[0] === 'check') return [{ frameId: 0, result: { covered: 1, bare: 1, learned: [] } }];
+        return prevExec({ func, args });
+      };
+      await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed when live-DOM coverEchoes check detects a stripped or replaced cover');
+
+      // Store overflow (65th distinct secret): never evicts earlier secrets and fails closed across tree, evaluate, URL, and screenshot.
+      chrome.scripting.executeScript = async ({ func, args }) => (func === coverEchoes ? [{ frameId: 0, result: { covered: 0, bare: 0, learned: [] } }] : prevExec({ func, args }));
+      fire('Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 7, payload: JSON.stringify({ id: 'p65', value: 'overflowSecret65', settled: true }) });
+      assert.equal(now.secretStoreFull, true);
+      assert.equal(now.secretValues.has('seedSecret00'), true, 'overflow must never evict an earlier secret');
+      const fullTree = await ops.hear({ what: 'tree' });
+      assert.equal(fullTree.value.unavailable, true, 'tree fails closed when secret store overflows');
+      assert.equal((await ops.url()).value, '(hidden)', 'url fails closed when secret store overflows');
+      await assert.rejects(ops.evaluate({ helper: 'documentTitle', args: [] }), { name: 'NotAllowed' }, 'evaluate fails closed on overflow');
+      await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed on overflow');
+
+      // Overflow arriving during the Page.captureScreenshot await is caught before delivery.
+      clearSecrets();
+      const prevShot = answers['Page.captureScreenshot'];
+      answers['Page.captureScreenshot'] = () => {
+        now.secretStoreFull = true;
+        return prevShot ? prevShot() : { data: 'iVBORw0KGgo=' };
+      };
+      try {
+        await assert.rejects(ops.screenshot({ format: 'png' }), { name: 'NotAllowed' }, 'screenshot fails closed when overflow occurs during capture');
+      } finally {
+        if (prevShot) answers['Page.captureScreenshot'] = prevShot; else delete answers['Page.captureScreenshot'];
+      }
+
+      // Adopted tab injects lookout input listeners into already-loaded same-process child frames immediately.
+      clearSecrets();
+      const { hooks: walkHooks } = await import('../extension/walks/driver.js');
+      const childWorlds = [];
+      const prevCreateWorld = answers['Page.createIsolatedWorld'];
+      const prevEval = answers['Runtime.evaluate'];
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-ad', url: `${SITE}/` }, childFrames: [{ frame: { id: 'child-adopted', url: `${SITE}/sub` } }] } });
+      answers['Page.createIsolatedWorld'] = (params) => {
+        childWorlds.push(params);
+        return { executionContextId: params.frameId === 'child-adopted' ? 777 : 776 };
+      };
+      const evalContexts = [];
+      answers['Runtime.evaluate'] = (params) => {
+        evalContexts.push(params.contextId);
+        return prevEval ? prevEval(params) : { result: { value: null } };
+      };
+      try {
+        for (const hook of walkHooks.opened) await hook({ ...now, adopted: true }, false);
+        assert.ok(childWorlds.some((p) => p.frameId === 'child-adopted' && p.worldName === 'impeccable-walk-lookout'), 'adopted tab creates LOOKOUT world in already-loaded child frame');
+        assert.ok(evalContexts.includes(777), 'adopted tab injects feelInput into already-loaded child frame immediately');
+      } finally {
+        if (prevCreateWorld) answers['Page.createIsolatedWorld'] = prevCreateWorld; else delete answers['Page.createIsolatedWorld'];
+        if (prevEval) answers['Runtime.evaluate'] = prevEval; else delete answers['Runtime.evaluate'];
+      }
+    } finally {
+      clearSecrets();
+      now.url = prevUrl;
+      chrome.scripting.executeScript = prevExec;
+      Object.assign(answers, was);
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.evaluate', 'Page.getFrameTree']) if (!(key in was)) delete answers[key];
+    }
+  });
+
+  // Real headless Chrome verification of coverEchoes: covers plain, split-slot, split-button, encoded, shadow-DOM,
+  // same-origin iframe, and live-input echoes without covering separate paragraphs or unrelated numbers, then restores.
+  it('covers non-field secret echoes in a real headless Chrome page and restores styles when taken off', async () => {
+    const { coverEchoes } = await import('../extension/walks/driver.js');
+    const { default: puppeteer } = await import('puppeteer');
+    const browser = await puppeteer.launch({ headless: true });
+    try {
+      const p = await browser.newPage();
+      await p.setContent(`<!doctype html><body>
+        <input id="live-otp" autocomplete="one-time-code" value="554433" />
+        <div id="e-plain">Code: 918273</div>
+        <div id="e-live">Echo: 554433</div>
+        <div id="e-slots"><span id="s1">9</span><span id="s2">1</span><span id="s3">8</span><span id="s4">2</span><span id="s5">7</span><span id="s6">3</span></div>
+        <div id="e-btns"><button id="btn1">918</button><button id="btn2">273</button></div>
+        <div id="e-b64">${btoa('hunter22')}</div>
+        <div id="e-b64-form">${btoa('My+Pass%261')}</div>
+        <div id="e-url">hun%74er22</div>
+        <div id="e-ent">&#57;&#49;&#56;&#50;&#55;&#51;</div>
+        <div id="e-cvv">CVV 842</div>
+        <div id="e-uni" style="text-shadow: 24px 0 red">İİİİİİİİ hunter22</div>
+        <div id="e-uni-pct">İ hun%74er22</div>
+        <div id="e-greek">ΚΩΔΙΚΟΣ</div>
+        <div id="e-nonbmp">𐐀abc</div>
+        <div id="e-hex3">383432</div>
+        <div id="e-hex3-wrap">7838343278</div>
+        <div id="p-hex-safe">3138343239</div>
+        <div id="sh-host"></div>
+        <iframe id="inner-frame" srcdoc="<div id='f-echo' style='color: rgb(12, 34, 56); background-color: rgb(240, 241, 242)'>Frame 918273</div><p id='f-safe'>Frame safe</p>"></iframe>
+        <p id="p-a">918</p><p id="p-b">273</p>
+        <p id="p-order">Order #18429</p>
+        <p id="p-safe" style="color: rgb(10, 20, 30)">Safe text</p>
+      </body>`);
+      await p.evaluate(() => {
+        const root = document.getElementById('sh-host').attachShadow({ mode: 'open' });
+        root.innerHTML = '<span id="sh-echo">Shadow hunter22</span><span id="sh-safe">Shadow ok</span>';
+      });
+      await p.waitForFunction(() => Boolean(document.getElementById('inner-frame')?.contentDocument?.getElementById('f-echo')));
+
+      const { helpers: pageHelpers } = await import('../extension/walks/page-helpers.js');
+      await p.evaluate(pageHelpers.coverSecrets, true, 5000);
+      const onRes = await p.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc', 'My Pass&1']);
+      assert.equal(onRes.bare, 0);
+      assert.ok(onRes.learned.includes('554433'), 'learns live secret input values directly from the page');
+      // Simulate allFrames: true also injecting coverEchoes inside the same-origin child frame after the parent ran.
+      const childFrame = p.frames().find((f) => f !== p.mainFrame());
+      const childOnRes = await childFrame.evaluate(coverEchoes, true, 5000, ['918273', 'hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc', 'My Pass&1']);
+      assert.equal(childOnRes.bare, 0);
+
+      const stateOn = await p.evaluate(() => {
+        const isCovered = (el) => {
+          const cs = el.ownerDocument.defaultView.getComputedStyle(el);
+          return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
+        };
+        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-b64-form', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe'];
+        const top = Object.fromEntries(ids.map((id) => [id, isCovered(document.getElementById(id))]));
+        const sh = document.getElementById('sh-host').shadowRoot;
+        const fr = document.getElementById('inner-frame').contentDocument;
+        return {
+          ...top,
+          uniShadow: getComputedStyle(document.getElementById('e-uni')).textShadow,
+          shEcho: isCovered(sh.getElementById('sh-echo')),
+          shSafe: isCovered(sh.getElementById('sh-safe')),
+          frEcho: isCovered(fr.getElementById('f-echo')),
+          frSafe: isCovered(fr.getElementById('f-safe')),
+        };
+      });
+      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-b64-form', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'shEcho', 'frEcho']) {
+        assert.equal(stateOn[id], true, `${id} must be covered`);
+      }
+      assert.equal(stateOn.uniShadow, 'none', 'displaced text-shadow must be cleared while covered');
+      for (const id of ['p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe', 'shSafe', 'frSafe']) {
+        assert.equal(stateOn[id], false, `${id} must NOT be covered`);
+      }
+
+      // Restore parent first, then child: child iframe must return to its exact original styles, never stay black.
+      await p.evaluate(pageHelpers.coverSecrets, false, 5000);
+      const offRes = await p.evaluate(coverEchoes, false, 5000, []);
+      assert.equal(offRes.covered, 0);
+      await childFrame.evaluate(coverEchoes, false, 5000, []);
+      const stateOff = await p.evaluate(() => {
+        const fe = document.getElementById('inner-frame').contentDocument.getElementById('f-echo');
+        const fcs = fe.ownerDocument.defaultView.getComputedStyle(fe);
+        return {
+          marked: document.querySelectorAll('[data-impeccable-echo-cover]').length + fe.ownerDocument.querySelectorAll('[data-impeccable-echo-cover]').length,
+          plainFilter: getComputedStyle(document.getElementById('e-plain')).filter,
+          safeColor: getComputedStyle(document.getElementById('p-safe')).color,
+          frameFilter: fcs.filter,
+          frameColor: fcs.color,
+          frameBg: fcs.backgroundColor,
+        };
+      });
+      assert.deepEqual(stateOff, {
+        marked: 0,
+        plainFilter: 'none',
+        safeColor: 'rgb(10, 20, 30)',
+        frameFilter: 'none',
+        frameColor: 'rgb(12, 34, 56)',
+        frameBg: 'rgb(240, 241, 242)',
+      });
+
+      // Verify lookout input learning in real headless Chrome: aria-labelledby split OTP group learns on trusted typing,
+      // while synthetic page-dispatched input events (isTrusted === false) are ignored.
+      const p2 = await browser.newPage();
+      const learnedByFeel = [];
+      await p2.exposeFunction('__testSecretSeen', (payload) => learnedByFeel.push(JSON.parse(payload)));
+      await p2.exposeFunction('__testFelt', () => {});
+      await p2.setContent(`<!doctype html><body>
+        <h2 id="otp-lbl">Verification code</h2>
+        <div role="group" aria-labelledby="otp-lbl">
+          <input id="d1" aria-label="Digit 1" /><input id="d2" aria-label="Digit 2" /><input id="d3" aria-label="Digit 3" />
+          <input id="d4" aria-label="Digit 4" /><input id="d5" aria-label="Digit 5" /><input id="d6" aria-label="Digit 6" />
+        </div>
+        <input id="spoof-otp" aria-label="Security code" value="999" style="filter: brightness(0) !important; background-color: transparent !important" />
+        <div class="plain-otp">
+          <h2>Enter code</h2>
+          <input id="u1" inputmode="numeric" value="6" /><input id="u2" inputmode="numeric" value="1" />
+          <input id="u3" inputmode="numeric" value="9" /><input type="hidden" autocomplete="one-time-code" value="619205" />
+          <input id="u4" inputmode="numeric" value="2" /><input id="u5" inputmode="numeric" value="0" /><input id="u6" inputmode="numeric" value="5" />
+        </div>
+        <div class="twin-parent">
+          <div class="twin-a">
+            <input id="ta1" autocomplete="one-time-code" value="1" /><input id="ta2" value="1" /><input id="ta3" value="2" />
+            <input id="ta4" value="2" /><input id="ta5" value="3" /><input id="ta6" value="3" />
+          </div>
+          <div class="twin-b">
+            <input id="tb1" maxlength="1" value="5" /><input id="tb2" maxlength="1" value="5" /><input id="tb3" maxlength="1" value="6" />
+            <input id="tb4" maxlength="1" value="6" /><input id="tb5" maxlength="1" value="7" /><input id="tb6" maxlength="1" value="7" />
+          </div>
+        </div>
+        <div class="wrapped-otp">
+          <span><input id="w1" maxlength="1" /></span><span><input id="w2" maxlength="1" /></span><span><input id="w3" maxlength="1" /></span>
+          <span><input id="w4" maxlength="1" /></span><span><input id="w5" maxlength="1" /></span><span><input id="w6" maxlength="1" /></span>
+        </div>
+        <div class="split-3-3">
+          <div><input id="sp1" maxlength="1" /><input id="sp2" maxlength="1" /><input id="sp3" maxlength="1" /></div>
+          <span>-</span>
+          <div><input id="sp4" maxlength="1" /><input id="sp5" maxlength="1" /><input id="sp6" maxlength="1" /></div>
+        </div>
+        <div class="labelled-three-twins">
+          <div role="group" aria-label="Security code"><input id="sg1a" maxlength="1" /><input id="sg1b" maxlength="1" /><input id="sg1c" maxlength="1" /></div>
+          <div role="group" aria-label="Security code"><input id="sg2a" maxlength="1" /><input id="sg2b" maxlength="1" /><input id="sg2c" maxlength="1" /></div>
+        </div>
+        <div class="neutral-split-groups">
+          <div role="group" aria-label="First three digits"><input id="ng1" maxlength="1" /><input id="ng2" maxlength="1" /><input id="ng3" maxlength="1" /></div>
+          <span>-</span>
+          <div role="group" aria-label="Last three digits"><input id="ng4" maxlength="1" /><input id="ng5" maxlength="1" /><input id="ng6" maxlength="1" /></div>
+        </div>
+        <div class="initials">
+          <h3>P1</h3><input id="mi1" maxlength="1" value="A" />
+          <h3>P2</h3><input id="mi2" maxlength="1" value="B" />
+          <h3>P3</h3><input id="mi3" maxlength="1" value="C" />
+          <h3>P4</h3><input id="mi4" maxlength="1" value="D" />
+        </div>
+        <div class="hr-twins">
+          <input id="ha1" maxlength="1" value="2" /><input id="ha2" maxlength="1" value="4" /><input id="ha3" maxlength="1" value="6" />
+          <input id="ha4" maxlength="1" value="8" /><input id="ha5" maxlength="1" value="0" /><input id="ha6" maxlength="1" value="1" />
+          <hr />
+          <input id="hb1" maxlength="1" value="1" /><input id="hb2" maxlength="1" value="3" /><input id="hb3" maxlength="1" value="5" />
+          <input id="hb4" maxlength="1" value="7" /><input id="hb5" maxlength="1" value="9" /><input id="hb6" maxlength="1" value="2" />
+        </div>
+        <div role="group" aria-describedby="otp-hint"><input id="dh1" aria-label="Digit 1" value="7" /></div>
+        <p id="otp-hint">We'll send you a verification code</p>
+        <input id="email-code" aria-describedby="otp-hint" value="528491" />
+        <input id="email-code-only" aria-label="Email code" value="904112" />
+        <input id="phone-code-only" aria-label="Phone code" value="337281" />
+        <input id="safe-email" type="email" aria-describedby="otp-hint" value="ada@example.com" />
+        <input id="safe-city" aria-label="City" value="Berlin" />
+        <input id="pw-pre" type="password" value="pw1234" />
+        <input id="ac-otp" autocomplete="one-time-code" value="314159" />
+        <input id="forged-otp" aria-label="Security code" value="887766" data-impeccable-secret-field="" style="filter: brightness(0) !important; background-color: #000 !important; -webkit-text-fill-color: transparent !important" />
+        <div id="otp-echo">Code 482910 and 619205</div>
+        <div id="hr-echo-a">First 246801</div>
+        <div id="hr-echo-b">Second 135792</div>
+        <div id="sg-echo-1">First code 357</div>
+        <div id="sg-echo-2">Second code 864</div>
+        <div id="ng-echo">Split code 429816</div>
+        <button id="done">Done</button>
+      </body>`);
+      const driverSrc = readFileSync(new URL('../extension/walks/driver.js', import.meta.url), 'utf8');
+      const feelStart = driverSrc.indexOf('function feelInput(');
+      const feelEnd = driverSrc.indexOf('\nhooks.opened.push(', feelStart);
+      await p2.evaluate(`${driverSrc.slice(feelStart, feelEnd)}; feelInput('__testFelt', '__testSecretSeen');`);
+      // Synthetic event dispatched by page script must be ignored (isTrusted === false).
+      await p2.evaluate(() => {
+        const d1 = document.getElementById('d1');
+        d1.value = '999';
+        d1.dispatchEvent(new Event('input', { bubbles: true }));
+        d1.value = '';
+      });
+      assert.equal(learnedByFeel.length, 0, 'synthetic page input events must be ignored');
+      for (const [id, ch] of [['d1', '4'], ['d2', '8'], ['d3', '2'], ['d4', '9'], ['d5', '1'], ['d6', '0']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '482910' && m.settled === true), 'aria-labelledby OTP group must learn settled composite 482910 on trusted input');
+      // Individually wrapped boxes with no form or group must also learn the typed composite code.
+      for (const [id, ch] of [['w1', '8'], ['w2', '3'], ['w3', '1'], ['w4', '7'], ['w5', '4'], ['w6', '2']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '831742' && m.settled === true), 'individually wrapped OTP boxes must learn settled composite 831742');
+      // 3-dash-3 OTP boxes split across two sibling containers of three must also learn and cover as one 6-digit code.
+      for (const [id, ch] of [['sp1', '7'], ['sp2', '1'], ['sp3', '8'], ['sp4', '2'], ['sp5', '9'], ['sp6', '3']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '718293' && m.settled === true), '3-dash-3 split OTP boxes must learn settled composite 718293');
+      // Two explicitly labelled sibling 3-box secret groups must stay separate so each 3-digit value and echo is covered.
+      for (const [id, ch] of [['sg1a', '3'], ['sg1b', '5'], ['sg1c', '7'], ['sg2a', '8'], ['sg2b', '6'], ['sg2c', '4']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '357' && m.settled === true), 'first labelled 3-box secret group must learn settled 357');
+      assert.ok(learnedByFeel.some((m) => m.value === '864' && m.settled === true), 'second labelled 3-box secret group must learn settled 864');
+      assert.equal(learnedByFeel.some((m) => m.value === '357864'), false, 'sibling labelled 3-box secret groups must NOT merge into one 6-digit value');
+      // Two sibling role="group" containers with neutral half labels ("First three digits" / "Last three digits") must still merge into one 6-digit OTP run.
+      for (const [id, ch] of [['ng1', '4'], ['ng2', '2'], ['ng3', '9'], ['ng4', '8'], ['ng5', '1'], ['ng6', '6']]) {
+        await p2.type(`#${id}`, ch);
+      }
+      await p2.click('#done');
+      assert.ok(learnedByFeel.some((m) => m.value === '429816' && m.settled === true), 'neutral-labelled 3-dash-3 role="group" halves must learn settled composite 429816');
+
+      // Simulate LOOKOUT running coverSecrets (populating LOOKOUT's map, then clearing this world's secret-cover-kept
+      // so coverEchoes runs as in Chrome's separate scripting world) to verify autocomplete-only fields never stay black.
+      await p2.evaluate(pageHelpers.coverSecrets, true, 5000);
+      await p2.evaluate(() => {
+        globalThis.__savedLookoutKept = globalThis[Symbol.for('secret-cover-kept')];
+        delete globalThis[Symbol.for('secret-cover-kept')];
+      });
+      const otpCoverOn = await p2.evaluate(coverEchoes, true, 5000, []);
+      assert.equal(otpCoverOn.bare, 0);
+      for (const code of ['482910', '619205', '112233', '556677', '831742', '718293', '357', '864', '429816', '246801', '135792', '528491', '904112', '337281']) {
+        assert.ok(otpCoverOn.learned.includes(code), `coverEchoes learns ${code}`);
+      }
+      assert.equal(otpCoverOn.learned.includes('357864'), false, 'sibling labelled 3-box secret groups must NOT merge in coverEchoes');
+      assert.equal(otpCoverOn.learned.includes('246801135792'), false, 'hr-separated OTP runs under one parent must keep distinct keys');
+      assert.equal(otpCoverOn.learned.includes('ada@example.com'), false, 'ordinary email input with verification-code hint must NOT be learned as secret');
+      assert.equal((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205', '246801', '135792', '357', '864', '429816'])).bare, 0, 'live-DOM coverEchoes check passes while all covers hold');
+      const otpStateOn = await p2.evaluate(() => {
+        const isCovered = (el) => {
+          const cs = getComputedStyle(el);
+          return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
+        };
+        return Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'sg1a', 'sg1c', 'sg2a', 'sg2c', 'sg-echo-1', 'sg-echo-2', 'ng1', 'ng3', 'ng4', 'ng6', 'ng-echo', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'safe-email', 'safe-city', 'mi1', 'mi4', 'pw-pre', 'ac-otp'].map((id) => [id, isCovered(document.getElementById(id))]));
+      });
+      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'spoof-otp', 'u1', 'u4', 'u6', 'ta1', 'ta6', 'tb1', 'tb6', 'w1', 'w6', 'sp1', 'sp3', 'sp4', 'sp6', 'sg1a', 'sg1c', 'sg2a', 'sg2c', 'sg-echo-1', 'sg-echo-2', 'ng1', 'ng3', 'ng4', 'ng6', 'ng-echo', 'ha1', 'hb1', 'hr-echo-a', 'hr-echo-b', 'dh1', 'email-code', 'email-code-only', 'phone-code-only', 'otp-echo', 'pw-pre', 'ac-otp']) {
+        assert.equal(otpStateOn[id], true, `${id} must be covered`);
+      }
+      for (const id of ['safe-email', 'safe-city', 'mi1', 'mi4']) {
+        assert.equal(otpStateOn[id], false, `${id} must NOT be covered`);
+      }
+      // 1) Stripping a forged data-impeccable-secret-field + black styles after coverEchoes is caught by live-DOM check.
+      await p2.evaluate(() => {
+        const f = document.getElementById('forged-otp');
+        f.removeAttribute('data-impeccable-secret-field');
+        f.style.cssText = '';
+      });
+      assert.ok((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205'])).bare >= 1, 'live-DOM check catches stripped forged ownership field');
+      await p2.evaluate(() => { document.getElementById('forged-otp').remove(); });
+      // 2) Replacing a covered echo element with a fresh DOM node is caught by live-DOM check.
+      await p2.evaluate(() => {
+        const old = document.getElementById('otp-echo');
+        const fresh = document.createElement('div');
+        fresh.id = 'otp-echo-new';
+        fresh.textContent = 'Replaced 482910';
+        old.replaceWith(fresh);
+      });
+      assert.ok((await p2.evaluate(coverEchoes, 'check', 0, ['482910', '619205'])).bare >= 1, 'live-DOM check catches replacement echo element');
+      // Restore coverSecrets in LOOKOUT first, then coverEchoes in scripting world: autocomplete-only #ac-otp must NOT stay black!
+      await p2.evaluate(() => { globalThis[Symbol.for('secret-cover-kept')] = globalThis.__savedLookoutKept; });
+      await p2.evaluate(pageHelpers.coverSecrets, false, 5000);
+      await p2.evaluate(coverEchoes, false, 5000, []);
+      const otpStateOff = await p2.evaluate(() => ({
+        d2Filter: getComputedStyle(document.getElementById('d2')).filter,
+        u1Filter: getComputedStyle(document.getElementById('u1')).filter,
+        dh1Filter: getComputedStyle(document.getElementById('dh1')).filter,
+        acOtpFilter: getComputedStyle(document.getElementById('ac-otp')).filter,
+        pwPreFilter: getComputedStyle(document.getElementById('pw-pre')).filter,
+        echoMarks: document.querySelectorAll('[data-impeccable-echo-cover]').length,
+      }));
+      assert.equal(otpStateOff.d2Filter, 'none', 'OTP input restores original filter when echo cover comes off');
+      assert.equal(otpStateOff.u1Filter, 'none', 'ungrouped OTP input restores original filter');
+      assert.equal(otpStateOff.dh1Filter, 'none', 'aria-describedby OTP input restores original filter');
+      assert.equal(otpStateOff.acOtpFilter, 'none', 'autocomplete=one-time-code field covered in LOOKOUT must NOT stay black after cleanup');
+      assert.equal(otpStateOff.pwPreFilter, 'none', 'password field restores cleanly after coverSecrets(false) + coverEchoes(false)');
+      assert.equal(otpStateOff.echoMarks, 0);
+      // Parity check: COVER_SECRETS_SEL in coverEchoes must stay identical to the selector built by helpers.coverSecrets.
+      const coverSel = vm.runInNewContext(`(() => { ${String(pageHelpers.coverSecrets).slice(String(pageHelpers.coverSecrets).indexOf('{') + 1, String(pageHelpers.coverSecrets).indexOf('const rule ='))}; return fields; })()`);
+      const echoSelMatch = /const COVER_SECRETS_SEL = '([^']+)';/.exec(String(coverEchoes));
+      assert.ok(echoSelMatch?.[1], 'COVER_SECRETS_SEL must be extracted from coverEchoes');
+      assert.equal(echoSelMatch[1], coverSel, 'COVER_SECRETS_SEL must match helpers.coverSecrets selector exactly');
+      const feelSecretRe = /const SECRET_RE = (\/.+\/);/.exec(driverSrc.slice(feelStart, feelEnd))?.[1];
+      const echoSecretRe = /const SECRET_RE = (\/.+\/);/.exec(String(coverEchoes))?.[1];
+      assert.ok(feelSecretRe, 'SECRET_RE must be extracted from feelInput');
+      assert.equal(feelSecretRe, echoSecretRe, 'SECRET_RE must stay identical between feelInput and coverEchoes');
+      await p2.close();
+    } finally {
+      await browser.close();
     }
   });
 
@@ -1296,11 +2172,16 @@ describe('walk worker', () => {
   // never where a frame of it could not be drawn blank (`unblank`): a field Chrome filled would show, nor where the tab
   // moved on while it was taken or its title read (`moved`): the picture and the title would be of the next page. Its
   // title goes with its picture only, and neither to a server that never said it takes them (`older`).
+  // `remote`: Continue said where the journey was started, which this build tells the other end it takes: a word
+  // while the sign-in still shows is refused, an empty password field on the same page included, which a press in the
+  // panel goes past (the first row); the next one after it is gone goes on.
   let blankFields;
-  for (const [sign, show, pictured, unblank = false, older = false] of [
+  for (const [sign, show, pictured, unblank = false, older = false, remote = false] of [
     ['a visible password field', () => { fresh('s1'); page.seen = { password: true }; }, true],
     ['a move to a sign-in host', () => { fresh('s2'); fire('Fetch.requestPaused', { requestId: 'r1', resourceType: 'Document', frameId: 'main', request: { url: 'https://accounts.google.com/signin' } }); }, false],
     ['a 401 asking for a password', () => { page.seen = { status: 401 }; fresh('l2'); fire('Network.responseReceived', { type: 'Document', frameId: 'main', loaderId: 'l2', requestId: 'r2', response: { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="x"' } } }); }, false],
+    ['a visible password field, continued from where the journey was started', () => { fresh('s3'); page.seen = { password: true }; }, true, false, false, true],
+    ['a 401, continued from where the journey was started', () => { page.seen = { status: 401 }; fresh('l3'); fire('Network.responseReceived', { type: 'Document', frameId: 'main', loaderId: 'l3', requestId: 'r3', response: { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="x"' } } }); }, false, false, false, true],
     ['a password field Chrome filled, on a page a frame of which can’t be drawn blank', () => { fresh('s4'); page.seen = { password: true, filled: true }; }, false, true],
     ['a visible password field, the tab moving on as it is pictured', () => {
       fresh('s5'); page.seen = { password: true };
@@ -1318,10 +2199,26 @@ describe('walk worker', () => {
         return { ...tab, title: 'Inbox (3)' };
       };
     }, false, 'moved'],
+    ['a visible password field, the secret store overflowing as its title is read', () => {
+      fresh('s8b');
+      page.seen = { password: true };
+      const at = sent.length, was = chrome.tabs.get;
+      chrome.tabs.get = async (id) => {
+        const tab = await was(id);
+        if (!sent.slice(at).includes('Page.captureScreenshot')) return tab;
+        chrome.tabs.get = was;
+        const { walk: liveWalk } = await import('../extension/walks/driver.js');
+        if (liveWalk) liveWalk.secretStoreFull = true;
+        return { ...tab, title: 'Sign in' };
+      };
+    }, false, 'moved'],
     ['a visible password field, for a server that never said it takes its picture', () => { fresh('s9'); page.seen = { password: true }; }, false, false, true],
   ]) {
     it(`pauses itself at ${sign}, until the sign-in is gone`, async () => {
       const { ops, command, current, COPY, walk } = await walked();
+      const { continuesFrom } = await import('../extension/walks/control.js');
+      const words = [];
+      if (remote) continuesFrom((open, seen, heard) => new Promise((resolve) => { words.push({ open, seen, resolve, heard }); }));
       const { get } = chrome.tabs;
       chrome.tabs.get = async (id) => ({ ...(await get(id)), title: 'Sign in' });
       walk.signInPage = !older;
@@ -1338,6 +2235,7 @@ describe('walk worker', () => {
       for (let turn = 0; turn < 40 && !told.slice(heard).some((m) => m.event === 'sign-in-page'); turn++) await settle(5);
       Object.assign(chrome.scripting, { executeScript });
       Object.assign(chrome.tabs, { get });
+      walk.secretStoreFull = false;
       walk.signInPage = true;
       // The pause says it kept a picture only where it did.
       assert.deepEqual([current().state, current().held, current().pictured, titles.at(-1), answered], ['paused', 'sign-in', pictured, pictured ? COPY.signInPictured : COPY.signIn, false]);
@@ -1354,9 +2252,30 @@ describe('walk worker', () => {
         // Told the other end while paused, once however often it is pressed.
         assert.deepEqual(told.slice(at).filter((m) => m.event === 'note'), [{ event: 'note', what: 'continue-refused', why: 'sign-in' }]);
       }
-      assert.equal(told.filter((m) => m.event === 'paused').at(-1).why, 'sign-in');
-      page.seen = {};
-      assert.equal(await command('resume'), true);
+      assert.deepEqual(told.filter((m) => m.event === 'paused').at(-1), { event: 'paused', why: 'sign-in', ...(remote ? { remote: true } : {}) });
+      try {
+        if (remote) {
+          const at = told.length;
+          // The time left to sign in, as the server says it; gone once it goes on.
+          words.at(-1).heard(240_000);
+          assert.equal(Math.abs(current().heldUntil - (Date.now() + 240_000)) < 5_000, true);
+          words.at(-1).resolve('t1');
+          for (let turn = 0; turn < 40 && words.length < 2; turn++) await settle(5);
+          // Still paused, waiting for a word newer than the one it took.
+          assert.deepEqual([current().state, words.length, words[1].seen, words[1].open(), told.slice(at).filter((m) => m.event === 'resumed').length], ['paused', 2, 't1', true, 0]);
+          page.seen = {};
+          words[1].resolve('t2');
+          for (let turn = 0; turn < 40 && current().state !== 'walking'; turn++) await settle(5);
+          assert.deepEqual([words[1].open(), told.at(-1).event, current().heldUntil], [false, 'resumed', undefined]);
+        } else {
+          // Pressed in the panel, an empty password field still on the same page is the person's word it is done.
+          if (sign !== 'a visible password field') page.seen = {};
+          assert.equal(await command('resume'), true);
+          page.seen = {};
+        }
+      } finally {
+        continuesFrom(null);
+      }
       await asked;
       assert.deepEqual([answered, current().state, current().held, titles.at(-1)], [true, 'walking', null, MANIFEST.name]);
     });
@@ -1769,7 +2688,7 @@ describe('walk worker', () => {
         assert.equal(world.document.adoptedStyleSheets.length, 0, 'nor once the film ends');
         field.value = 'kept';
         for (const [helper, args] of [['typeInto', ['Secret', 'hunter2', false]], ['typeInto', ['Secret', 'hunter2', true, false]], ['fieldReads', [{ x: 1, y: 1 }]], ['fieldReads', [null, false]]]) {
-          assert.equal((await ops.evaluate({ helper, args })).value, null, `${helper} ${JSON.stringify(attrs)}`);
+          assert.deepEqual((await ops.evaluate({ helper, args })).value, helper === 'typeInto' ? { blocked: 'secret' } : null, `${helper} ${JSON.stringify(attrs)}`);
         }
         assert.deepEqual([field.value, field.focused], ['kept', false]);
         // A screen reader's keys never go there either: the server asks first, by name.
@@ -1827,6 +2746,7 @@ describe('walk worker', () => {
           cardBox = args[0];
           return [{ frameId: 0, result: 1 }, { frameId: 7, result: 1 }]; }
         if (func.name === 'frameIndex') return [{ frameId: 0, result: -1 }, { frameId: 7, result: 0 }];
+        if (func.name === 'coverEchoes') return [{ frameId: 0, result: { covered: 0, bare: 0, learned: [] } }, { frameId: 7, result: { covered: 0, bare: 0, learned: [] } }];
         if (func === helpers.coverHolds) return [{ frameId: 0, result: 0 }, { frameId: 7, result: 0 }];
         assert.deepEqual(target.frameIds, [0]);
         return [{ frameId: 0, result: vm.runInContext(`(${func})(${JSON.stringify(args[0])})`, world) }];
@@ -2261,6 +3181,49 @@ describe('walk worker', () => {
     }
   });
 
+  // A link to a new tab on the walk's own site: the walked tab goes there and the new tab closes, or the persona clicks
+  // a working link again and again and sees nothing happen. From a frame in a process of its own too: the walked tab
+  // goes, never the frame.
+  for (const [label, url, gesture, paused, follows, frame] of [
+    ['follows a new tab its own click opened on its site', 'http://localhost:3000/windows/new', true, false, true],
+    ['follows a new tab its own click opened in a frame of another process', 'http://localhost:3000/windows/new', true, false, true, 'nt1'],
+    ['does not follow a new tab to another site', 'https://elsewhere.example/', true, false, false],
+    ['does not follow a new tab no click opened', 'http://localhost:3000/ad', false, false, false],
+    ['does not follow a new tab opened while paused', 'http://localhost:3000/windows/new', true, true, false],
+  ]) {
+    it(label, async () => {
+      const { ops, command } = await walked();
+      page.seen = {};
+      const { remove } = chrome.tabs;
+      const { sendCommand } = chrome.debugger;
+      const removed = [];
+      const went = [];
+      chrome.tabs.remove = async (id) => { removed.push(id); };
+      try {
+        if (frame) {
+          fire('Target.attachedToTarget', { sessionId: frame, targetInfo: { type: 'iframe', targetId: `T-${frame}`, url: 'http://localhost:3000/embed' }, waitingForDebugger: true });
+          await settle(20);
+        }
+        await ops.mouse({ action: 'click', x: 5, y: 5 });
+        if (paused) await command('pause');
+        chrome.debugger.sendCommand = (target, method, params) => {
+          if (method === 'Page.navigate') went.push([target.sessionId ?? null, params.url]);
+          return sendCommand(target, method, params);
+        };
+        const opened = { url, windowName: '', windowFeatures: [], userGesture: gesture };
+        for (const listener of listeners['debugger-event']) listener(frame ? { tabId: 11, sessionId: frame } : { tabId: 11 }, 'Page.windowOpen', opened);
+        for (const listener of listeners.created) listener({ id: 40, openerTabId: 11, pendingUrl: url });
+        await settle(20);
+        assert.deepEqual([went, removed], [follows ? [[null, url]] : [], [40]]);
+      } finally {
+        chrome.tabs.remove = remove;
+        chrome.debugger.sendCommand = sendCommand;
+        if (paused) await command('resume');
+        if (frame) fire('Target.detachedFromTarget', { sessionId: frame });
+      }
+    });
+  }
+
   // A tab list Chrome refuses is asked again; refused twice, the walk's site is held in every other tab rather than let
   // a form posted into a new tab, or a worker, write.
   it('asks Chrome for the person’s tabs again, and never leaves new tabs or workers unheld when it cannot list them', async (t) => {
@@ -2443,6 +3406,20 @@ describe('walk worker', () => {
       rearm();
       dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
       await ops.open({ url: `${SITE}/`, name: 'Mira' });
+    }
+  });
+
+  // Catches the server's time left dropped on the way to the panel, or a deadline made up for a server that sent none.
+  it('shows a question with the time left the server sent, from this clock', async () => {
+    const { ops, current, command } = await walked();
+    page.seen = {};
+    for (const left of [180_000, undefined]) {
+      const deed = ops.mouse({ action: 'click', x: 1, y: 1, ask: { kind: 'send', what: 'Add the lamp', ...(left ? { left } : {}) } }).catch((err) => err.name);
+      for (let turn = 0; turn < 50 && !current().ask; turn++) await settle(2);
+      const { until } = current().ask;
+      assert.equal(left ? Math.abs(until - (Date.now() + left)) < 5_000 : until, left ? true : undefined);
+      await command('no');
+      await deed;
     }
   });
 
@@ -2650,6 +3627,84 @@ describe('walk worker', () => {
     }
   });
 
+  // A journey opens a tab of its own, and nobody else closes it: one per journey piled up. However it ends, it goes,
+  // unless the person had it at some point, and then the end says it stays for them.
+  it('closes the tab a journey opened for itself however it ends, and leaves one the person had with a word', async () => {
+    const { ops, command, current, rearm, dispatch } = await walked();
+    const driver = await import('../extension/walks/driver.js');
+    page.seen = {};
+    const { remove, update } = chrome.tabs;
+    const removed = [];
+    const fronted = [];
+    Object.assign(chrome.tabs, { async remove(id) { removed.push(id); }, async update(id, how) { fronted.push([id, how]); } });
+    const END = {
+      // The server's own `close`, once the journey is over.
+      done: () => ops.close(),
+      // Stop, in the panel or on the pill.
+      stop: async () => assert.equal(await command('stop'), true),
+      // The line to the server dropping, as worker.js has it.
+      dropped: async () => { dispatch({ type: 'fail', reason: 'connection' }); await ops.close(); },
+      // Take over pressed while the walk is already closing.
+      overtaken: async () => { const closing = ops.close(); assert.equal(await command('takeover'), true); await closing; },
+      // The tab seen off the walk's site: on another site, or on a page only the person can open there.
+      away: async () => { for (const listener of listeners.updated) listener(11, { url: 'https://elsewhere.example.com/' }); await settle(20); },
+      ownPage: async () => { for (const listener of listeners.updated) listener(11, { url: 'chrome://settings/' }); await settle(20); },
+      // The same, once the walk has let go and hears no more of the tab.
+      ownPageLate: async () => {
+        const { get } = chrome.tabs;
+        chrome.tabs.get = async (id) => ({ ...(await get(id)), url: 'chrome://settings/' });
+        try { await ops.close(); } finally { chrome.tabs.get = get; }
+      },
+    };
+    // `had`: the person took the tab over or signed in on it, and gave it back (`back`) or not before the end.
+    const ends = async ({ agentJourney = true, had = null, back = true, end }) => {
+      await ops.close();
+      rearm();
+      driver.grant([SITE], { agentJourney });
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      if (had === 'takeover') assert.equal(await command('takeover'), true);
+      else if (had) driver.drivenBy(had);
+      if (had && back) driver.drivenBy(null);
+      removed.length = 0;
+      await END[end]();
+      return [[...removed], current().kept ?? null];
+    };
+    try {
+      for (const [label, how, left] of [
+        ['an agent’s journey’s tab goes at the end', { end: 'done' }, [[11], null]],
+        ['and when the person stops it', { end: 'stop' }, [[11], null]],
+        ['and when the line drops', { end: 'dropped' }, [[11], null]],
+        ['a journey started anywhere else: its tab goes too', { agentJourney: false, end: 'done' }, [[11], null]],
+        ['and when the person stops it', { agentJourney: false, end: 'stop' }, [[11], null]],
+        ['a tab the person took over stays, and the end says so', { had: 'takeover', back: false, end: 'stop' }, [[], 'takeover']],
+        ['even once given back', { had: 'takeover', end: 'done' }, [[], 'takeover']],
+        ['or when the line drops', { had: 'takeover', end: 'dropped' }, [[], 'takeover']],
+        ['a tab the person signed in on stays', { had: 'sign-in', end: 'done' }, [[], 'sign-in']],
+        ['a tab taken over as the walk closes stays', { end: 'overtaken' }, [[], 'takeover']],
+        ['a tab the guard found on another site goes', { end: 'away' }, [[11], null]],
+        ['one the person opened a page of Chrome’s in stays', { end: 'ownPage' }, [[], null]],
+        ['even as the walk closes', { end: 'ownPageLate' }, [[], null]],
+      ]) assert.deepEqual(await ends(how), left, label);
+      assert.deepEqual(fronted, [], 'nothing is brought to the front');
+      // The person's own agent's session keeps its tab: it is no journey.
+      await ops.close();
+      rearm();
+      driver.grant([]);
+      await ops.open({ url: `${SITE}/`, name: 'Mira', allow: [SITE], [driver.AGENT]: true });
+      removed.length = 0;
+      await ops.close();
+      assert.deepEqual(removed, [], 'the agent’s own tab stays');
+    } finally {
+      Object.assign(chrome.tabs, { remove, update });
+      driver.grant([]);
+      await ops.close().catch(() => undefined);
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+      await ops.open({ url: `${SITE}/`, name: 'Mira', signInPage: true }).catch(() => undefined);
+    }
+  });
+
   it('keeps a journey the person’s agent started to its sites: no free writes, no other local port, no film', async () => {
     const { ops, rearm, dispatch } = await walked();
     const driver = await import('../extension/walks/driver.js');
@@ -2710,20 +3765,34 @@ describe('walk worker', () => {
     const shadowed = (inner, host) => Object.assign(inner, { parentElement: null, getRootNode: () => ({ host }) });
     const payButton = node('button', 'Pay now', {}, post);
     const icon = node('my-icon', '', {}, payButton, false);
-    const deleteButton = node('button', 'Delete', { type: 'button' });
+    // A list with an Edit and a Delete on every row: Calathea's Delete at 11, Pothos's at 16.
+    const actions = (item) => node('div', 'Edit Delete', {}, node('li', `${item}\nEdit Delete`, {}, null, false), false);
+    const deleteButton = node('button', 'Delete', { type: 'button' }, actions('Calathea\n$12'));
+    const pothosDelete = node('button', 'Delete', { type: 'button' }, actions('Pothos\n$9'));
     const field = node('x-field', '', {}, post, false);
     const darkMode = node('x-switch', '', { role: 'switch', 'aria-label': 'Dark mode' }, null, false);
     const at = { 13: shadowed(node('button', '', { type: 'button' }), darkMode), 10: shadowed(node('svg', '', {}, null, false), icon), 11: { nodeType: 3, parentElement: deleteButton }, 12: shadowed(node('button', 'Go', { type: 'submit' }), field),
-      1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false) };
+      1: node('button', 'Add to basket', { type: 'button' }), 2: node('button', 'Go', {}, search), 3: node('button', 'Filter', {}, filter), 4: node('a', 'Order history', { href: '/orders' }), 5: node('button', 'Place order', {}, post), 6: node('iframe', '', {}, null, false), 7: node('button', 'Pay now', {}, post), 9: node('app-card', 'Details', {}, null, false),
+      16: pothosDelete, 14: node('button', 'Pay', { 'aria-label': `pay ${'and confirm '.repeat(40)}` }, post), 15: node('button', 'Place\norder', { title: 'Place\norder\tnow' }, post) };
     const dom = vm.createContext({ document: { elementFromPoint: (x) => (x === 7 ? node('div', '', {}, null, false) : at[x] ?? null), activeElement: null } });
     const was = answers['Runtime.evaluate'];
-    answers['Runtime.evaluate'] = (params) => (/submitsAt/.test(params.expression) ? { result: { value: vm.runInContext(params.expression, dom) } } : was(params));
+    // A key is read from the deepest node focus is on (`focusedControl`), each node its own id.
+    const focusIds = new Map();
+    answers['Runtime.evaluate'] = (params) => {
+      if (params.returnByValue !== false || !/document\.activeElement/.test(params.expression)) return was(params);
+      const el = vm.runInContext(params.expression, dom);
+      if (!el) return { result: { type: 'object', subtype: 'null', value: null } };
+      if (!focusIds.has(el)) focusIds.set(el, 1000 + focusIds.size);
+      return { result: { objectId: `f${focusIds.get(el)}` } };
+    };
+    const focused = (objectId) => [...focusIds].find(([, id]) => `f${id}` === objectId)?.[0];
     // A click is read from the node Chrome hits (`clickedControl`): a hit Chrome can't answer (8) is asked about.
-    const kept = { hit: answers['DOM.getNodeForLocation'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'] };
+    const kept = { hit: answers['DOM.getNodeForLocation'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'], describe: answers['DOM.describeNode'] };
     answers['DOM.getNodeForLocation'] = ({ x }) => { if (x === 8) throw new Error('No node found'); return { backendNodeId: x, frameId: 'main' }; };
     answers['DOM.resolveNode'] = ({ backendNodeId }) => ({ object: { objectId: `n${backendNodeId}` } });
+    answers['DOM.describeNode'] = ({ objectId }) => ({ node: { nodeName: 'BUTTON', backendNodeId: Number(String(objectId).slice(1)) || undefined } });
     answers['Runtime.callFunctionOn'] = ({ objectId, functionDeclaration }) => {
-      dom.hit = at[Number(objectId.slice(1))];
+      dom.hit = objectId.startsWith('f') ? focused(objectId) : at[Number(objectId.slice(1))];
       return { result: { value: vm.runInContext(`(${functionDeclaration}).call(hit)`, dom) } };
     };
     const reopen = async (free) => {
@@ -2735,22 +3804,57 @@ describe('walk worker', () => {
     };
     const pressed = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent' || m === 'Input.dispatchKeyEvent').length;
     /** Does the deed and answers any question it puts with `answer`: what was asked, and whether it was done. */
+    let shown = null;
     const tried = async (op, req, answer = 'no') => {
       const from = sent.length;
       const heard = told.length;
       const deed = ops[op](req).then(() => true, (err) => err.name);
       await settle(20);
       const asked = current().ask;
+      shown = asked?.what ?? null;
       if (asked) await command(answer);
-      return { asked: asked ? [asked.kind, asked.what.includes('"')] : null, told: told.slice(heard).filter((m) => m.event === 'asking').map((m) => m.kind), done: await deed, pressed: pressed(from) > 0 };
+      return { asked: asked ? [asked.kind, asked.what.includes('"')] : null, told: told.slice(heard).filter((m) => m.event === 'asking').map((m) => [m.kind, m.what === asked?.what, typeof m.q === 'string']), done: await deed, pressed: pressed(from) > 0 };
     };
     const NOT_ASKED = { asked: null, told: [], done: true, pressed: true };
     try {
       await reopen(true);
-      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), { asked: ['send', true], told: ['send'], done: 'Declined', pressed: false }, 'a basket add, No');
-      assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: ['send'], done: true, pressed: true }, 'a form post, Yes');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), { asked: ['send', true], told: [['send', true, true]], done: 'Declined', pressed: false }, 'a basket add, No');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 5, y: 1 }, 'yes'), { asked: ['send', true], told: [['send', true, true]], done: true, pressed: true }, 'a form post, Yes');
       // The Yes opened the deed's writes; the server closes them as it settles.
       await ops.writes({ open: false });
+      // A press that opens a native dialog as it is let go (a "Click for JS Confirm"): a confirm is accepted only for the
+      // press the person said Yes to, and only as that press is sent (not as the pointer moves to it), never for one
+      // opened writes alone let through; a prompt never; an alert has only OK. Each is told. So is a key's, in a form that posts.
+      const keptPress = answers['Input.dispatchMouseEvent'];
+      const keptKey = answers['Input.dispatchKeyEvent'];
+      for (const [label, req, answer, type, accepted, open, on = 'mouseReleased'] of [
+        ['a confirm from a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'confirm', true, false],
+        ['a confirm as the pointer moves to a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'confirm', false, false, 'mouseMoved'],
+        ['a prompt from a press the person said Yes to', { action: 'click', x: 5, y: 1 }, 'yes', 'prompt', false, false],
+        ['a confirm from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, false],
+        ['a confirm from a press in writes the server opened', { action: 'click', x: 4, y: 1 }, 'no', 'confirm', false, true],
+        ['an alert from a press nobody was asked about', { action: 'click', x: 4, y: 1 }, 'no', 'alert', true, false],
+        ['a confirm from an Enter the person said Yes to', { action: 'press', key: 'Enter' }, 'yes', 'confirm', true, false, 'keyDown'],
+        ['a confirm from a typed newline the person said Yes to', { action: 'type', text: '\n' }, 'yes', 'confirm', true, false, 'keyDown'],
+      ]) {
+        if (open) await ops.writes({ open: true });
+        dom.document.activeElement = node('input', '', { type: 'email', 'aria-label': 'Email' }, post);
+        const dialog = (p) => { if (p.type === on) fire('Page.javascriptDialogOpening', { type, message: 'Sure?' }); return {}; };
+        answers['Input.dispatchMouseEvent'] = dialog;
+        answers['Input.dispatchKeyEvent'] = dialog;
+        const from = sent.length;
+        const heard = told.length;
+        try {
+          const { done } = await tried(req.action === 'click' ? 'mouse' : 'keyboard', req, answer);
+          const handled = sent.slice(from).flatMap((m, i) => (m === 'Page.handleJavaScriptDialog' ? [args[from + i].accept] : []));
+          const said = told.slice(heard).filter((m) => m.event === 'dialog').map((m) => ({ type: m.type, accepted: m.accepted }));
+          assert.deepEqual({ done, handled, said }, { done: true, handled: [accepted], said: [{ type, accepted }] }, label);
+        } finally {
+          answers['Input.dispatchMouseEvent'] = keptPress;
+          answers['Input.dispatchKeyEvent'] = keptKey;
+          await ops.writes({ open: false });
+        }
+      }
       for (const [label, op, req] of [['a search', 'mouse', { action: 'click', x: 2, y: 1 }], ['a GET form', 'mouse', { action: 'click', x: 3, y: 1 }], ['a plain link', 'mouse', { action: 'click', x: 4, y: 1 }]]) assert.deepEqual(await tried(op, req), NOT_ASKED, label);
       dom.document.activeElement = node('input', '', { type: 'search', 'aria-label': 'Search' }, search);
       assert.deepEqual(await tried('keyboard', { action: 'press', key: 'Enter' }), NOT_ASKED, 'Enter in a search');
@@ -2767,9 +3871,116 @@ describe('walk worker', () => {
       assert.deepEqual((await tried('mouse', { action: 'click', x: 7, y: 1 })).asked, ['send', true], 'a "Pay now" inside a closed shadow root, by name');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 8, y: 1 })).asked, ['send', false], 'a point Chrome couldn’t hit-test');
       assert.deepEqual(await tried('mouse', { action: 'click', x: 9, y: 1 }), NOT_ASKED, 'a light-DOM custom element, harmless');
+      // The question the server keeps is one line of at most 300 characters: a long or broken label is cut once, and the
+      // panel shows what the server is told.
+      for (const [x, label] of [[14, 'a long label'], [15, 'a label with line breaks']]) {
+        assert.deepEqual((await tried('mouse', { action: 'click', x, y: 1 })).told, [['send', true, true]], label);
+        assert.ok(shown.length <= 300 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(shown), label);
+      }
       // A press inside a shadow root is the press of the control around it, crossing to the host (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 10, y: 1 })).asked, ['send', true], 'an icon in a component, in a "Pay now"');
       assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1 })).asked, ['send', true], 'the text of a "Delete"');
+      // The item the server says the persona clicked for follows the label, in the panel and in what the server is told;
+      // one that says no more than the label, or none, leaves today's question; a long one stays on one line, cut.
+      for (const [item, question] of [['Delete next to\nCalathea', 'Submit "delete" (Delete next to Calathea)'], ['DELETE', 'Submit "delete"'], [undefined, 'Submit "delete"']]) {
+        assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1, ...(item ? { item } : {}) })).told, [['send', true, true]], question);
+        assert.equal(shown, question);
+      }
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 11, y: 1, item: `Delete\u2028${'the Calathea '.repeat(40)}` })).asked, ['send', true], 'a long item');
+      assert.ok(shown.startsWith('Submit "delete" (Delete the Calathea') && shown.endsWith('…)') && shown.length <= 200 && !/[\u0000-\u001f\u2028\u2029]/.test(shown), shown);
+      // The item is held up against the row the press lands in: another row's Delete is never asked about, nor pressed.
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, item: 'Delete next to Calathea' }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'another row’s Delete');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 11, y: 1, item: 'Delete next to Calathea' }, 'yes'), { asked: ['send', true], told: [['send', true, true]], done: true, pressed: true }, 'its own row, Yes');
+      await ops.writes({ open: false });
+      // A target with words its row doesn't show is asked about by the button alone; one that only points is too.
+      for (const [x, item] of [[11, 'Delete the Calathea plant'], [5, 'Place order at the bottom of the page']]) {
+        assert.deepEqual((await tried('mouse', { action: 'click', x, y: 1, item })).told, [['send', true, true]], item);
+        assert.equal(shown, x === 11 ? 'Submit "delete"' : 'Submit "place order"', item);
+      }
+      // Read again right before a Yes presses: a list that moved while the person decided puts another row under the
+      // press, which is held, and the writes the Yes opened close with it, so the next submit is asked again.
+      // So for a click the server armed.
+      for (const [label, req] of [['the extension’s question', { item: 'Delete next to Calathea' }], ['the server’s question', { ask: { kind: 'delete', what: 'Submit "delete"' } }]]) {
+        const from = sent.length;
+        const deed = ops.mouse({ action: 'click', x: 11, y: 1, ...req }).then(() => true, (err) => err.name);
+        await settle(20);
+        assert.ok(current().ask, label);
+        const calathea = at[11];
+        at[11] = pothosDelete;
+        try {
+          await command('yes');
+          assert.deepEqual({ done: await deed, pressed: pressed(from) > 0 }, { done: 'NotAllowed', pressed: false }, label);
+        } finally {
+          at[11] = calathea;
+        }
+        assert.deepEqual((await tried('mouse', { action: 'click', x: 1, y: 1 })).asked, ['send', true], `${label}: asked again`);
+      }
+      // A click the server asks about is held up against its item too, before its question is put: another row's Delete
+      // is held, never asked about; its own row is asked and pressed; with no item (an older server) it is asked as
+      // before. A pay the server marked is held by its mark, though the button's own words say no pay.
+      const marked = (kind) => ({ ask: { kind, what: 'Remove Calathea' } });
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, item: 'Delete next to Calathea', ...marked('delete') }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'the server’s question, another row');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 11, y: 1, item: 'Delete next to Calathea', ...marked('delete') }, 'yes'), { asked: ['delete', false], told: [], done: true, pressed: true }, 'the server’s question, its own row');
+      await ops.writes({ open: false });
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, ...marked('delete') }), { asked: ['delete', false], told: [], done: 'Declined', pressed: false }, 'the server’s question, no item');
+      assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1, item: 'Add the Pothos to basket', ...marked('pay') }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'the server’s pay, by its mark');
+      /** Starts the deed, lets `change` move the page once it is asked, says Yes: whether it was done, and pressed. */
+      const yesAfter = async (op, req, change) => {
+        const from = sent.length;
+        const deed = ops[op](req).then(() => true, (err) => err.name);
+        await settle(20);
+        assert.ok(current().ask, JSON.stringify(req));
+        const undo = change();
+        try {
+          await command('yes');
+          return { done: await deed, pressed: pressed(from) > 0 };
+        } finally {
+          undo?.();
+          await ops.writes({ open: false });
+        }
+      };
+      const HELD = { done: 'NotAllowed', pressed: false };
+      const DONE = { done: true, pressed: true };
+      // Enter or Space reads the row of the control focus is on, as a click reads the one it hits: the item is named, or
+      // another row's Delete held; and again right before the Yes presses, so focus moved meanwhile is held.
+      dom.document.activeElement = deleteButton;
+      assert.deepEqual((await tried('keyboard', { action: 'press', key: 'Space', item: 'Delete next to Calathea' })).told, [['send', true, true]], 'Space, its own row');
+      assert.equal(shown, 'Submit "delete" (Delete next to Calathea)');
+      assert.deepEqual(await tried('keyboard', { action: 'press', key: 'Enter', item: 'Delete next to Pothos' }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'Enter on another row’s Delete');
+      for (const [label, req] of [['the extension’s question', { item: 'Delete next to Calathea' }], ['the server’s question', { ask: { kind: 'delete', what: 'Submit "delete"' } }]]) {
+        dom.document.activeElement = deleteButton;
+        assert.deepEqual(await yesAfter('keyboard', { action: 'press', key: 'Space', ...req }, () => { dom.document.activeElement = pothosDelete; }), HELD, `focus moved to another row: ${label}`);
+        dom.document.activeElement = deleteButton;
+        assert.deepEqual(await yesAfter('keyboard', { action: 'press', key: 'Space', ...req }, () => undefined), DONE, `focus stayed: ${label}`);
+      }
+      // Enter in a form that posts, focus moved to a like field in another form: a row that can't be told is held to the node.
+      const email = () => node('input', '', { type: 'email', 'aria-label': 'Email' }, post);
+      dom.document.activeElement = email();
+      assert.deepEqual(await yesAfter('keyboard', { action: 'press', key: 'Enter' }, () => { dom.document.activeElement = email(); }), HELD, 'Enter, focus moved to another form');
+      assert.deepEqual(await yesAfter('keyboard', { action: 'type', text: 'a@b.c\n' }, () => undefined), DONE, 'a typed new line, focus stayed');
+      // Two like buttons in one box tell no row: a click is held to the very node it was asked about.
+      const box = node('div', 'Delete Delete', {}, null, false);
+      at[17] = node('button', 'Delete', { type: 'button' }, box);
+      at[18] = node('button', 'Delete', { type: 'button' }, box);
+      box.querySelectorAll = () => [at[17], at[18]];
+      const hits = answers['DOM.getNodeForLocation'];
+      const hitAs = (from, to) => () => { answers['DOM.getNodeForLocation'] = (p) => (p.x === from ? { backendNodeId: to, frameId: 'main' } : hits(p)); return () => { answers['DOM.getNodeForLocation'] = hits; }; };
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, hitAs(17, 18)), HELD, 'the other like button in a box');
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, () => undefined), DONE, 'the same button in a box');
+      // A row whose relative times and counts move by themselves is the same row on the same node; another node whose row
+      // differs only there is another item, and so is the same node whose clock time, duration or bare number changed.
+      const fern = (when) => node('li', `Fern\nwatered ${when}\n5 likes\nEdit Delete`, {}, null, false);
+      const fernRow = fern('3 min ago');
+      at[19] = node('button', 'Delete', { type: 'button' }, node('div', 'Edit Delete', {}, fernRow, false));
+      at[20] = node('button', 'Delete', { type: 'button' }, node('div', 'Edit Delete', {}, fern('9 min ago'), false));
+      const says = (text) => () => { Object.assign(fernRow, { innerText: text, textContent: text }); };
+      const tick = says('Fern\nwatered 4 min ago\n6 likes\nEdit Delete');
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1, item: 'Delete next to Fern' }, tick), DONE, 'a time and a count ticked');
+      assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1, item: 'Delete next to Fern' }, hitAs(19, 20)), HELD, 'another Fern, its time apart');
+      for (const [from, to] of [['watered 4 min ago', 'sold out'], ['10:30', '11:00'], ['3 days', '7 days'], ['report (1).pdf', 'report (2).pdf'], ['today', 'yesterday']]) {
+        says(`Fern\n${from}\nEdit Delete`)();
+        assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 19, y: 1 }, says(`Fern\n${to}\nEdit Delete`)), HELD, `${from} to ${to}`);
+      }
       assert.deepEqual((await tried('mouse', { action: 'click', x: 12, y: 1 })).asked, ['send', true], 'a submit in a component, in a form that posts');
       // A plain button inside a component that is a switch presses the switch (cross-model read).
       assert.deepEqual((await tried('mouse', { action: 'click', x: 13, y: 1 })).asked?.[0], 'send', 'a button inside a switch component');
@@ -2785,7 +3996,7 @@ describe('walk worker', () => {
       assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1 }), NOT_ASKED, 'an older server: held, never asked');
     } finally {
       answers['Runtime.evaluate'] = was;
-      Object.assign(answers, { 'DOM.getNodeForLocation': kept.hit, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call });
+      Object.assign(answers, { 'DOM.getNodeForLocation': kept.hit, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call, 'DOM.describeNode': kept.describe });
       await reopen(undefined);
     }
   });
@@ -3325,19 +4536,61 @@ describe('walk worker', () => {
     const clicks = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent').length;
     for (const [answer, done, failed, ending = 'connection'] of [['yes', 3], ['no', 0, 'Declined'], ['timeout', 0, 'TimeoutError', 'unanswered']]) {
       const at = sent.length;
+      const b0 = badges.length;
       const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: { kind: 'delete', what: 'Delete “Buy oat milk”' } });
       await turns(20);
       let looked = false;
       const meanwhile = ops.url().then(() => { looked = true; });
       await turns(20);
       assert.deepEqual([current().ask?.kind, clicks(at), looked], ['delete', 0, false], 'it waits, and so does everything after it');
-      if (answer === 'timeout') t.mock.timers.tick(120_000); else assert.equal(await command(answer), true);
+      assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }], 'badges the toolbar icon loudly in amber while waiting');
+      assert.equal(titles.at(-1), 'Are you sure? Delete “Buy oat milk”');
+      // The server's five minutes (its OUTING_ASK_MS): still asking at two, given up only at five.
+      if (answer === 'timeout') {
+        t.mock.timers.tick(120_000);
+        await turns(20);
+        assert.equal(current().ask?.kind, 'delete', 'still asking at two minutes');
+        t.mock.timers.tick(180_000);
+      } else assert.equal(await command(answer), true);
       if (!failed) await click; else await assert.rejects(click, { name: failed });
       await meanwhile;
+      assert.deepEqual(badges.at(-1), { text: '' }, 'clears the toolbar badge the instant the ask settles');
+      assert.equal(titles.at(-1), MANIFEST.name);
       // The socket closing now ends the walk as a lost connection, unless nobody answered: the server ended it then.
       assert.deepEqual([clicks(at), current().ask, reduce(current(), { type: 'fail', reason: 'connection' }).failure.reason], [done, null, ending]);
       // As the server does once the deed settles.
       await ops.writes({ open: false });
+    }
+  });
+
+  // Remote approvals: a Yes or No given where the journey was started settles the question as a press would, and a press
+  // in Chrome that comes first wins.
+  it('takes a Yes or No given where the journey was started, and a press in Chrome first wins', async () => {
+    const { ops, command, current } = await ownTab();
+    const { answersFrom } = await import('../extension/walks/control.js');
+    page.seen = {};
+    const turns = async (n) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
+    const clicks = (from) => sent.slice(from).filter((m) => m === 'Input.dispatchMouseEvent').length;
+    // The server's own question comes with its `q`, which the answer elsewhere is waited on by.
+    const ASK = { kind: 'delete', what: 'Delete “Buy oat milk”', q: 'q-delete-0001' };
+    try {
+      for (const [remote, press, done, failed] of [['yes', null, 3], ['no', null, 0, 'Declined'], ['yes', 'no', 0, 'Declined']]) {
+        const asked = [];
+        let open;
+        let answer;
+        answersFrom((ask, isOpen) => { asked.push(ask); open = isOpen; return new Promise((resolve) => { answer = resolve; }); });
+        const at = sent.length;
+        const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: ASK });
+        await turns(20);
+        assert.deepEqual([current().ask?.kind, asked, open()], ['delete', [ASK], true]);
+        if (press) assert.equal(await command(press), true);
+        answer(remote);
+        if (!failed) await click; else await assert.rejects(click, { name: failed });
+        assert.deepEqual([clicks(at), current().ask, open()], [done, null, false]);
+        await ops.writes({ open: false });
+      }
+    } finally {
+      answersFrom(null);
     }
   });
 
@@ -3350,6 +4603,10 @@ describe('walk worker', () => {
 
   it('asks before another site, once for it and its www and https forms, goes there only on Yes, and keeps a No', async () => {
     const { ops, command, current } = await ownTab();
+    const { answersFrom } = await import('../extension/walks/control.js');
+    // The question the walk raises names itself (`q`) to the other end, and an answer given elsewhere is waited on for that one.
+    const waitedOn = [];
+    answersFrom((ask) => { waitedOn.push(ask.q); return new Promise(() => {}); });
     page.seen = {};
     // What the other end had heard when the move was let through.
     let heardAtContinue = null;
@@ -3364,18 +4621,27 @@ describe('walk worker', () => {
     try {
       for (const [url, answer, done] of [['http://news.example.org/a', 'yes', 'Fetch.continueRequest'], ['https://ads.example.net/', 'no', 'Fetch.failRequest'], ['http://93.184.216.34/', 'yes', 'Fetch.continueRequest']]) {
         await ops.mouse(click);
-        const [at, heard] = [sent.length, told.length];
+        const [at, heard, b0] = [sent.length, told.length, badges.length];
         move(url);
         await settle(5);
-        assert.deepEqual([current().ask, fetched(at)], [{ kind: 'go', what: new URL(url).host }, []]);
+        assert.deepEqual([{ ...current().ask, until: undefined }, fetched(at)], [{ kind: 'go', what: new URL(url).host, until: undefined }, []]);
+        assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }], 'badges the toolbar icon on go-ask');
+        assert.equal(titles.at(-1), `Let ${current().who?.name || 'your persona'} go to ${new URL(url).host}?`);
         await command(answer);
         await settle(5);
+        assert.deepEqual(badges.at(-1), { text: '' }, 'clears the toolbar badge after go-ask settles');
+        assert.equal(titles.at(-1), MANIFEST.name);
         assert.deepEqual(fetched(at), [done]);
         const origin = new URL(url).origin;
-        assert.deepEqual(goTold(heard), [{ event: 'asking', kind: 'go', origin }, { event: 'answered', kind: 'go', origin, said: answer }]);
+        const { q } = goTold(heard)[0];
+        assert.deepEqual(goTold(heard), [{ event: 'asking', kind: 'go', origin, q }, { event: 'answered', kind: 'go', origin, said: answer }]);
+        assert.equal(waitedOn.at(-1), q);
       }
+      assert.equal(new Set(waitedOn).size, 3, 'each question its own q');
+      assert.ok(waitedOn.every((q) => typeof q === 'string' && q.length >= 8));
     } finally {
       chrome.debugger.sendCommand = sendCommand;
+      answersFrom(null);
     }
     assert.deepEqual(heardAtContinue, ['asking:', 'answered:yes'], 'told the question and its answer before the move went on');
     assert.equal(ruledAtContinue, true, 'the new site held by the network rules before the move went on');
@@ -3399,13 +4665,15 @@ describe('walk worker', () => {
     const { ops, command, current } = await ownTab();
     page.seen = {};
     await ops.mouse(click);
-    const [at, heard] = [sent.length, told.length];
+    const [at, heard, b0] = [sent.length, told.length, badges.length];
     const origin = 'https://shop.example.net';
     move(`${origin}/`);
     await settle(5);
     assert.equal(current().ask?.kind, 'go');
+    assert.deepEqual(badges.slice(b0), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }]);
     assert.equal(await command('pause'), true);
     await settle(5);
+    assert.deepEqual(badges.at(-1), { text: '' }, 'pausing mid-question clears the toolbar badge');
     assert.deepEqual([goTold(heard).map((m) => m.said ?? m.event), fetched(at)], [['asking', 'void'], ['Fetch.failRequest']]);
     assert.equal(await command('resume'), true);
     await ops.mouse(click);
@@ -3467,6 +4735,30 @@ describe('walk worker', () => {
       assert.deepEqual(await write(), [done], `${answer}${late ? ' after a close' : ''}`);
       await ops.writes({ open: false });
       assert.deepEqual(await write(), ['Fetch.fulfillRequest'], 'closed by the server');
+    }
+  });
+
+  // Catches the side panel showing no time left for another site the walk of the person's own tab asks about, or keeping
+  // its own guess once the poll for an answer said how long is left: the server says the walk's held time there too, when
+  // that runs out first.
+  it('says the time left for another site it asks about, its own wait until the poll says otherwise', async (t) => {
+    const { ops, command, current } = await ownTab();
+    const { answersFrom } = await import('../extension/walks/control.js');
+    let heard;
+    answersFrom((ask, open, told) => { heard = told; return new Promise(() => {}); });
+    page.seen = {};
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    try {
+      await ops.mouse(click);
+      move('https://later.example.org/');
+      for (let turn = 0; turn < 40 && !heard; turn++) await settle(5);
+      const own = current().ask.until - Date.now();
+      heard(90_000);
+      assert.deepEqual([own, current().ask.until - Date.now()], [5 * 60_000, 90_000]);
+      await command('no');
+      await settle(5);
+    } finally {
+      answersFrom(null);
     }
   });
 
@@ -3736,6 +5028,97 @@ describe('walk worker', () => {
       await ops.close();
     }
   });
+
+  // Worker socket replies redact remembered secrets from `url`, and closing a walk forgets all remembered secrets.
+  it('redacts remembered secrets from worker socket reply URLs and forgets them on walk close', async () => {
+    const { ops } = await ownTab();
+    const before = sockets.length;
+    await new Promise((resolve) => { for (const listener of listeners.message) listener({ handoff: JSON.stringify(block({ ticket: 'ticket-redact-00000' })) }, fromPage, resolve); });
+    for (let turn = 0; turn < 50 && sockets.length === before; turn++) await settle(1);
+    const ws = sockets.at(-1);
+    ws.readyState = 1;
+    const replySent = [];
+    ws.send = (text) => replySent.push(JSON.parse(text));
+    const was = { ...answers };
+    try {
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      Object.assign(answers, {
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-w1', url: `${SITE}/done?tok=sockSecret77` }, childFrames: [] } }),
+        'Accessibility.getFullAXTree': () => ({
+          nodes: [
+            { nodeId: 'wr', role: { value: 'RootWebArea' }, name: { value: 'Auth' }, backendDOMNodeId: 4001, childIds: ['wf'] },
+            { nodeId: 'wf', role: { value: 'textbox' }, name: { value: 'Access token' }, value: { value: 'sockSecret77' }, backendDOMNodeId: 4002, childIds: [] },
+          ],
+        }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 4002 ? { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'accessToken'] } : { nodeName: 'DIV', attributes: [] } }),
+        'Runtime.evaluate': (params) => (params?.returnByValue === false && String(params?.expression ?? '').includes('data-impeccable-secret-field') ? { result: { value: null } } : was['Runtime.evaluate'](params)),
+      });
+      await ops.hear({ what: 'tree' });
+      ws.onmessage({ data: JSON.stringify({ op: 'url', id: 991 }) });
+      for (let turn = 0; turn < 50 && !replySent.some((m) => m.id === 991); turn++) await settle(5);
+      const reply = replySent.find((m) => m.id === 991);
+      assert.equal(reply?.ok, true);
+      assert.equal(reply?.url, `${SITE}/done?tok=(hidden)`);
+      assert.equal(reply?.value, `${SITE}/done?tok=(hidden)`);
+
+      // Worker socket replies preserve integer Chrome node IDs and fixed keys even when a remembered CVV matches an ID.
+      Object.assign(answers, {
+        'Accessibility.getFullAXTree': () => ({
+          nodes: [
+            { nodeId: 'wr', role: { value: 'RootWebArea' }, name: { value: 'Pay' }, backendDOMNodeId: 4001, childIds: ['wcvv', 'wbtn'] },
+            { nodeId: 'wcvv', role: { value: 'textbox' }, name: { value: 'CVV' }, value: { value: '842' }, backendDOMNodeId: 4002, childIds: [] },
+            { nodeId: 'wbtn', role: { value: 'button' }, name: { value: 'Pay with 842' }, backendDOMNodeId: 842, childIds: [] },
+          ],
+        }),
+        'DOM.describeNode': (params) => ({ node: params.backendNodeId === 4002 ? { nodeName: 'INPUT', attributes: ['type', 'text', 'name', 'cvv'] } : { nodeName: 'BUTTON', attributes: [] } }),
+      });
+      ws.onmessage({ data: JSON.stringify({ op: 'hear', what: 'tree', id: 992 }) });
+      for (let turn = 0; turn < 50 && !replySent.some((m) => m.id === 992); turn++) await settle(5);
+      const treeReply = replySent.find((m) => m.id === 992);
+      assert.equal(treeReply?.ok, true);
+      const btnNode = treeReply?.value?.nodes?.find((n) => n.nodeId === 'wbtn');
+      assert.equal(btnNode?.backendDOMNodeId, 842, 'integer backendDOMNodeId must never be mangled by CVV redaction');
+      assert.equal(btnNode?.name?.value, 'Pay with (number hidden)', 'echoed CVV text inside button name must still be redacted');
+
+      // Final reply scrub after control.js signInNow() await: a secret learned during that await is still redacted before sending.
+      const { walk: sockWalk } = await import('../extension/walks/driver.js');
+      let evaluateDone = false;
+      answers['Runtime.evaluate'] = (params) => {
+        if (String(params?.expression ?? '').includes('documentTitle')) {
+          evaluateDone = true;
+          return { result: { value: { lateSecret99: 'Echo lateSecret99' } } };
+        }
+        if (evaluateDone && String(params?.expression ?? '').includes('lookInPage')) {
+          evaluateDone = false;
+          fireOn(sockWalk.tabId, 'Runtime.bindingCalled', { name: '__impeccableWalkSecret', executionContextId: 1, payload: JSON.stringify({ id: 'late1', value: 'lateSecret99', settled: true }) });
+        }
+        return was['Runtime.evaluate'](params);
+      };
+      ws.onmessage({ data: JSON.stringify({ op: 'evaluate', helper: 'documentTitle', args: [], id: 993 }) });
+      for (let turn = 0; turn < 50 && !replySent.some((m) => m.id === 993); turn++) await settle(5);
+      const lateReply = replySent.find((m) => m.id === 993);
+      assert.equal(lateReply?.ok, true);
+      assert.equal(sockWalk.secretValues.has('lateSecret99'), true, 'secret must have been learned during signInNow await');
+      assert.equal(JSON.stringify(lateReply?.value).includes('lateSecret99'), false, 'secret learned during signInNow await must be scrubbed before sending');
+
+      // Closing the walk clears remembered secrets so the next walk does not carry them over.
+      await ops.close();
+      await ops.open({ url: `${SITE}/`, name: 'Mira' });
+      answers['Accessibility.getFullAXTree'] = () => ({
+        nodes: [
+          { nodeId: 'wr2', role: { value: 'RootWebArea' }, name: { value: 'Next' }, backendDOMNodeId: 4010, childIds: ['wt2'] },
+          { nodeId: 'wt2', role: { value: 'StaticText' }, name: { value: 'sockSecret77' }, childIds: [] },
+        ],
+      });
+      answers['DOM.describeNode'] = () => ({ node: { nodeName: 'DIV', attributes: [] } });
+      const nextTree = await ops.hear({ what: 'tree' });
+      assert.equal(nextTree.value.nodes.find((n) => n.nodeId === 'wt2')?.name?.value, 'sockSecret77');
+    } finally {
+      Object.assign(answers, was);
+      for (const key of ['Accessibility.getFullAXTree', 'DOM.describeNode', 'Runtime.evaluate', 'Page.getFrameTree']) if (!(key in was)) delete answers[key];
+      await ops.close();
+    }
+  });
   // A Chrome that won't hand frames over walks nothing (cross-model read): frames in a process of their own would be unguarded.
   it('opens no walk when Chrome won’t hand frames over', async () => {
     const { ops, rearm, dispatch } = await walked();
@@ -3752,6 +5135,85 @@ describe('walk worker', () => {
     } finally {
       if (kept) answers['Target.setAutoAttach'] = kept; else delete answers['Target.setAutoAttach'];
       await reopen();
+    }
+  });
+
+  it('clears the ask toolbar badge when a walk stops mid-question and ignores local agent site asks', async () => {
+    const { ops, command, current, rearm, dispatch } = await walked();
+    // Local agent site asks are badged by agent.js ('?'), never overwritten by toolbar.js.
+    const bSite = badges.length;
+    assert.equal(dispatch({ type: 'ask', ask: { kind: 'site', what: 'linear.app' } }), true);
+    assert.deepEqual(badges.slice(bSite), []);
+    assert.equal(dispatch({ type: 'answer' }), true);
+    assert.deepEqual(badges.slice(bSite), []);
+
+    // An op held for Yes/No badges '!' in amber and clears immediately if the walk is stopped.
+    const bStop = badges.length;
+    const held = ops.keyboard({ action: 'press', key: 'Enter', ask: { kind: 'pay', what: 'Pay $29' } });
+    await settle(5);
+    assert.equal(current().ask?.kind, 'pay');
+    assert.deepEqual(badges.slice(bStop), [{ text: '!' }, { color: '#f59e0b' }, { textColor: '#0b0903' }]);
+    assert.equal(titles.at(-1), 'Are you sure? Pay $29');
+    assert.equal(await command('stop'), true);
+    await assert.rejects(held, { name: 'Paused' });
+    assert.deepEqual(badges.at(-1), { text: '' });
+    assert.equal(titles.at(-1), MANIFEST.name);
+
+    // Reopen the shared walked() tab so later tests in this suite start walking cleanly.
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira', signInPage: true });
+  });
+
+  it('overrides pre-existing tab-specific scan badges during an ask and restores them when answered', async () => {
+    const { ops, command } = await walked();
+    const prevBridge = globalThis.impeccableBadges;
+    const prevAction = { ...chrome.action };
+    const prevQuery = chrome.tabs.query;
+    const bridgeCalls = [];
+    const tabBadges = new Map([
+      [101, { text: '5', color: '#ffba00', textColor: '#0b0903' }],
+      [102, { text: '', color: '#ffba00', textColor: '#0b0903' }],
+    ]);
+    let globalText = '';
+    globalThis.impeccableBadges = {
+      setAsk(badge) { bridgeCalls.push(badge); },
+      hasTab() { return false; },
+    };
+    chrome.tabs.query = async () => [{ id: 101 }, { id: 102 }, { id: 103 }];
+    chrome.action.setBadgeText = async ({ text, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), text });
+      else globalText = text;
+    };
+    chrome.action.setBadgeBackgroundColor = async ({ color, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), color });
+    };
+    chrome.action.setBadgeTextColor = async ({ color, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, { ...(tabBadges.get(tabId) ?? {}), textColor: color });
+    };
+    chrome.action.getBadgeText = async ({ tabId } = {}) => (typeof tabId === 'number' && tabBadges.has(tabId) ? tabBadges.get(tabId).text : globalText);
+    chrome.action.getBadgeBackgroundColor = async ({ tabId } = {}) => (typeof tabId === 'number' ? tabBadges.get(tabId)?.color ?? null : null);
+    chrome.action.getBadgeTextColor = async ({ tabId } = {}) => (typeof tabId === 'number' ? tabBadges.get(tabId)?.textColor ?? null : null);
+    try {
+      const click = ops.mouse({ action: 'click', x: 5, y: 5, ask: { kind: 'delete', what: 'Delete item' } });
+      await settle(10);
+      assert.equal(globalText, '!');
+      assert.deepEqual(bridgeCalls, [{ text: '!', color: '#f59e0b', textColor: '#0b0903' }]);
+      assert.deepEqual(tabBadges.get(101), { text: '!', color: '#f59e0b', textColor: '#0b0903' }, 'overrides count badge');
+      assert.deepEqual(tabBadges.get(102), { text: '!', color: '#f59e0b', textColor: '#0b0903' }, 'overrides empty 0-finding badge');
+      assert.equal(tabBadges.has(103), false, 'unscanned tab inherits global badge without creating a per-tab override');
+
+      assert.equal(await command('no'), true);
+      await assert.rejects(click, { name: 'Declined' });
+      await settle(5);
+      assert.equal(globalText, '');
+      assert.deepEqual(bridgeCalls.at(-1), null);
+      assert.deepEqual(tabBadges.get(101), { text: '5', color: '#ffba00', textColor: '#0b0903' }, 'restores count badge');
+      assert.deepEqual(tabBadges.get(102), { text: '', color: '#ffba00', textColor: '#0b0903' }, 'restores clean-scan badge');
+    } finally {
+      globalThis.impeccableBadges = prevBridge;
+      Object.assign(chrome.action, prevAction);
+      chrome.tabs.query = prevQuery;
     }
   });
 
@@ -3791,8 +5253,9 @@ describe('walk worker', () => {
   });
 
   // A field the page helper filled (typeInto, through evaluate) is said at the end too, by the name another element gives
-  // it (aria-labelledby) where it has no label of its own (Greptile on #1960). fieldName runs here as the page would run it.
-  it('says at its end a field the page helper filled, by the name another element gives it', async () => {
+  // it (aria-labelledby) where it has no label of its own (Greptile on #1960), and one it refused as a secret is not.
+  // fieldName runs here as the page would run it.
+  for (const [answer, left, more] of [[{ typed: 'tomorrow' }, ['Delivery date'], false], [{ blocked: 'secret' }, undefined, undefined]]) it(`says at its end a field the page helper ${answer.typed ? 'filled, by the name another element gives it' : 'refused, as none'}`, async () => {
     const { ops, current, rearm, dispatch, command } = await walked();
     await ops.close().catch(() => undefined);
     rearm();
@@ -3806,16 +5269,82 @@ describe('walk worker', () => {
     const field = { localName: 'input', shadowRoot: null, labels: [], getAttribute: (name) => (name === 'aria-labelledby' ? 'when' : null), ownerDocument: { getElementById: (id) => (id === 'when' ? label : null) } };
     answers['Runtime.evaluate'] = (params) => {
       if (/function fieldName/.test(params.expression)) return { result: { value: vm.runInNewContext(params.expression, { document: { activeElement: field, body: {} } }) } };
-      if (/typeInto/.test(params.expression)) return { result: { value: { typed: 'tomorrow' } } };
+      if (/typeInto/.test(params.expression)) return { result: { value: answer } };
       return was(params);
     };
     try {
       await ops.evaluate({ helper: 'typeInto', args: ['When', 'tomorrow', false] });
       await command('stop');
       await settle(20);
-      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', ['Delivery date'], false]);
+      assert.deepEqual([current().state, current().left, current().leftMore], ['stopped', left, more]);
     } finally {
       answers['Runtime.evaluate'] = was;
+    }
+  });
+
+  // A rich-text editor keeps its field in a frame (TinyMCE's srcdoc body, whose origin Chrome names `://`): with no field
+  // in the top document, the page helper runs in a frame the top document can read, never in one on another origin, a
+  // sandboxed one or one drawn scaled, and its boxes come back in the top viewport. The script that types checks its
+  // access itself (the frame may have moved to another origin since), and a pause while its world is made types nothing.
+  // Catches a type step that finds nothing in a frame, so its keys never go anywhere.
+  it('fills a field in a frame the page can read when the top document has none, never one on another origin', async () => {
+    const { ops, rearm, dispatch, command } = await walked();
+    await ops.close().catch(() => undefined);
+    rearm();
+    dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+    await ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    page.seen = {};
+    const kept = { tree: answers['Page.getFrameTree'], world: answers['Page.createIsolatedWorld'], evaluate: answers['Runtime.evaluate'], box: answers['DOM.getBoxModel'], resolve: answers['DOM.resolveNode'], call: answers['Runtime.callFunctionOn'] };
+    const owners = { ads: 6, sandboxed: 7, editor: 8, scaled: 9 };
+    // The editor drawn as laid out (300 by 150); the scaled frame at half that size.
+    const boxes = { 8: [20, 300, 320, 300, 320, 450, 20, 450], 9: [20, 500, 170, 500, 170, 575, 20, 575] };
+    const tried = [];
+    const typedIn = [];
+    let held = null;
+    Object.assign(answers, {
+      'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/', securityOrigin: 'http://localhost:3000' }, childFrames: [{ frame: { id: 'ads', url: 'https://ads.example/' } }, { frame: { id: 'sandboxed', url: 'about:srcdoc', securityOrigin: '://' } }, { frame: { id: 'scaled', url: 'about:srcdoc', securityOrigin: '://' } }, { frame: { id: 'editor', url: 'about:srcdoc', securityOrigin: '://' } }] } }),
+      'Page.createIsolatedWorld': (params) => {
+        if (!owners[params.frameId]) return kept.world(params);
+        tried.push(params.frameId);
+        const world = { executionContextId: 30 + owners[params.frameId] };
+        return held ? new Promise((resolve) => { held = () => resolve(world); }) : world;
+      },
+      'DOM.getFrameOwner': ({ frameId }) => ({ backendNodeId: owners[frameId] }),
+      'DOM.resolveNode': ({ backendNodeId }) => ({ object: { objectId: `frame-${backendNodeId}` } }),
+      // Only the editor's and the scaled frame's documents are readable from the top: the others are another origin's.
+      'Runtime.callFunctionOn': ({ objectId }) => ({ result: { value: [`frame-${owners.editor}`, `frame-${owners.scaled}`].includes(objectId) ? [300, 150] : null } }),
+      'DOM.getBoxModel': ({ backendNodeId }) => ({ model: { content: boxes[backendNodeId] ?? [0, 0, 1, 0, 1, 1, 0, 1] } }),
+      'Runtime.evaluate': (params) => {
+        if (!/function typeInto/.test(params.expression)) return kept.evaluate(params);
+        if (params.contextId > 30) typedIn.push(params);
+        return { result: { value: params.contextId === 30 + owners.editor ? { typed: 'hello there', target: { x: 8, y: 8, width: 280, height: 100 }, point: { x: 20, y: 58 }, view: { width: 300, height: 150 } } : null } };
+      },
+    });
+    try {
+      const filled = await ops.evaluate({ helper: 'typeInto', args: ['editor', 'hello there', true] });
+      assert.deepEqual(filled.value, { typed: 'hello there', target: { x: 28, y: 308, width: 280, height: 100 }, point: { x: 40, y: 358 } });
+      assert.deepEqual(tried, ['editor'], 'never run in a frame the top document cannot read, nor one drawn scaled');
+      // Run as the frame would run it once it is on another origin: nothing of its document is touched.
+      let read = 0;
+      const moved = { parent: { get document() { throw new Error('Blocked a frame from accessing a cross-origin frame.'); } }, document: { get activeElement() { read += 1; return null; }, querySelectorAll: () => { read += 1; return []; } } };
+      assert.equal(vm.runInNewContext(typedIn.at(-1).expression, moved), null);
+      assert.equal(read, 0, 'the helper never runs in a frame on another origin');
+      // Paused while the editor's world is made: the helper never runs there.
+      tried.length = 0;
+      typedIn.length = 0;
+      held = true;
+      const filling = ops.evaluate({ helper: 'typeInto', args: ['editor', 'hello there', true] });
+      for (let turn = 0; turn < 50 && held === true; turn++) await settle(1);
+      assert.equal(typeof held, 'function', 'the editor\'s world is being made');
+      await command('pause');
+      held();
+      await settle(20);
+      assert.deepEqual(typedIn, [], 'nothing typed while paused');
+      await command('resume');
+      await Promise.race([filling.catch(() => undefined), settle(200)]);
+    } finally {
+      Object.assign(answers, { 'Page.getFrameTree': kept.tree, 'Page.createIsolatedWorld': kept.world, 'Runtime.evaluate': kept.evaluate, 'DOM.getBoxModel': kept.box, 'DOM.resolveNode': kept.resolve, 'Runtime.callFunctionOn': kept.call });
+      delete answers['DOM.getFrameOwner'];
     }
   });
 
@@ -3842,9 +5371,15 @@ describe('walk worker', () => {
       // A type Chrome doesn't know is a text field to it (el.type 'text'), and is named (Greptile on #1960).
       focused = { ...control('input', 'text', 'Coupon'), getAttribute: (name) => (name === 'aria-label' ? 'Coupon' : name === 'type' ? 'coupon' : null) };
       await ops.keyboard({ action: 'press', key: 'x' });
+      // A frame's body: the field where it is editable (a rich-text editor's), nothing where it is not.
+      const frameOf = (body) => ({ ...control('iframe', undefined, null), contentDocument: { activeElement: body, body } });
+      focused = frameOf({ ...control('body', undefined, 'Story'), isContentEditable: false });
+      await ops.keyboard({ action: 'press', key: 'x' });
+      focused = frameOf({ ...control('body', undefined, 'Editor'), isContentEditable: true });
+      await ops.keyboard({ action: 'press', key: 'x' });
       await command('stop');
       await settle(20);
-      assert.deepEqual([current().state, current().left], ['stopped', ['Note', 'Coupon']]);
+      assert.deepEqual([current().state, current().left], ['stopped', ['Note', 'Coupon', 'Editor']]);
     } finally {
       answers['Runtime.evaluate'] = was;
     }
@@ -4001,6 +5536,47 @@ describe('walk worker', () => {
       await fresh();
     }
   });
+
+  it('clears a stale per-tab ask badge on restart even when get-state already tracked the tab without refreshing its badge', async () => {
+    const prevBridge = globalThis.impeccableBadges;
+    const prevAction = { ...chrome.action };
+    const prevQuery = chrome.tabs.query;
+    const tabBadges = new Map([[201, '!'], [202, '3'], [203, '!']]);
+    let globalText = '!';
+    const refreshed = new Set([202]);
+    // Tab 201 was tracked via get-state (hasTab=false, hasBadgedTab=false); tab 202 was refreshed in this worker;
+    // tab 203 gets scanned while getBadgeText is in flight so cleanup must not clobber the fresh count.
+    globalThis.impeccableBadges = {
+      setAsk() {},
+      hasTab(id) { return refreshed.has(id); },
+      hasBadgedTab(id) { return refreshed.has(id); },
+    };
+    chrome.tabs.query = async () => [{ id: 201 }, { id: 202 }, { id: 203 }];
+    chrome.action.getBadgeText = async ({ tabId } = {}) => {
+      if (tabId === 203) {
+        refreshed.add(203);
+        tabBadges.set(203, '4');
+        return '!';
+      }
+      return typeof tabId === 'number' ? (tabBadges.get(tabId) ?? '') : globalText;
+    };
+    chrome.action.setBadgeText = async ({ text, tabId }) => {
+      if (typeof tabId === 'number') tabBadges.set(tabId, text);
+      else globalText = text;
+    };
+    try {
+      await import('../extension/walks/toolbar.js?stale-cleanup-test=1');
+      await settle(15);
+      assert.equal(globalText, '', 'clears stale global ask badge');
+      assert.equal(tabBadges.get(201), '', 'clears stale per-tab ask badge on get-state-only tab');
+      assert.equal(tabBadges.get(202), '3', 'leaves refreshed scan badge intact');
+      assert.equal(tabBadges.get(203), '4', 'does not clobber a scan badge written while cleanup was awaiting');
+    } finally {
+      globalThis.impeccableBadges = prevBridge;
+      Object.assign(chrome.action, prevAction);
+      chrome.tabs.query = prevQuery;
+    }
+  });
 });
 
 // The badge's own script, on a stand-in page: the glow on a walk of the person's own tab, and when it goes.
@@ -4120,6 +5696,14 @@ describe('walk glow', () => {
     const [plain, signIn] = [view('paused'), view('paused', { held: 'sign-in' })].map((one) => badgeState(one));
     assert.notEqual(signIn.resume, plain.resume);
     assert.equal(signIn.go, plain.go);
+    assert.equal(signIn.signIn, true);
+    assert.equal(plain.signIn, undefined);
+    assert.match(signIn.title, /sign-in/i);
+    assert.match(signIn.sub, /I’ve signed in/);
+    const at = await page();
+    at.api.set({ ...signIn, fit: { w: 1200, h: 800 } });
+    assert.equal(at.host().dataset.signin, 'yes');
+    assert.equal(at.host().style.top, '18px');
   });
 });
 
@@ -4160,7 +5744,7 @@ describe('extension install warnings', () => {
   const hosts = (manifest) => [...(manifest.host_permissions ?? []), ...(manifest.content_scripts ?? []).flatMap((entry) => entry.matches)];
 
   const GAINED = ['debugger', 'downloads', 'tabGroups', 'tabs'];
-  for (const [label, manifest, account] of [['loaded unpacked', MANIFEST, ['nativeMessaging', 'notifications']], ['the store build', storeManifest(MANIFEST), ['nativeMessaging', 'notifications']]]) {
+  for (const [label, manifest, account] of [['loaded unpacked', MANIFEST, ['nativeMessaging']], ['the store build', storeManifest(MANIFEST), ['nativeMessaging']]]) {
     it(`asks for no warning 1.4.0 did not but walks': ${label}`, () => {
       assert.deepEqual(warned(manifest), [...warned(PUBLISHED), ...GAINED, ...account].sort());
       // 1.4.0 has every site, so any content script's pages are already in its warning.

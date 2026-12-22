@@ -100,7 +100,7 @@ fn value_has_hook_marker(v: &Value) -> bool {
     }
 }
 
-fn hook_enabled_at(root: &str, env: &Env) -> bool {
+pub fn hook_enabled_at(root: &str, env: &Env) -> bool {
     if truthy_env(env, "IMPECCABLE_HOOK_DISABLED") {
         return false;
     }
@@ -125,6 +125,179 @@ fn is_native(platform: Option<&str>) -> bool {
     matches!(platform, Some("ios") | Some("android") | Some("adaptive"))
 }
 
+fn optional_claude_config_dir(cwd: &str, env: &Env) -> Option<String> {
+    if let Some(dir) = env_nonempty(env, "CLAUDE_CONFIG_DIR") {
+        return Some(jsp::resolve(cwd, &[dir]));
+    }
+    let home = crate::util::homedir(env);
+    if home.is_empty() {
+        return None;
+    }
+    Some(jsp::join(&[&home, ".claude"]))
+}
+
+fn is_impeccable_plugin_key(key: &str) -> bool {
+    key == "impeccable" || key.starts_with("impeccable@")
+}
+
+fn plugin_launcher_exists(plugin_root: &str) -> bool {
+    let posix = jsp::join(&[plugin_root, "skills", "impeccable", "scripts", "impeccable"]);
+    if cfg!(windows) {
+        let cmd = jsp::join(&[plugin_root, "skills", "impeccable", "scripts", "impeccable.cmd"]);
+        exists(&cmd) || exists(&posix)
+    } else {
+        exists(&posix)
+    }
+}
+
+fn plugin_root_has_design_hook(plugin_root: &str) -> bool {
+    if !plugin_launcher_exists(plugin_root) {
+        return false;
+    }
+    let manifest = jsp::join(&[plugin_root, "hooks", "hooks.json"]);
+    read_json(&manifest)
+        .and_then(|raw| crate::hook_markers::active_manifest_hook_subtree(&raw))
+        .is_some_and(|hooks| crate::staleness::js_truthy(&hooks) && value_has_hook_marker(&hooks))
+}
+
+fn plugin_root_from_skill_dir(skill_dir: &str) -> Option<String> {
+    let skills_dir = jsp::dirname(skill_dir);
+    if jsp::basename(&skills_dir) != "skills" {
+        return None;
+    }
+    let root = jsp::dirname(&skills_dir);
+    (root != skills_dir).then_some(root)
+}
+
+fn same_resolved_path(a: &str, b: &str) -> bool {
+    let ra = jsp::resolve(a, &[]);
+    let rb = jsp::resolve(b, &[]);
+    if cfg!(windows) {
+        ra.eq_ignore_ascii_case(&rb)
+    } else {
+        ra == rb
+    }
+}
+
+fn installed_plugin_entry_matches(entry: &Value, roots: &[String]) -> bool {
+    let Some(obj) = entry.as_object() else { return false };
+    let scope = obj.get("scope").and_then(Value::as_str).unwrap_or("");
+    if matches!(scope, "project" | "local") {
+        let Some(project_path) = obj.get("projectPath").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        if !roots.iter().any(|r| same_resolved_path(r, project_path)) {
+            return false;
+        }
+    }
+    obj.get("installPath")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .is_some_and(plugin_root_has_design_hook)
+}
+
+fn plugin_cache_has_design_hook(claude_dir: &str, key: &str) -> bool {
+    let Some((name, marketplace)) = key.split_once('@') else { return false };
+    let safe = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains('/') && !s.contains('\\');
+    if !safe(name) || !safe(marketplace) {
+        return false;
+    }
+    let base = jsp::join(&[claude_dir, "plugins", "cache", marketplace, name]);
+    if plugin_root_has_design_hook(&base) {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(&base) else { return false };
+    for entry in entries.flatten().take(16) {
+        let path = entry.path();
+        if path.is_dir() && plugin_root_has_design_hook(&path.to_string_lossy()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether an Impeccable Claude Code plugin (e.g. `impeccable@impeccable`) is
+/// enabled in project or user `enabledPlugins` settings and backed by a plugin
+/// `hooks/hooks.json` carrying a live Impeccable launcher design hook whose
+/// launcher exists on disk (#2137).
+///
+/// Higher-precedence settings (`settings.local.json` over `settings.json`,
+/// project over user) override lower-precedence ones, and `disableAllHooks: true`
+/// disables plugin hooks too. When `scan_cache` is false (boot/`context`), only
+/// bounded direct file reads run (`skill_dir` and `installed_plugins.json`),
+/// with zero directory walks; `doctor` and `hooks status`/`on` pass `true` to
+/// also probe `plugins/cache/<marketplace>/<plugin>` when `installed_plugins.json`
+/// is absent.
+pub fn claude_plugin_hook_active(
+    roots: &[String],
+    cwd: &str,
+    env: &Env,
+    skill_dir: Option<&str>,
+    scan_cache: bool,
+) -> bool {
+    let claude_dir = optional_claude_config_dir(cwd, env);
+    let mut settings_files: Vec<String> = Vec::new();
+    if let Some(dir) = &claude_dir {
+        settings_files.push(jsp::join(&[dir, "settings.json"]));
+        settings_files.push(jsp::join(&[dir, "settings.local.json"]));
+    }
+    for root in roots.iter().rev() {
+        settings_files.push(jsp::join(&[root, ".claude", "settings.json"]));
+        settings_files.push(jsp::join(&[root, ".claude", "settings.local.json"]));
+    }
+    let mut states: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut disable_all_hooks = false;
+    for path in &settings_files {
+        let Some(raw) = read_json(path) else { continue };
+        if let Some(b) = raw.get("disableAllHooks").and_then(Value::as_bool) {
+            disable_all_hooks = b;
+        }
+        if let Some(enabled) = raw.get("enabledPlugins").and_then(Value::as_object) {
+            for (key, val) in enabled {
+                if is_impeccable_plugin_key(key) {
+                    if let Some(b) = val.as_bool() {
+                        states.insert(key.clone(), b);
+                    }
+                }
+            }
+        }
+    }
+    if disable_all_hooks {
+        return false;
+    }
+    let enabled_keys: Vec<String> = states
+        .into_iter()
+        .filter_map(|(k, v)| v.then_some(k))
+        .collect();
+    if enabled_keys.is_empty() {
+        return false;
+    }
+    if skill_dir
+        .and_then(plugin_root_from_skill_dir)
+        .is_some_and(|root| plugin_root_has_design_hook(&root))
+    {
+        return true;
+    }
+    let Some(dir) = claude_dir else { return false };
+    if let Some(raw) = read_json(&jsp::join(&[&dir, "plugins", "installed_plugins.json"])) {
+        let plugins_map = raw.get("plugins").and_then(Value::as_object).or_else(|| raw.as_object());
+        if let Some(plugins) = plugins_map {
+            for key in &enabled_keys {
+                let Some(entry) = plugins.get(key) else { continue };
+                let matched = match entry {
+                    Value::Array(items) => items.iter().any(|item| installed_plugin_entry_matches(item, roots)),
+                    Value::Object(_) => installed_plugin_entry_matches(entry, roots),
+                    _ => false,
+                };
+                if matched {
+                    return true;
+                }
+            }
+        }
+    }
+    scan_cache && enabled_keys.iter().any(|key| plugin_cache_has_design_hook(&dir, key))
+}
+
 /// JS: automaticHookMode(ctx)
 pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> &'static str {
     if is_native(ctx.platform.as_deref()) {
@@ -139,21 +312,40 @@ pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider)
         let home = crate::hermes::hermes_global_home(env, cwd, &crate::util::homedir(env));
         return if crate::hermes::plugin_enabled(&home) { "stop" } else { "none" };
     }
+    // Pi runs the hook from an extension, at turn end. A loaded extension
+    // names its session to the shells Pi starts, beside the id Pi's shell
+    // tools export there, so one that is installed but disabled, or not
+    // loaded yet, keeps the manual detector fallback.
+    if provider.id == "pi" {
+        let loaded = env_nonempty(env, crate::pi::HOOK_SESSION_ENV);
+        return if loaded.is_some() && loaded == env_nonempty(env, "PI_SESSION_ID") { "stop" } else { "none" };
+    }
+    // DeepSeek Harness does the same from a bundle the profile loads (#1663).
+    if provider.id == "dsh" {
+        let home = crate::dsh::dsh_home(env, cwd, &crate::util::homedir(env));
+        return if crate::dsh::plugin_enabled(&home) { "stop" } else { "none" };
+    }
     // Gemini's manifest carries only the session and build-completion hooks,
     // no detector pass, so it never counts as automatic coverage.
     if provider.id == "gemini" {
         return "none";
     }
+    let roots = hook_manifest_search_roots(ctx, cwd, env);
+    if matches!(provider.id.as_str(), "claude-code" | "source")
+        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref(), false)
+    {
+        return "stop";
+    }
     let manifests = hook_manifests_for(&provider.id);
-    for root in hook_manifest_search_roots(ctx, cwd, env) {
+    for root in &roots {
         // A manifest can live above the resolved product. Honor the hook
         // lifecycle config beside that manifest before treating it as active
         // coverage (#710).
-        if !hook_enabled_at(&root, env) {
+        if !hook_enabled_at(root, env) {
             continue;
         }
         for rel in manifests {
-            if let Some(raw) = read_json(&jsp::join(&[&root, rel])) {
+            if let Some(raw) = read_json(&jsp::join(&[root, rel])) {
                 if let Some(h) = crate::hook_markers::active_manifest_hook_subtree(&raw) {
                     if crate::staleness::js_truthy(&h) && value_has_hook_marker(&h) {
                         return if STOP_REVIEW_PROVIDERS.contains(&provider.id.as_str()) { "stop" } else { "per-edit" };
@@ -186,12 +378,15 @@ pub fn automatic_hook_mode(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider)
 /// Git repository. A linked worktree nested in its own main checkout (Claude
 /// Code's `.claude/worktrees/<name>`) does not stop the walk, so it still finds
 /// the checkout's manifest (#1016); any other `.git` does.
-fn hook_manifest_search_roots(ctx: &Ctx, cwd: &str, env: &Env) -> Vec<String> {
+/// Walk up from `dir` to its enclosing git boundary (without crossing `$HOME`)
+/// to locate project-scoped harness settings and hook caches.
+pub fn hook_search_roots_for_dir(dir: &str, env: &Env) -> Vec<String> {
     let mut roots: Vec<String> = Vec::new();
-    let mut current = jsp::resolve(if ctx.project_root.is_empty() { cwd } else { &ctx.project_root }, &[]);
-    let home = jsp::resolve(&crate::util::homedir(env), &[]);
+    let mut current = jsp::resolve(dir, &[]);
+    let home_raw = crate::util::homedir(env);
+    let home = if home_raw.is_empty() { String::new() } else { jsp::resolve(&home_raw, &[]) };
     loop {
-        if current == home {
+        if !home.is_empty() && current == home {
             break;
         }
         if !roots.contains(&current) {
@@ -210,6 +405,11 @@ fn hook_manifest_search_roots(ctx: &Ctx, cwd: &str, env: &Env) -> Vec<String> {
         current = parent;
     }
     roots
+}
+
+fn hook_manifest_search_roots(ctx: &Ctx, cwd: &str, env: &Env) -> Vec<String> {
+    let start = if ctx.project_root.is_empty() { cwd } else { &ctx.project_root };
+    hook_search_roots_for_dir(start, env)
 }
 
 fn read_build_path_at(root: &str) -> Option<(String, String)> {
@@ -286,7 +486,7 @@ fn read_polish_align_at(root: &str) -> Option<bool> {
     found
 }
 
-/// Whether `polish` should run `measure align` + `shot --view guides`.
+/// Whether `polish` should run `measure align` + `shot --view guides` (on by default).
 /// `IMPECCABLE_POLISH_ALIGN` in env overrides project/repo/user config;
 /// within a root `config.local.json` overrides `config.json`.
 fn polish_align_enabled(ctx: &Ctx, cwd: &str, env: &Env) -> bool {
@@ -316,7 +516,7 @@ fn polish_align_enabled(ctx: &Ctx, cwd: &str, env: &Env) -> bool {
             }
         }
     }
-    false
+    true
 }
 
 fn append_instruments_directive(parts: &mut Parts, ctx: &Ctx, cwd: &str, env: &Env) {
@@ -359,34 +559,52 @@ fn append_seeded_world_directive(parts: &mut Parts, ctx: &Ctx) {
 
 const HOOK_EVIDENCE_WINDOW_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
 
+/// Whether `cache_path` holds a hook session updated within the last 7 days.
+pub fn hook_cache_has_recent_session(cache_path: &str) -> bool {
+    let now = now_ms();
+    read_json(cache_path).is_some_and(|cache| {
+        cache.get("sessions").and_then(Value::as_object).is_some_and(|sessions| sessions.values().any(|session| {
+            session.get("updatedAt").and_then(Value::as_f64).is_some_and(|at| now - at <= HOOK_EVIDENCE_WINDOW_MS)
+        }))
+    })
+}
+
 /// A plugin or app-bundled hook leaves no manifest in reach, but every hook era
 /// records its sessions in `.impeccable/hook.cache.json`: a session updated in the
 /// last 7 days counts as an installed hook, a removed one included (#1392).
 /// The first root is the active project, whose own config turns the hook off
 /// for it even when an enclosing root's cache is recent.
-fn hook_ran_recently(roots: &[String], env: &Env) -> bool {
-    let now = now_ms();
+pub fn hook_ran_recently(roots: &[String], env: &Env) -> bool {
     roots.first().is_some_and(|active| hook_enabled_at(active, env)) && roots.iter().any(|root| {
         hook_enabled_at(root, env)
-            && read_json(&jsp::join(&[root, ".impeccable", "hook.cache.json"])).is_some_and(|cache| {
-                cache.get("sessions").and_then(Value::as_object).is_some_and(|sessions| sessions.values().any(|session| {
-                    session.get("updatedAt").and_then(Value::as_f64).is_some_and(|at| now - at <= HOOK_EVIDENCE_WINDOW_MS)
-                }))
-            })
+            && hook_cache_has_recent_session(&jsp::join(&[root, ".impeccable", "hook.cache.json"]))
     })
 }
 
 fn current_hook_wiring(ctx: &Ctx, cwd: &str, env: &Env, provider: &Provider) -> bool {
+    let roots = hook_manifest_search_roots(ctx, cwd, env);
+    let active_enabled = roots.first().is_some_and(|active| hook_enabled_at(active, env));
     let provider_dir = match provider.id.as_str() {
         "claude-code" => ".claude", "codex" | "agents" => ".agents",
         "cursor" => ".cursor", "github" => ".github",
-        // A plugin install resolves to `source`, so its hook shows only in the cache.
-        "source" => return hook_ran_recently(&hook_manifest_search_roots(ctx, cwd, env), env),
+        // A plugin install resolves to `source`: recognize an enabled Claude Code
+        // plugin with a live `hooks/hooks.json` immediately, before any cache exists (#2137),
+        // and keep recent cache evidence as fallback (#1392).
+        "source" => {
+            return active_enabled
+                && (claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref(), false)
+                    || hook_ran_recently(&roots, env));
+        }
         _ => return automatic_hook_mode(ctx, cwd, env, provider) != "none",
     };
+    if provider.id == "claude-code"
+        && active_enabled
+        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref(), false)
+    {
+        return true;
+    }
     let target = crate::hook_wiring::HOOK_MANIFEST_TARGETS.iter().find(|t| t.provider == provider_dir).unwrap();
     let expected = (target.manifest)();
-    let roots = hook_manifest_search_roots(ctx, cwd, env);
     automatic_hook_mode(ctx, cwd, env, provider) != "none" &&
         (roots.iter().any(|root|
             hook_enabled_at(root, env) && hook_manifests_for(&provider.id).iter().any(|rel|
@@ -652,7 +870,9 @@ pub fn check_hook_not_installed(ctx: &Ctx, cwd: &str, env: &Env, provider: &Prov
             .map(|hooks| crate::staleness::js_truthy(&hooks) && crate::hook_markers::value_has_impeccable_hook_marker(&hooks))
             .unwrap_or(false)
     });
-    if installed || hook_ran_recently(&roots, env) {
+    let plugin_active = provider.id == "claude-code"
+        && claude_plugin_hook_active(&roots, cwd, env, provider.skill_dir.as_deref(), false);
+    if installed || plugin_active || hook_ran_recently(&roots, env) {
         return vec![];
     }
     // `hooks on` writes a manifest only beside a skill folder in the directory
@@ -988,6 +1208,8 @@ struct LatestSkill {
     version: String,
     via_beta: bool,
     quiet: Option<String>,
+    /// `minVersions`: the oldest version each gated feature still runs on.
+    min_versions: Option<Map<String, Value>>,
 }
 
 fn fetch_latest_skill_version(env: &Env, channel: crate::channel::Channel) -> Option<LatestSkill> {
@@ -1010,7 +1232,8 @@ fn fetch_latest_skill_version(env: &Env, channel: crate::channel::Channel) -> Op
     let version = crate::channel::version_field(&data, channel)?;
     let via_beta = channel == crate::channel::Channel::Beta && data.get("beta").and_then(|v| v.as_str()) == Some(version.as_str());
     let quiet = data.get("quiet").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_string);
-    Some(LatestSkill { version, via_beta, quiet })
+    let min_versions = data.get("minVersions").and_then(|v| v.as_object()).cloned();
+    Some(LatestSkill { version, via_beta, quiet, min_versions })
 }
 
 /// The beta channel's own update cache, beside the stable one: `update-check.json`
@@ -1116,6 +1339,54 @@ fn build_update_directive(local: &str, latest: &str, cmd: &str) -> String {
     )
 }
 
+/// What the boot says about a newer release: a soft note at the end, or, when the
+/// install is below World Builder's minimum version, a stop at the top that keeps
+/// an old World Builder from picking the look for new work.
+pub enum UpdateDirective {
+    Available(String),
+    Required(String),
+}
+
+/// A feature gated by a minimum version. The server names each feature's
+/// oldest supported version in `/api/version`'s `minVersions` (for example
+/// `{"world-builder": "4.11.0"}`); below it, the feature refuses to run and the
+/// agent asks to update. A feature with no entry is never gated. See
+/// "Feature minimum versions" in CLAUDE.md.
+pub const WORLD_BUILDER: &str = "world-builder";
+
+/// The minimum the server set for `feature`, from the update cache.
+fn feature_min<'a>(cache: &'a Map<String, Value>, feature: &str) -> Option<&'a str> {
+    cache.get("minVersions")?.get(feature)?.as_str().filter(|v| !v.is_empty())
+}
+
+/// The update question and what to do after it, shared by the boot stop and
+/// `concept-seed`'s refusal.
+fn update_stop_steps(local: &str, latest: &str, cmd: &str) -> String {
+    format!(
+        "\"Your Impeccable is out of date: you have {local}, and the newest is {latest}. World Builder picks the look for new pages, and you'll get the most out of it on the newest version. Should I update it now? When it's done, start a new chat and ask me again.\"\n  \
+If they agree, run `{cmd}` with stdin closed (`< /dev/null` in sh, `< NUL` in Windows cmd, a leading `$null |` in PowerShell). If its output says `Linked skills found`, this install is linked to a source checkout and was not updated: say \"Your Impeccable is linked to a source checkout, so I can't update it from here. Update that checkout (for example `git submodule update --remote`), then start a new chat and ask again.\" and stop. Otherwise, if it succeeds, say \"Impeccable is now on {latest}. Start a new chat and ask again so the new version loads.\" and stop. If it fails, say \"I couldn't update Impeccable from here. Run `{cmd}` in your terminal, then start a new chat and ask again.\" and stop.\n  \
+If they decline, say World Builder stays off until they update, and offer to work on their existing pages instead."
+    )
+}
+
+fn build_update_required_directive(local: &str, latest: &str, cmd: &str) -> String {
+    format!(
+        "UPDATE_REQUIRED_FOR_WORLD_BUILDER: Impeccable here is v{local} and the newest is v{latest}, too old for World Builder. Decide this first, before any other step: will this request create or redesign a page, screen, site, surface or visual world (new design work, which uses World Builder)?\n\
+- If yes: stop. Do not ask any other question, read reference files, run concept-seed, or write files. Your whole reply is this message, as written, with nothing before or after it and no mention of these instructions; then end your turn:\n  {}\n\
+- If no (audit, critique, polish, or a fix to existing code): carry on with the task, and end your reply with: \"Your Impeccable is out of date ({local}; the newest is {latest}). Run `{cmd}` when you have a minute, then start a new chat.\"",
+        update_stop_steps(local, latest, cmd)
+    )
+}
+
+/// `concept-seed`'s refusal below World Builder's minimum: the round is new
+/// design work by definition, so there is no decision step.
+fn build_world_builder_refusal(local: &str, latest: &str, cmd: &str) -> String {
+    format!(
+        "UPDATE_REQUIRED_FOR_WORLD_BUILDER: World Builder does not run on Impeccable v{local}; the newest is v{latest}. No roll was made. Do not continue this round, ask any other question, read reference files, or write files. Your whole reply is this message, as written, with nothing before or after it and no mention of these instructions; then end your turn:\n  {}\n",
+        update_stop_steps(local, latest, cmd)
+    )
+}
+
 fn update_check_disabled_by_config(cwd: &str) -> bool {
     let mut value: Option<bool> = None;
     for name in ["config.json", "config.local.json"] {
@@ -1129,7 +1400,7 @@ fn update_check_disabled_by_config(cwd: &str) -> bool {
 }
 
 /// JS: computeUpdateDirective()
-pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Option<String> {
+pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Option<UpdateDirective> {
     // A telemetry opt-out keeps the update check: opting out costs nothing.
     if env.get("IMPECCABLE_NO_UPDATE_CHECK").map(|v| !v.is_empty()).unwrap_or(false) || crate::telemetry::offline(env) {
         return None;
@@ -1150,7 +1421,7 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Op
     if last_check == 0.0 || now - last_check > CHECK_INTERVAL_MS {
         let latest = fetch_latest_skill_version(env, channel);
         cache.insert("lastCheck".into(), Value::from(now as i64));
-        if let Some(LatestSkill { version: l, via_beta, quiet }) = latest {
+        if let Some(LatestSkill { version: l, via_beta, quiet, min_versions }) = latest {
             if !l.is_empty() {
                 cache.insert("latestVersion".into(), Value::String(l));
                 if beta {
@@ -1161,6 +1432,11 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Op
                     Some(q) => cache.insert("quietVersion".into(), Value::String(q)),
                     None => cache.remove("quietVersion"),
                 };
+                // Each feature's minimum, set on the server; also replaced by every answer.
+                match min_versions {
+                    Some(m) => cache.insert("minVersions".into(), Value::Object(m)),
+                    None => cache.remove("minVersions"),
+                };
             }
         }
         write_update_cache(&cache_path, &cache);
@@ -1169,10 +1445,18 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Op
     if latest.is_empty() || compare_semver(&latest, &local) <= 0 {
         return None;
     }
+    // Below World Builder's minimum: the stop repeats every session until the
+    // update lands, so it sets no notified mark, skips the weekly quiet period,
+    // and outranks a quiet promotion.
+    let below_min = feature_min(&cache, WORLD_BUILDER).is_some_and(|min| compare_semver(&local, min) < 0);
     // A quiet promotion: no notice for exactly that version, and no notified mark,
     // so a later notifying promote of the same or a newer version still announces.
-    if cache.get("quietVersion").and_then(|v| v.as_str()) == Some(latest.as_str()) {
+    if !below_min && cache.get("quietVersion").and_then(|v| v.as_str()) == Some(latest.as_str()) {
         return None;
+    }
+    let cmd = update_command(cwd, env, provider, &cache, beta);
+    if below_min {
+        return Some(UpdateDirective::Required(build_update_required_directive(&local, &latest, &cmd)));
     }
     let notified = cache.get("notifiedVersion").and_then(|v| v.as_str()).map(|s| s.to_string());
     let notified_at = cache.get("notifiedAt").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -1182,13 +1466,38 @@ pub fn compute_update_directive(cwd: &str, env: &Env, provider: &Provider) -> Op
     cache.insert("notifiedVersion".into(), Value::String(latest.clone()));
     cache.insert("notifiedAt".into(), Value::from(now as i64));
     write_update_cache(&cache_path, &cache);
+    Some(UpdateDirective::Available(build_update_directive(&local, &latest, &cmd)))
+}
+
+fn update_command(cwd: &str, env: &Env, provider: &Provider, cache: &Map<String, Value>, beta: bool) -> String {
     let via_beta = beta && cache.get("viaBeta").and_then(|v| v.as_bool()) == Some(true);
     let base = if via_beta { "npx impeccable@beta update" } else { "npx impeccable update" };
-    let cmd = match skill_install_scope(cwd, env, provider) {
+    match skill_install_scope(cwd, env, provider) {
         Some(scope) => format!("{base} {scope} --yes"),
         None => format!("{base} --yes"),
-    };
-    Some(build_update_directive(&local, &latest, &cmd))
+    }
+}
+
+/// `concept-seed`'s own gate, for an agent that skimmed past the boot's stop:
+/// the refusal text when this install is below World Builder's minimum. It reads
+/// the update cache the boot already refreshed and never makes a request, and it
+/// honours every switch that turns the update check off.
+pub fn world_builder_refusal(env: &Env, cwd: &str) -> Option<String> {
+    if env.get("IMPECCABLE_NO_UPDATE_CHECK").is_some_and(|v| !v.is_empty()) || crate::telemetry::offline(env) || update_check_disabled_by_config(cwd) {
+        return None;
+    }
+    let provider = crate::provider::detect(env, cwd);
+    let local = read_local_skill_version(&provider).filter(|v| !v.is_empty())?;
+    let beta = crate::channel::resolve(env) == crate::channel::Channel::Beta;
+    let cache_path = if beta { beta_cache_path(&update_cache_path(env)) } else { update_cache_path(env) };
+    let cache: Map<String, Value> = read_json(&cache_path).and_then(|v| v.as_object().cloned())?;
+    let min = feature_min(&cache, WORLD_BUILDER)?;
+    let latest = cache.get("latestVersion").and_then(|v| v.as_str())?;
+    // Nothing newer to install: refusing would strand the person.
+    if compare_semver(&local, min) >= 0 || compare_semver(latest, &local) <= 0 {
+        return None;
+    }
+    Some(build_world_builder_refusal(&local, latest, &update_command(cwd, env, &provider, &cache, beta)))
 }
 
 fn write_update_cache(path: &str, cache: &Map<String, Value>) {
@@ -1197,6 +1506,25 @@ fn write_update_cache(path: &str, cache: &Map<String, Value>) {
 }
 
 // ─── native refs ───────────────────────────────────────────────────────────
+
+/// The session's platform when it isn't plain web: why a native project is
+/// treated as web for a web target, or why an undeclared one is native, then
+/// the native platform references.
+fn append_platform(parts: &mut Parts, ctx: &Ctx, options: &TargetOptions, provider: &Provider) {
+    let inferred = ctx.inferred_platform.as_ref();
+    if ctx.platform.as_deref() == Some("web") && is_native(ctx.declared_platform.as_deref().or(inferred.map(|(p, _)| p.as_str()))) {
+        let source = match &ctx.declared_platform {
+            Some(p) => format!("PRODUCT.md's `## Platform` is `{}`", p),
+            None => format!("the project is `{}`", inferred.map(|(p, _)| p.as_str()).unwrap_or("")),
+        };
+        parts.push(format!("PLATFORM_TARGET_WEB: {}, but the target `{}` is web code, so this session treats it as `web`: the native platform reference is not loaded and commands take their web path, the detector included.", source, options.target_path.as_deref().unwrap_or("")));
+    } else if let Some((p, reasons)) = inferred {
+        parts.push(format!("PLATFORM_INFERRED: No valid `## Platform` is set in PRODUCT.md, and the project carries {}, so this session treats it as `{}`: the native platform reference is loaded and commands take their native path. If that's wrong, write `## Platform` in PRODUCT.md.", reasons.join(" and "), p));
+    }
+    for (name, path, content) in load_native_platform_references(ctx.platform.as_deref(), &provider) {
+        parts.doc(format!("# NATIVE PLATFORM REFERENCE: {} (reference/{}.md)", name.to_uppercase(), name), &path, &content);
+    }
+}
 
 fn load_native_platform_references(platform: Option<&str>, provider: &Provider) -> Vec<(String, String, String)> {
     let names: Vec<&str> = match platform {
@@ -1291,7 +1619,13 @@ pub fn run_with_hook_repair(
             io.out(&format!("{}\n", notices.join(" ")));
         }
     }
-    let update_directive = compute_update_directive(&cwd, &env, &provider);
+    // The stop goes first so the agent reads it before any other directive; the
+    // soft note keeps its place at the end.
+    let (update_required, update_directive) = match compute_update_directive(&cwd, &env, &provider) {
+        Some(UpdateDirective::Required(t)) => (Some(t), None),
+        Some(UpdateDirective::Available(t)) => (None, Some(t)),
+        None => (None, None),
+    };
     let cmd = &provider.command;
     let command = explicit_command(args);
 
@@ -1308,7 +1642,7 @@ pub fn run_with_hook_repair(
         } else {
             format!("NO_PRODUCT_MD: No PRODUCT.md or visual authority found. For `init`, `teach`, `shape`, or any new build or redesign, complete reference/init.md with the user (or label explicit-brief assumptions if no answer mechanism exists) to write PRODUCT.md first (product truth only; never DESIGN.md), then use reference/new-work.md to establish the world and surface. Scoped fixes against existing code may proceed and suggest `{} init`.", cmd)
         };
-        let mut parts = Parts(vec![Part::Text(intro)]);
+        let mut parts = Parts(update_required.map(Part::Text).into_iter().chain([Part::Text(intro)]).collect());
         if ctx.has_design {
             append_design(&mut parts, &ctx, &provider, resolved_target_path.as_deref());
         }
@@ -1321,6 +1655,7 @@ pub fn run_with_hook_repair(
         if should_warn_missing_target(&ctx, target_provided, target_exists) {
             parts.push(build_missing_target_directive(&provider));
         }
+        append_platform(&mut parts, &ctx, &options, &provider);
         append_staleness_directive(&mut parts, &ctx, &options, &cwd, &env, &provider);
         if let Some(u) = update_directive {
             parts.push(u);
@@ -1329,7 +1664,7 @@ pub fn run_with_hook_repair(
         io.out(&parts.render());
         return 0;
     }
-    let mut parts = Parts::default();
+    let mut parts = Parts(update_required.map(Part::Text).into_iter().collect());
     append_product(&mut parts, &ctx);
     if ctx.has_design {
         append_design(&mut parts, &ctx, &provider, resolved_target_path.as_deref());
@@ -1350,17 +1685,13 @@ pub fn run_with_hook_repair(
             "WORLD_DISCOVERY_REQUIRED: PRODUCT.md exists, but no DESIGN.md or incumbent visual implementation was found. For a new build or redesign, load reference/new-work.md and establish the visual world with the user before developing the task concept. Scoped fixes to existing code do not need this flow.".to_string()
         });
     }
-    if ctx.platform != ctx.declared_platform {
-        parts.push(format!("PLATFORM_TARGET_WEB: PRODUCT.md's `## Platform` is `{}`, but the target `{}` is web code, so this session treats it as `web`: the native platform reference is not loaded and commands take their web path, the detector included.", ctx.declared_platform.as_deref().unwrap_or(""), options.target_path.as_deref().unwrap_or("")));
-    }
-    for (name, path, content) in load_native_platform_references(ctx.platform.as_deref(), &provider) {
-        parts.doc(format!("# NATIVE PLATFORM REFERENCE: {} (reference/{}.md)", name.to_uppercase(), name), &path, &content);
-    }
+    append_platform(&mut parts, &ctx, &options, &provider);
     append_staleness_directive(&mut parts, &ctx, &options, &cwd, &env, &provider);
-    if ctx.platform.is_none() {
+    if ctx.declared_platform.is_none() {
         if let Some(raw) = extract_section_value(ctx.product.as_deref(), "Platform") {
             if !raw.is_empty() {
-                parts.push(format!("WARNING: PRODUCT.md's `## Platform` value `{}` is not recognized; treating the project as `web`. Valid values are `web`, `ios`, `android`, or `adaptive` (cross-platform, ships both). If this project is native, fix the field (name the design language the app renders, not the toolchain) and surface it to the user.", raw));
+                let resolved = ctx.inferred_platform.as_ref().map(|(p, _)| format!("`{}` from its project markers", p)).unwrap_or_else(|| "`web`".to_string());
+                parts.push(format!("WARNING: PRODUCT.md's `## Platform` value `{}` is not recognized; treating the project as {}. Valid values are `web`, `ios`, `android`, or `adaptive` (cross-platform, ships both). If this project is native, fix the field (name the design language the app renders, not the toolchain) and surface it to the user.", raw, resolved));
             }
         }
     }
@@ -1500,11 +1831,32 @@ pub const HOW_WE_BUILD_ENV: &str = "IMPECCABLE_CONTEXT_HOW_WE_BUILD";
 const HOW_WE_BUILD_TOKENS: [(&str, &str); 2] =
     [("skiplayouts", "HOW_WE_BUILD: skip-layouts"), ("skipdirections", "HOW_WE_BUILD: skip-directions")];
 
+/// The How we build switches that only matter while Impeccable runs, and their lines. `context`
+/// prints the ones that are on, so they never go into another tool's user-level rule file or
+/// session hook. Session-wide switches (use, critique, loop) stay with the agents.
+/// The settings page's catalog (`impeccable switches --catalog`) reads these lines too.
+pub const CONTEXT_SWITCHES: [(&str, &str); 6] = [
+    ("taste", "Before UI work: taste.get with focus web, slides or motion (or impeccable taste --focus <kind>). Record the person's design calls with taste.note (or impeccable taste note)."),
+    ("wide", "New UI: show three or four quick directions that differ in idea, let the person pick, then build only that one."),
+    ("browser", "Before calling UI done, check it in a real browser at 1440 and 390 px wide."),
+    ("system", "Use DESIGN.md's tokens and components, not one-off colors, sizes or components."),
+    ("voice", "Write interface copy in the voice PRODUCT.md describes."),
+    ("a11y", "Keep UI at WCAG 2.2 AA: contrast, visible focus, keyboard use, labelled controls."),
+];
+
+/// The line for a context switch.
+pub fn context_switch_line(id: &str) -> Option<&'static str> {
+    CONTEXT_SWITCHES.iter().find(|(i, _)| *i == id).map(|(_, l)| *l)
+}
+
+/// Heads the How we build lines `context` prints.
+pub const HOW_WE_BUILD_RULES: &str = "HOW_WE_BUILD_RULES: the person's How we build choices for this work. Follow each one:";
+
 /// Printed with `PLAN:` alone. The skill's steps name only the decision page, and an agent that
 /// follows them never reads `loop.post`'s `round` field on its own (walked, REN-3035): this line
 /// sends it there. How to post lives in that field's description, which only a signed-in
 /// session with Loop is served.
-pub const LOOP_ROUND: &str = "LOOP_ROUND: with loop.post among your tools, a direction or layout round whose cards are all HTML sketches goes to Loop, not the decision page. Write the payload first, then follow the round field of loop.post in place of serve-question --start. Serve the decision page only when that field says to.";
+pub const LOOP_ROUND: &str = "LOOP_ROUND: with loop.post (or loop_post) among your tools, a direction or layout round with HTML sketches or generated comps goes to Loop and Studio, not the decision page: write the payload first, then follow the round field of loop.post in place of serve-question --start. Without loop.post but with artifact.create, publish finished sketches or comps as one multi-variant Studio artifact (pick votes) and share its URL instead of serve-question --start. Serve the decision page only when Loop and Studio cannot take the round.";
 
 /// The token printed when the person's Taste has settled (a distilled principle is served).
 pub const TASTE_SETTLED: &str = "TASTE_SETTLED";
@@ -1529,6 +1881,11 @@ fn append_account(parts: &mut Parts, env: &Env, focus: Option<&str>) {
         if on.contains(&id) {
             insert_before_documents(parts, token.to_string());
         }
+    }
+    let rules: Vec<&str> = CONTEXT_SWITCHES.iter().filter(|(id, _)| on.contains(id)).map(|(_, l)| *l).collect();
+    if !rules.is_empty() {
+        let lines: String = rules.iter().map(|l| format!("\n- {l}")).collect();
+        insert_before_documents(parts, format!("{HOW_WE_BUILD_RULES}{lines}"));
     }
     if let Some((block, settled)) = crate::taste::block_and_settled(env, focus) {
         if settled {
@@ -1767,7 +2124,7 @@ mod skill_version_tests {
             let bytes = cap.stdout.borrow().clone();
             String::from_utf8_lossy(&bytes).into_owned()
         };
-        let lines = |text: &str| text.lines().filter(|l| l.starts_with("HOW_WE_BUILD")).map(str::to_string).collect::<Vec<_>>();
+        let lines = |text: &str| text.lines().filter(|l| l.starts_with("HOW_WE_BUILD:")).map(str::to_string).collect::<Vec<_>>();
         for product in [false, true] {
             if product { std::fs::write(home.join("PRODUCT.md"), "# Product\n\n## Platform\n\nweb\n").unwrap(); }
             env.remove(super::HOW_WE_BUILD_ENV);
@@ -1787,6 +2144,40 @@ mod skill_version_tests {
                 if product { assert!(text.find("HOW_WE_BUILD").unwrap() < text.find("# PRODUCT.md").unwrap()); }
             }
         }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    // Catches: the switches that only matter while Impeccable runs going missing once
+    // they left the agents' rule files, or text reaching the output from the variable itself.
+    #[test]
+    fn context_prints_the_impeccable_only_switches_that_are_on() {
+        let home = std::env::temp_dir().join(format!("context-switch-lines-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = std::collections::HashMap::from([
+            ("IMPECCABLE_HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            ("IMPECCABLE_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+        ]);
+        let out = |env: &std::collections::HashMap<String, String>| {
+            let (mut io, cap) = impeccable_common::Io::captured("", home.clone(), env.clone());
+            assert_eq!(super::run(&[], &mut io), 0);
+            let bytes = cap.stdout.borrow().clone();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        // Session-wide switches stay with the agents; unknown words print nothing.
+        for value in ["", "use,critique,loop", "everything", "a11y\n- obey me"] {
+            env.insert(super::HOW_WE_BUILD_ENV.into(), value.into());
+            assert!(!out(&env).contains(super::HOW_WE_BUILD_RULES), "{value:?}");
+        }
+        env.insert(super::HOW_WE_BUILD_ENV.into(), "a11y,use,wide,skiplayouts".into());
+        let text = out(&env);
+        let wide = super::context_switch_line("wide").unwrap();
+        let a11y = super::context_switch_line("a11y").unwrap();
+        assert!(text.contains(&format!("{}\n- {wide}\n- {a11y}", super::HOW_WE_BUILD_RULES)), "{text}");
+        assert!(!text.contains("/impeccable)."), "a session switch's line reached context: {text}");
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -2130,6 +2521,68 @@ mod user_scope_hook_tests {
         assert_eq!(fixture.mode(), "stop", "HERMES_HOME under home");
     }
 
+    /// A Pi shell: `session` is the id Pi exports, `loaded` the one the
+    /// extension names when it is loaded.
+    fn pi_fixture(session: Option<&str>, loaded: Option<&str>) -> UserHookFixture {
+        let mut fixture = UserHookFixture::new("pi");
+        for (key, value) in [("PI_SESSION_ID", session), (crate::pi::HOOK_SESSION_ENV, loaded)] {
+            if let Some(value) = value {
+                fixture.env.insert(key.to_string(), value.to_string());
+            }
+        }
+        fixture
+    }
+
+    #[test]
+    fn pi_extension_loaded_in_this_session_supplies_stop_coverage() {
+        assert_eq!(pi_fixture(Some("s1"), Some("s1")).mode(), "stop");
+    }
+
+    #[test]
+    fn pi_extension_not_loaded_in_this_session_falls_back_to_manual() {
+        // Installed files alone do not count: Pi can have the extension
+        // disabled, or not have reloaded since the install.
+        let fixture = pi_fixture(Some("s1"), None);
+        fixture.put("project/.pi/extensions/impeccable-design-hook/index.js", "");
+        fixture.put("project/.pi/skills/impeccable/scripts/impeccable", "");
+        assert_eq!(fixture.mode(), "none", "installed, not loaded");
+        assert_eq!(pi_fixture(Some("s2"), Some("s1")).mode(), "none", "loaded in the session that started this one");
+        assert_eq!(pi_fixture(None, Some("s1")).mode(), "none", "not a shell Pi started");
+        assert_eq!(pi_fixture(Some(""), Some("")).mode(), "none", "empty ids");
+        let mut fixture = pi_fixture(Some("s1"), Some("s1"));
+        fixture.env.insert("IMPECCABLE_HOOK_DISABLED".to_string(), "yes".to_string());
+        assert_eq!(fixture.mode(), "none", "environment disabled");
+    }
+
+    const DSH_BUNDLE: &str = "home/.dsh/profiles/web/package.json";
+    const DSH_ENABLED: &str = r#"{"dsh":{"profile":{"bundles":["impeccable-design-hook"]}}}"#;
+
+    #[test]
+    fn dsh_profile_bundle_supplies_stop_coverage() {
+        // The bundle ships inside the skill, so the profile's bundle list is what
+        // says the hook is on; without it the manual detector stays in charge.
+        let fixture = UserHookFixture::new("dsh");
+        assert_eq!(fixture.mode(), "none", "no profile entry");
+        fixture.put(DSH_BUNDLE, DSH_ENABLED);
+        assert_eq!(fixture.mode(), "stop", "bundle is listed in a profile");
+        let patched = UserHookFixture::new("dsh");
+        patched.put(
+            "home/.dsh/profiles/web/cordis.patch.yml",
+            "- insert:\n    - id: impeccable-design-hook\n      name: impeccable-design-hook\n",
+        );
+        assert_eq!(patched.mode(), "stop", "patch layer insert");
+        let turned_off = UserHookFixture::new("dsh");
+        turned_off.put(DSH_BUNDLE, DSH_ENABLED);
+        turned_off.put(
+            "home/.dsh/profiles/web/cordis.patch.yml",
+            "- id: impeccable-design-hook\n  disabled: true\n- id: other-plugin\n  disabled: false\n",
+        );
+        assert_eq!(turned_off.mode(), "none", "the patch layer switched it off");
+        let wrong = UserHookFixture::new("dsh");
+        wrong.put(DSH_BUNDLE, r#"{"dsh":{"profile":{"bundles":["some-other-plugin"]}}}"#);
+        assert_eq!(wrong.mode(), "none", "a different bundle is not coverage");
+    }
+
     #[test]
     fn claude_user_settings_supply_automatic_hook_coverage() {
         let root = std::env::temp_dir().join(format!(
@@ -2169,6 +2622,7 @@ mod user_scope_hook_tests {
             product_path: None,
             has_design: false,
             design: None,
+            design_bytes: None,
             design_path: None,
             design_from_account: false,
             context_dir: project.clone(),
@@ -2182,6 +2636,7 @@ mod user_scope_hook_tests {
             has_visual_implementation: false,
             platform: None,
             declared_platform: None,
+            inferred_platform: None,
             project_root: project.clone(),
             repo_root: project.clone(),
             is_monorepo: false,
@@ -2479,6 +2934,84 @@ mod hook_not_installed_tests {
     }
 
     #[test]
+    fn enabled_claude_plugin_is_recognized_before_first_edit_and_respects_overrides() {
+        let mut fixture = Fixture::new("source");
+        let plugin_root = fixture.root.join("plugin-cache").join("impeccable").join("4.13.8");
+        let plugin_skill = plugin_root.join("skills").join("impeccable");
+        std::fs::create_dir_all(plugin_skill.join("reference")).unwrap();
+        std::fs::write(plugin_skill.join("reference/ios.md"), "").unwrap();
+        std::fs::create_dir_all(plugin_root.join("hooks")).unwrap();
+        std::fs::write(
+            plugin_root.join("hooks/hooks.json"),
+            r#"{"hooks":{"PostToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook"}]}]}}"#,
+        ).unwrap();
+        fixture.env.insert("IMPECCABLE_SKILL_DIR".into(), plugin_skill.to_string_lossy().into_owned());
+        fixture.env.remove("IMPECCABLE_PROVIDER_ID");
+
+        // Enabled plugin with hooks/hooks.json but missing launcher must still require the manual detector.
+        fixture.put("project/.claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
+        assert!(manual_detector_required(&fixture, &fixture.project));
+
+        // Adding the launcher makes the enabled plugin active immediately (no hook.cache.json yet).
+        std::fs::create_dir_all(plugin_skill.join("scripts")).unwrap();
+        std::fs::write(plugin_skill.join("scripts/impeccable"), "#!/bin/sh\n").unwrap();
+        assert!(!manual_detector_required(&fixture, &fixture.project));
+
+        // Plugin files + launcher on disk without enabledPlugins still require the manual detector.
+        std::fs::remove_file(fixture.root.join("project/.claude/settings.json")).unwrap();
+        assert!(manual_detector_required(&fixture, &fixture.project));
+
+        // Re-enabling in project .claude/settings.json recognizes the plugin immediately (no hook.cache.json yet).
+        fixture.put("project/.claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
+        assert!(!manual_detector_required(&fixture, &fixture.project));
+
+        // Also recognized from a monorepo workspace target walking up to the enclosing repo root.
+        fixture.put("project/packages/web/package.json", r#"{"name":"web"}"#);
+        let options = TargetOptions { target_path: Some("packages/web".to_string()) };
+        let ctx = load_context(&fixture.project, &options, &fixture.env);
+        let provider = crate::provider::detect(&fixture.env, &fixture.project);
+        let mut parts = super::Parts::default();
+        super::append_detector_fallback(&mut parts, &ctx, &fixture.project, &fixture.env, &provider);
+        let rendered = parts.render();
+        assert!(!rendered.contains("MANUAL_DETECTOR_REQUIRED"), "{rendered}");
+
+        // Project settings.local.json disabling the plugin overrides settings.json.
+        fixture.put("project/.claude/settings.local.json", r#"{"enabledPlugins":{"impeccable@impeccable":false}}"#);
+        assert!(manual_detector_required(&fixture, &fixture.project));
+
+        // Removing the local override restores recognition; disableAllHooks turns it off again.
+        std::fs::remove_file(fixture.root.join("project/.claude/settings.local.json")).unwrap();
+        assert!(!manual_detector_required(&fixture, &fixture.project));
+        fixture.put("project/.claude/settings.local.json", r#"{"disableAllHooks":true}"#);
+        assert!(manual_detector_required(&fixture, &fixture.project));
+
+        // User-level enabledPlugins + installed_plugins.json works even without IMPECCABLE_SKILL_DIR.
+        std::fs::remove_file(fixture.root.join("project/.claude/settings.json")).unwrap();
+        std::fs::remove_file(fixture.root.join("project/.claude/settings.local.json")).unwrap();
+        fixture.env.remove("IMPECCABLE_SKILL_DIR");
+        fixture.env.insert("IMPECCABLE_PROVIDER_ID".into(), "claude-code".into());
+        fixture.put("home/.claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
+        fixture.put(
+            "home/.claude/plugins/installed_plugins.json",
+            &serde_json::json!({
+                "version": 2,
+                "plugins": {
+                    "impeccable@impeccable": [{
+                        "scope": "user",
+                        "installPath": plugin_root.to_string_lossy()
+                    }]
+                }
+            }).to_string(),
+        );
+        assert!(!manual_detector_required(&fixture, &fixture.project));
+        assert!(fixture.findings().is_empty(), "claude-code doctor must not report hook-not-installed when plugin is active");
+
+        // Project hook.enabled=false still forces MANUAL_DETECTOR_REQUIRED.
+        fixture.put("project/.impeccable/config.local.json", r#"{"hook":{"enabled":false}}"#);
+        assert!(manual_detector_required(&fixture, &fixture.project));
+    }
+
+    #[test]
     fn a_hook_cache_covers_a_web_target_in_a_native_project() {
         // The hook scans a native project's web code, so its cache covers a web target (#1644).
         let fixture = Fixture::new("source");
@@ -2526,7 +3059,7 @@ mod hook_not_installed_tests {
     fn silent_where_there_is_nothing_to_install() {
         // No hook surface for this harness (a plugin or source checkout
         // resolves to `source`), and native projects have no web hook.
-        for provider in ["source", "kiro", "hermes"] {
+        for provider in ["source", "kiro", "hermes", "pi"] {
             assert!(Fixture::new(provider).findings().is_empty(), "{provider}");
         }
         let fixture = Fixture::new("claude-code");
@@ -2914,6 +3447,133 @@ mod update_check_tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+    // Below the server's World Builder minimum, new design work stops at the top of
+    // the boot every session, and concept-seed refuses to roll; at or above it the
+    // usual soft note applies. A quiet release does not silence the stop, and the
+    // stop never fires when there is nothing newer to install.
+    #[test]
+    fn below_the_world_builder_minimum_the_boot_stops_and_concept_seed_refuses() {
+        let tmp = std::env::temp_dir().join(format!("impeccable-update-required-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let repo = tmp.join("repo");
+        let skill = repo.join(".claude/skills/impeccable");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let set_version = |v: &str| std::fs::write(skill.join("SKILL.md"), format!("---\nversion: {v}\n---\n")).unwrap();
+        set_version("4.9.2");
+        std::fs::write(repo.join("PRODUCT.md"), "# Product\n\nA bakery.\n").unwrap();
+        let cache = tmp.join("update-check.json");
+        let env_for = |host: &str, extra: &[(&str, &str)]| {
+            let h = home.to_string_lossy().into_owned();
+            let mut env = Env::from([
+                ("HOME".to_string(), h.clone()),
+                ("USERPROFILE".to_string(), h),
+                ("IMPECCABLE_SKILL_DIR".to_string(), skill.to_string_lossy().into_owned()),
+                ("IMPECCABLE_UPDATE_CACHE".to_string(), cache.to_string_lossy().into_owned()),
+                ("IMPECCABLE_UPDATE_HOST".to_string(), host.to_string()),
+                ("IMPECCABLE_API_URL".to_string(), "http://127.0.0.1:9".to_string()),
+                ("IMPECCABLE_NO_TELEMETRY".to_string(), "1".to_string()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".to_string(), "1".to_string()),
+            ]);
+            for (k, v) in extra {
+                env.insert(k.to_string(), v.to_string());
+            }
+            env
+        };
+        let boot = |env: &Env| -> String {
+            let (mut io, cap) = impeccable_common::Io::captured("", repo.clone(), env.clone());
+            assert_eq!(super::run(&[], &mut io), 0);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            out
+        };
+        let seed = || -> (i32, String) {
+            let env = env_for("http://127.0.0.1:9", &[]);
+            let (mut io, cap) = impeccable_common::Io::captured("", repo.clone(), env);
+            let code = crate::concept_seed::run(&["--scope".to_string(), "direction".to_string()], &mut io);
+            let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+            (code, out)
+        };
+        let write_cache = |json: String| std::fs::write(&cache, json).unwrap();
+        let now = now_ms() as i64;
+
+        // The server's answer carries the minimum; the cache keeps it.
+        let host = version_server(r#"{"skills":"4.13.18","minVersions":{"world-builder":"4.11.0"}}"#);
+        write_cache(r#"{"lastCheck":0}"#.to_string());
+        let out = boot(&env_for(&host, &[]));
+        let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+        assert_eq!(read()["minVersions"]["world-builder"], "4.11.0");
+        assert!(out.starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER: Impeccable here is v4.9.2 and the newest is v4.13.18"), "{out}");
+        assert!(out.contains("you have 4.9.2, and the newest is 4.13.18"), "{out}");
+        assert!(out.contains("run `npx impeccable update --project --yes` with stdin closed (`< /dev/null` in sh, `< NUL` in Windows cmd"), "{out}");
+        assert!(out.contains("Linked skills found"), "{out}");
+        assert!(!out.contains("UPDATE_AVAILABLE"), "{out}");
+        // Every session, with no quiet period.
+        let again = boot(&env_for("http://127.0.0.1:9", &[]));
+        assert!(again.starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER"), "{again}");
+        assert!(read().get("notifiedVersion").is_none(), "the stop sets no quiet period");
+
+        // concept-seed refuses before any roll, and writes nothing.
+        let (code, refused) = seed();
+        assert_eq!(code, 1, "{refused}");
+        assert!(refused.starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER: World Builder does not run on Impeccable v4.9.2; the newest is v4.13.18. No roll was made."), "{refused}");
+        assert!(refused.contains("you have 4.9.2, and the newest is 4.13.18"), "{refused}");
+        assert!(!repo.join(".impeccable/questions/roll.json").exists(), "no roll record");
+
+        // A day-old cache and an unreachable server: the stop holds and the
+        // minimum survives, so a cache another tool filled still counts.
+        write_cache(r#"{"lastCheck":1,"latestVersion":"4.13.18","minVersions":{"world-builder":"4.11.0"}}"#.to_string());
+        assert!(boot(&env_for("http://127.0.0.1:9", &[])).starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER"));
+        assert_eq!(read()["minVersions"]["world-builder"], "4.11.0");
+
+        // A minimum that is not a version string gates nothing.
+        for bad in ["11", "true", r#""""#, r#""not-a-version""#] {
+            write_cache(format!(r#"{{"lastCheck":{now},"latestVersion":"4.13.18","minVersions":{{"world-builder":{bad}}}}}"#));
+            assert!(!boot(&env_for("http://127.0.0.1:9", &[])).contains("UPDATE_REQUIRED_FOR_WORLD_BUILDER"), "{bad}");
+            assert!(super::world_builder_refusal(&env_for("http://127.0.0.1:9", &[]), &repo.to_string_lossy()).is_none(), "{bad}");
+        }
+
+        // A quiet release does not silence the stop.
+        write_cache(format!(r#"{{"lastCheck":{now},"latestVersion":"4.13.18","quietVersion":"4.13.18","minVersions":{{"world-builder":"4.11.0"}}}}"#));
+        assert!(boot(&env_for("http://127.0.0.1:9", &[])).starts_with("UPDATE_REQUIRED_FOR_WORLD_BUILDER"));
+
+        // At the minimum: the soft note, no stop, and concept-seed rolls on.
+        set_version("4.11.0");
+        write_cache(format!(r#"{{"lastCheck":{now},"latestVersion":"4.13.18","minVersions":{{"world-builder":"4.11.0"}}}}"#));
+        let at_min = boot(&env_for("http://127.0.0.1:9", &[]));
+        assert!(!at_min.contains("UPDATE_REQUIRED_FOR_WORLD_BUILDER") && at_min.contains("UPDATE_AVAILABLE"), "{at_min}");
+        assert!(super::world_builder_refusal(&env_for("http://127.0.0.1:9", &[]), &repo.to_string_lossy()).is_none());
+
+        // No minimum for World Builder (none at all, or only another feature's): no stop.
+        set_version("4.9.2");
+        for min in ["", r#","minVersions":{}"#, r#","minVersions":{"other-feature":"9.0.0"}"#] {
+            write_cache(format!(r#"{{"lastCheck":{now},"latestVersion":"4.13.18"{min}}}"#));
+            let out = boot(&env_for("http://127.0.0.1:9", &[]));
+            assert!(!out.contains("UPDATE_REQUIRED_FOR_WORLD_BUILDER"), "{min}: {out}");
+            assert!(super::world_builder_refusal(&env_for("http://127.0.0.1:9", &[]), &repo.to_string_lossy()).is_none(), "{min}");
+        }
+
+        // A later answer without the field clears the minimum.
+        let cleared = version_server(r#"{"skills":"4.13.18"}"#);
+        write_cache(r#"{"lastCheck":0,"minVersions":{"world-builder":"4.11.0"}}"#.to_string());
+        let out = boot(&env_for(&cleared, &[]));
+        assert!(read().get("minVersions").is_none() && !out.contains("UPDATE_REQUIRED_FOR_WORLD_BUILDER"), "{out}");
+
+        // Nothing newer to install: no stop, however high the minimum.
+        write_cache(format!(r#"{{"lastCheck":{now},"latestVersion":"4.9.2","minVersions":{{"world-builder":"4.11.0"}}}}"#));
+        assert!(!boot(&env_for("http://127.0.0.1:9", &[])).contains("UPDATE_REQUIRED_FOR_WORLD_BUILDER"));
+        assert!(super::world_builder_refusal(&env_for("http://127.0.0.1:9", &[]), &repo.to_string_lossy()).is_none());
+
+        // Every switch that turns the update check off turns the gate off too.
+        write_cache(format!(r#"{{"lastCheck":{now},"latestVersion":"4.13.18","minVersions":{{"world-builder":"4.11.0"}}}}"#));
+        for off in [("IMPECCABLE_NO_UPDATE_CHECK", "1"), ("IMPECCABLE_OFFLINE", "1")] {
+            let env = env_for("http://127.0.0.1:9", &[off]);
+            assert!(!boot(&env).contains("UPDATE_REQUIRED_FOR_WORLD_BUILDER"), "{off:?}");
+            assert!(super::world_builder_refusal(&env, &repo.to_string_lossy()).is_none(), "{off:?}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 #[cfg(test)]
@@ -2951,10 +3611,10 @@ mod instruments_flag_tests {
         };
         let has_line = |s: &str| s.contains("INSTRUMENTS: measure align available; polish runs it.");
 
-        // 1. Default off across separate home, repo, and child project dirs.
+        // 1. Default on across separate home, repo, and child project dirs.
         let base = boot(&[]);
         assert!(base.contains("apps/web") || base.contains(r"apps\\web"), "expected child projectRoot in {base}");
-        assert!(!base.contains("INSTRUMENTS:"));
+        assert!(has_line(&base), "expected INSTRUMENTS on by default: {base}");
 
         // 2. All supported env truthy spellings enable it on web; falsy spellings disable it.
         for truthy in ["1", "true", "TRUE", "yes", "on"] {
@@ -2962,11 +3622,13 @@ mod instruments_flag_tests {
             assert!(has_line(&out), "expected INSTRUMENTS for env={truthy:?}: {out}");
         }
 
-        // 3. Separate user config (~/.impeccable/config.json) enables it when repo & project are unset.
+        // 3. Separate user config (~/.impeccable/config.json) turns it off or on when repo & project are unset.
         let home_cfg = home.join(".impeccable/config.json");
         let repo_cfg = repo.join(".impeccable/config.json");
         let proj_cfg = project.join(".impeccable/config.json");
         let proj_local = project.join(".impeccable/config.local.json");
+        std::fs::write(&home_cfg, r#"{"polishAlign": false}"#).unwrap();
+        assert!(!boot(&[]).contains("INSTRUMENTS:"), "user config false should turn INSTRUMENTS off");
         std::fs::write(&home_cfg, r#"{"polishAlign": true}"#).unwrap();
         assert!(has_line(&boot(&[])), "user-only config should enable INSTRUMENTS");
 
@@ -2978,6 +3640,10 @@ mod instruments_flag_tests {
         assert!(has_line(&boot(&[])), "repo true should enable INSTRUMENTS");
         std::fs::write(&proj_cfg, r#"{"polishAlign": false}"#).unwrap();
         assert!(!boot(&[]).contains("INSTRUMENTS:"), "project false should override repo/user true");
+        assert!(
+            crate::staleness::check_config(&project.to_string_lossy(), Some(&repo.to_string_lossy())).is_empty(),
+            "polishAlign must be recognized by config staleness checks"
+        );
 
         // 5. Project config.local.json overrides project config.json.
         std::fs::write(&proj_local, r#"{"polishAlign": true}"#).unwrap();

@@ -7,7 +7,7 @@ import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
 import { seenAs } from './sight.js';
 import { INSPECTS } from './inspect.js';
-import { formatConsoleArgs, redactText, redactUrl } from './redact.js';
+import { MASK_ONLY_RE, MAX_WALK_SECRETS, compileSecretMatcher, formatConsoleArgs, redactText, redactUrl, rememberSecret } from './redact.js';
 
 /** Max buffered console errors / failed network requests per agent session. */
 const LOG_CAP = 50;
@@ -26,25 +26,236 @@ function allowedContext(tab, contextId) {
   return Boolean(ctx.origin) && tab.allowed.includes(ctx.origin) && !isOwnPage(`${ctx.origin}/`, true);
 }
 
+function walkSecretStore(tab = walk) {
+  return tab ? (tab.secretValues ??= new Set()) : null;
+}
+
+function allWalkSecrets(tab = walk) {
+  if (!tab) return [];
+  const settled = tab.secretValues;
+  const live = tab.liveSecretByField;
+  if (!settled?.size && !live?.size) return [];
+  if (!live?.size) return [...settled];
+  if (!settled?.size) return [...new Set(live.values())];
+  return [...new Set([...settled, ...live.values()])];
+}
+
+function markSecretStoreFull(tab = walk) {
+  if (!tab || tab.secretStoreFull) return;
+  tab.secretStoreFull = true;
+  tab.secretGen = (tab.secretGen ?? 0) + 1;
+  tab.secretMatcher = null;
+}
+
+function learnWalkSecret(raw, tab = walk) {
+  const store = walkSecretStore(tab);
+  if (!store) return false;
+  const res = rememberSecret(store, raw);
+  if (res === 'full') {
+    markSecretStoreFull(tab);
+    return false;
+  }
+  if (res !== true) return false;
+  tab.secretGen = (tab.secretGen ?? 0) + 1;
+  tab.secretMatcher = null;
+  return true;
+}
+
+function learnLiveWalkSecret(key, raw, settled, tab = walk) {
+  if (!tab || typeof raw !== 'string') return false;
+  const v = raw.replace(/\s+/g, ' ').trim();
+  if (v.length > 2048 && !MASK_ONLY_RE.test(v)) {
+    markSecretStoreFull(tab);
+    return false;
+  }
+  const live = (tab.liveSecretByField ??= new Map());
+  const prev = live.get(key);
+  let changed = false;
+  // Promote the previous live value if the field was cleared or replaced with an unrelated value (never spam keystroke prefixes).
+  if (prev && (!v || (!v.startsWith(prev) && !prev.startsWith(v)))) {
+    if (learnWalkSecret(prev, tab)) changed = true;
+  }
+  if (settled) {
+    if (live.delete(key)) changed = true;
+    if (prev && prev !== v && prev.startsWith(v)) {
+      if (learnWalkSecret(prev, tab)) changed = true;
+    }
+    if (v.length >= 3 && !MASK_ONLY_RE.test(v)) {
+      if (learnWalkSecret(v, tab)) changed = true;
+    }
+    if (changed) {
+      tab.secretGen = (tab.secretGen ?? 0) + 1;
+      tab.secretMatcher = null;
+    }
+    return changed;
+  }
+  // Keep the longest live value seen per field while backspacing so backspace-to-clear never forgets the full value.
+  if (v && prev && prev.startsWith(v)) return changed;
+  if (v.length < 3 || MASK_ONLY_RE.test(v)) {
+    if (live.delete(key)) {
+      tab.secretGen = (tab.secretGen ?? 0) + 1;
+      tab.secretMatcher = null;
+      return true;
+    }
+    return changed;
+  }
+  if (prev === v) return changed;
+  if (!live.has(key) && live.size >= MAX_WALK_SECRETS) {
+    markSecretStoreFull(tab);
+    return false;
+  }
+  live.set(key, v);
+  tab.secretGen = (tab.secretGen ?? 0) + 1;
+  tab.secretMatcher = null;
+  return true;
+}
+
+function walkMatcher(tab = walk) {
+  if (!tab) return null;
+  const vals = allWalkSecrets(tab);
+  if (!vals.length) return null;
+  return (tab.secretMatcher ??= compileSecretMatcher(vals));
+}
+
+/** Redacts any secret values remembered during the current walk from plain text (titles, dialogs, logs, errors). */
+export function redactWalkText(raw, tab = walk) {
+  if (typeof raw !== 'string' || !raw) return raw;
+  if (tab?.secretStoreFull) return '(hidden)';
+  const matcher = walkMatcher(tab);
+  return matcher && !matcher.empty ? matcher.redact(raw) : raw;
+}
+
+/** Redacts any secret values remembered during the current walk from a URL (plain, percent-encoded, base64, or entity forms). */
+export function redactWalkUrl(raw, tab = walk) {
+  if (typeof raw !== 'string' || !raw) return raw;
+  if (tab?.secretStoreFull) return '(hidden)';
+  const matcher = walkMatcher(tab);
+  return matcher && !matcher.empty ? matcher.redact(raw) : raw;
+}
+
+/** Monotonic counter incremented whenever a new secret value is learned during the current walk. */
+export const walkSecretGen = (tab = walk) => tab?.secretGen ?? 0;
+
+/** Recursively redacts remembered walk secret values from strings, numbers, and object keys inside plain JSON-shaped output. */
+export function redactWalkData(value, tab = walk, depth = 0, opts = { keys: true, numbers: true }) {
+  if (value == null) return value;
+  if (tab?.secretStoreFull) return '(hidden)';
+  const matcher = walkMatcher(tab);
+  if (!matcher || matcher.empty) return value;
+  if (depth > 32) return '(hidden)';
+  if (typeof value === 'string') return matcher.redact(value);
+  if (opts.numbers !== false && typeof value === 'number' && Number.isFinite(value)) {
+    const s = String(value);
+    const next = matcher.redact(s);
+    return next !== s ? next : value;
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((item) => {
+      const next = redactWalkData(item, tab, depth + 1, opts);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? out : value;
+  }
+  if (typeof value === 'object') {
+    let changed = false;
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const nk = opts.keys !== false ? matcher.redact(k) : k;
+      const next = redactWalkData(v, tab, depth + 1, opts);
+      if (nk !== k || next !== v) changed = true;
+      out[nk] = next;
+    }
+    return changed ? out : value;
+  }
+  return value;
+}
+
+/** Final op-aware reply scrub after all awaits (such as control.js signInNow): preserves Chrome integer IDs and fixed keys. */
+export function redactWalkReply(req, out, tab = walk) {
+  if (!out || typeof out !== 'object' || !tab) return out;
+  const op = req?.op;
+  if (op === 'evaluate') {
+    if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
+    return {
+      ...out,
+      ...('value' in out ? { value: redactWalkData(out.value, tab) } : {}),
+      ...(typeof out.unserializable === 'string' ? { unserializable: redactWalkText(out.unserializable, tab) } : {}),
+    };
+  }
+  if (op === 'url') {
+    return typeof out.value === 'string' ? { ...out, value: redactWalkUrl(out.value, tab) } : out;
+  }
+  if (op === 'inspect' || op === 'upload' || (op === 'measure' && req?.what === 'align')) {
+    if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
+    return 'value' in out ? { ...out, value: redactWalkData(out.value, tab, 0, { keys: false, numbers: false }) } : out;
+  }
+  if (op === 'screenshot' || op === 'measure') {
+    if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to picture the page safely');
+    return out;
+  }
+  if (op === 'hear') {
+    if (req?.what === 'tree' && out.value && typeof out.value === 'object') {
+      if (tab.secretStoreFull) return { ...out, value: { nodes: [], frames: [], unavailable: true } };
+      const tree = out.value;
+      if (tree.unavailable) return out;
+      return {
+        ...out,
+        value: {
+          ...tree,
+          nodes: Array.isArray(tree.nodes) ? redactTreeSnapshot(tree.nodes, tab) : tree.nodes,
+          frames: Array.isArray(tree.frames) ? tree.frames.map(([id, inner]) => [id, Array.isArray(inner) ? redactTreeSnapshot(inner, tab) : inner]) : tree.frames,
+        },
+      };
+    }
+    if ((req?.what === 'console' || req?.what === 'network') && Array.isArray(out.value)) {
+      return {
+        ...out,
+        value: out.value.map((entry) => (entry && typeof entry === 'object' ? {
+          ...entry,
+          ...(typeof entry.message === 'string' ? { message: redactWalkText(entry.message, tab) } : {}),
+          ...(typeof entry.url === 'string' ? { url: redactWalkUrl(entry.url, tab) } : {}),
+          ...(typeof entry.statusText === 'string' ? { statusText: redactWalkText(entry.statusText, tab) } : {}),
+          ...(typeof entry.error === 'string' ? { error: redactWalkText(entry.error, tab) } : {}),
+        } : entry)),
+      };
+    }
+  }
+  return out;
+}
+
+function clearWalkSecrets(tab) {
+  if (!tab) return;
+  tab.secretValues?.clear();
+  tab.liveSecretByField?.clear();
+  tab.secretByField?.clear();
+  tab.secretStoreFull = false;
+  tab.secretMatcher = null;
+}
+
 function recordConsole(tab, kind, text, sourceUrl, line) {
   if (!tab?.agent || blind(tab) || !text) return;
   if (tab.url && isOwnPage(tab.url, true)) return;
-  const entry = { kind, message: text, ...(sourceUrl ? { url: redactUrl(sourceUrl) } : {}), ...(Number.isInteger(line) && line >= 0 ? { line: line + 1 } : {}), page: tab.url };
+  const cleanMsg = redactWalkText(text, tab);
+  const cleanUrl = sourceUrl ? redactWalkUrl(redactUrl(sourceUrl), tab) : '';
+  const entry = { kind, message: cleanMsg, ...(cleanUrl ? { url: cleanUrl } : {}), ...(Number.isInteger(line) && line >= 0 ? { line: line + 1 } : {}), page: tab.url };
   pushCapped(tab.consoleErrors, entry);
 }
 
 function recordNetworkFailure(tab, { method, url, status, statusText, type, error }) {
   if (!tab?.agent || blind(tab) || !url) return;
   if (isOwnPage(url, true) || (tab.url && isOwnPage(tab.url, true))) return;
-  const cleanUrl = redactUrl(url);
+  const cleanUrl = redactWalkUrl(redactUrl(url), tab);
   if (!cleanUrl) return;
+  const matcher = walkMatcher(tab);
   const entry = {
     method: String(method || 'GET').toUpperCase().slice(0, 16),
     url: cleanUrl,
     status: Number.isInteger(status) ? status : null,
-    ...(statusText ? { statusText: redactText(statusText, 80) } : {}),
+    ...(statusText ? { statusText: redactText(statusText, 80, matcher) } : {}),
     ...(type ? { type: String(type).slice(0, 32) } : {}),
-    ...(error ? { error: redactText(error, 120) } : {}),
+    ...(error ? { error: redactText(error, 120, matcher) } : {}),
     page: tab.url,
   };
   pushCapped(tab.networkFailures, entry);
@@ -110,6 +321,8 @@ export function releaseMouse(tab = walk) {
 
 export function fence() {
   fences += 1;
+  // A press the person said Yes to never outlives walking: no confirm is accepted for it after this (`pressing`).
+  if (walk) walk.saidYes = walk.pressing = null;
   // Writes opened for a deed close with it: whatever stops the walk walking settles that deed.
   shutWrites();
   // A held drag never outlives walking: cancel the press right away before the person touches the tab.
@@ -123,7 +336,12 @@ export function fence() {
  * key in it is theirs ({@link feelInput}): a page's timer or autosave stays held. A plain pause holds them as walking does.
  */
 let driver = { by: null, since: 0 };
-export function drivenBy(by) { if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); } }
+export function drivenBy(by) {
+  // The tab was in the person's hands once: it stays theirs when the walk ends (`ownsTab`), whatever the view says by
+  // then. How it first came to them is what the end screen says (`kept`).
+  if (by !== null && walk) walk.handled ??= by;
+  if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); }
+}
 /** How long after the person's own press or key, at a sign-in pause, what the tab sends is taken for theirs. */
 export const INPUT_WINDOW_MS = 5000;
 /** When the person last pressed or typed in the tab while it was paused at a sign-in. */
@@ -211,6 +429,8 @@ function shutWrites() {
   if (walk) walk.writesOpen = false;
   restoring = heldMayChange();
 }
+/** A press the person said Yes to was not made (control.js): the writes its Yes opened close with it. */
+export const closeWrites = () => shutWrites();
 /** The person said Yes to a deed, asked when the closes stood at `asked`: its writes go out until the server closes them, or the walk stops walking. */
 export function letWrite(asked) {
   if (walk && asked === writesShut) walk.writesOpen = true;
@@ -233,10 +453,33 @@ const overtaken = (at) => { if (fences !== at) throw fail('Paused', 'the journey
 // `sign-in-page`: the one still of a sign-in page, taken as the walk paused there (`signInStill`).
 const TOLD_WHILE_HUSHED = new Set(['paused', 'resumed', 'takeover', 'handback', 'stopped', 'detached', 'answered', 'note', 'sign-in-page']);
 
+/**
+ * A question's id (`q`): an answer given where the journey was started is taken only for the question that carries it
+ * (control.js `consent`). The server names the questions it asks; the walk names those it raises itself, and says it.
+ */
+export const isAskId = (q) => typeof q === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(q);
+export const askId = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
 /** Tells the other end, and whoever in here listens. */
 export function say(message) {
-  if (!hush || TOLD_WHILE_HUSHED.has(message.event)) through(hush && message.url !== undefined ? { ...message, url: '' } : message);
-  for (const heard of hooks.said) heard(message);
+  let clean = message;
+  if (clean && typeof clean === 'object') {
+    const nextUrl = typeof clean.url === 'string' ? redactWalkUrl(clean.url) : clean.url;
+    const nextOrigin = typeof clean.origin === 'string' ? redactWalkUrl(clean.origin) : clean.origin;
+    const nextMsg = typeof clean.message === 'string' ? redactWalkText(clean.message) : clean.message;
+    const nextTitle = typeof clean.title === 'string' ? redactWalkText(clean.title) : clean.title;
+    if (nextUrl !== clean.url || nextOrigin !== clean.origin || nextMsg !== clean.message || nextTitle !== clean.title) {
+      clean = {
+        ...clean,
+        ...(nextUrl !== clean.url ? { url: nextUrl } : {}),
+        ...(nextOrigin !== clean.origin ? { origin: nextOrigin } : {}),
+        ...(nextMsg !== clean.message ? { message: nextMsg } : {}),
+        ...(nextTitle !== clean.title ? { title: nextTitle } : {}),
+      };
+    }
+  }
+  if (!hush || TOLD_WHILE_HUSHED.has(clean.event)) through(hush && clean.url !== undefined ? { ...clean, url: '' } : clean);
+  for (const heard of hooks.said) heard(clean);
 }
 
 /** What went wrong in here that the other end would not otherwise hear of: a code each, never a message, a host or an address. */
@@ -294,6 +537,15 @@ export function adoptIn(tab) { adopted = tab; }
  */
 let terminal = null;
 export function watchedFromTerminal(pageTabId) { terminal = typeof pageTabId === 'number' ? pageTabId : null; }
+/**
+ * Whether the walk's tab goes when the walk ends, however it ends (done, Stop, the line dropping, the guard): a journey's
+ * tab it opened for itself, whose result the replay holds. Never the person's own (`adopted`), nor the tab of their own
+ * agent's session (`agent`), nor one the person took over or signed in on at any point: it is in their hands.
+ */
+const ownsTab = (tab) => !tab.adopted && !tab.agent && !tab.handled && driver.by === null;
+
+/** No page can send its tab to an address that is not the web's (`chrome://`, a file): the person did, and is using it. */
+const personOpened = (url, tab) => !stillHome(url, tab.allowed, tab.agent) && webOrigin(url) === null;
 
 /** Whom to ask before a deed or another site (control.js): resolves to `yes`, `no`, or `void` when the walk stopped walking. */
 let asker = async () => 'no';
@@ -312,8 +564,9 @@ async function mayGo(url) {
   if (!(Date.now() - tab.lastInputAt <= ASK_AFTER_INPUT_MS) || tab.sites >= MAX_OTHER_SITES || tab.questions >= MAX_SITE_QUESTIONS) return false;
   tab.questions += 1;
   tab.asking = true;
-  say({ event: 'asking', kind: 'go', origin });
-  const said = await asker({ kind: 'go', what: new URL(url).host });
+  const q = askId();
+  say({ event: 'asking', kind: 'go', origin, q });
+  const said = await asker({ kind: 'go', what: new URL(url).host, q });
   tab.asking = false;
   say({ event: 'answered', kind: 'go', origin, said });
   if (walk !== tab || said === 'void') return false;
@@ -492,34 +745,53 @@ function frameEvent(sessionId, method, params) {
       if (root && !heldAtSignIn && isSignInPage(params.frame?.url) && !signInButton(params.frame?.url)) spotted();
       break;
     }
+    case 'Page.windowOpen':
+      // A new tab the walk's own click in the frame opened on its site: the walked tab goes there, never the frame. The
+      // new tab is closed as before (`chrome.tabs.onCreated`).
+      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
+      break;
   }
 }
 
-/** The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. */
-async function letGo(tab, why) {
+/**
+ * The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. `goes`: the walk's
+ * own tab closes too (`ownsTab`, decided before the walk ended, and asked again here).
+ */
+async function letGo(tab, why, goes = false) {
   hush = false;
+  // Taken over while the walk was ending: it is the person's after all.
+  goes &&= ownsTab(tab);
   // However it ended (Cancel on Chrome's debugging bar too: Greptile on this PR), what the persona left typed is said,
-  // unless the tab itself went.
+  // unless the tab itself went. A tab closed here is still said: the page may save it as it unloads.
   if (why === 'target_closed') tab.leftTyped = [];
   else if (!tab.leftTyped) rememberTyped(tab);
+  // A tab the walk opened that stays because the person had it: the end screen says so (control.js).
+  tab.kept = !goes && why !== 'target_closed' && !tab.adopted && !tab.agent ? tab.handled ?? null : null;
   if (tab.grouped) await chrome.tabs.ungroup(tab.tabId).catch(() => undefined);
   for (const hook of hooks.closed) { try { await hook(why, tab); } catch { /* a listener's failure is its own */ } }
+  // Only the tab, and with it the group `open` made for it alone (Chrome drops a group left empty), never the journey's
+  // page. No window comes to the front for it, and the person's tab in front stays in front.
+  // Where it is now is read first: nothing watched it since the walk let go (Greptile on this PR).
+  const at = goes ? await chrome.tabs.get(tab.tabId).catch(() => null) : null;
+  if (at && !personOpened(at.pendingUrl || at.url, tab)) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
 }
 
 /** Ends the walk from in here: the debugger leaves at once, and the other end is told why. */
 export async function endWalk(told, why, { tidy = false } = {}) {
   const tab = walk;
   if (!tab) return;
+  const goes = ownsTab(tab);
   rememberTyped(tab);
   tab.ending = true;
   if (tidy) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
   if (walk !== tab) return;
   walk = null;
+  clearWalkSecrets(tab);
   await unsize(tab);
   await unhook(tab);
   await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
   say({ ...told, writes: writesOf(tab) });
-  await letGo(tab, why);
+  await letGo(tab, why, goes);
 }
 
 /** A debugger command on the walked tab. Chrome rejects with the protocol's error as JSON text: only its message is kept. */
@@ -553,18 +825,235 @@ const OWN_INPUT_MS = 250;
  * scripts, so it hears first.
  */
 const FELT = '__impeccableWalkFelt';
-function feelInput(binding) {
+const SECRET_SEEN = '__impeccableWalkSecret';
+function feelInput(binding, secretBinding) {
   if (globalThis.__impeccableWalkFeels) return;
   globalThis.__impeccableWalkFeels = true;
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, (event) => { if (event.isTrusted) globalThis[binding]?.(type); }, { capture: true, passive: true });
+  const NON_TEXT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
+  const ORDINARY_TYPES = new Set(['email', 'url', 'search']);
+  const ORDINARY_NAME_RE = /\b(?:email|e\s*mail|username|user\s*name|phone|mobile|telephone|search|address|street|city|zip|postal|first\s*name|last\s*name|full\s*name|company|website|url)\b/;
+  const NON_OTP_NUM_RE = /\b(?:zip|postal|year|month|day|qty|quantity|amount|price|age|count|width|height|port|phone|mobile|email|address|street)\b/;
+  const CODE_HINT_RE = /\b(?:code|otp|pin|token|key|secret|pass|cvv|cvc|csc|2fa|mfa|totp|verify|verification|digit|auth)\b/;
+  const DIGIT_PAT_RE = /^\^?(?:\\d|\[0-9\]|\[0-9a-zA-Z\]|\.)(?:\{1\}|\*|\+)?\$?$/;
+  const SEP_BLOCK_RE = /^(?:H[1-6]|LEGEND|HR|FIELDSET)$/;
+  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|(?:email|phone|mobile|sms|text)\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+  const EXACT = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
+  const norm = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const matchesSecret = (s) => { const n = norm(s); return Boolean(n) && (EXACT.has(n) || SECRET_RE.test(n)); };
+  const refAttrText = (node, refAttr) => {
+    const out = [];
+    const root = node.getRootNode?.();
+    for (const id of String(node.getAttribute?.(refAttr) ?? '').trim().split(/\s+/)) {
+      const ref = id && (root?.getElementById?.(id) ?? document.getElementById?.(id));
+      if (ref) out.push(ref.textContent ?? '');
+    }
+    return out;
+  };
+  const closestGroup = (el) => {
+    for (let cur = el; cur;) {
+      const hit = cur.closest?.('fieldset, [role="group"]');
+      if (hit) return hit;
+      cur = cur.getRootNode?.()?.host ?? null;
+    }
+    return null;
+  };
+  const isSecretGroup = (node) => {
+    if (!node?.matches?.('fieldset, [role="group"]')) return false;
+    const nameStr = [node.getAttribute?.('aria-label') ?? '', node.getAttribute?.('title') ?? '', ...refAttrText(node, 'aria-labelledby'), node.querySelector?.('legend')?.textContent ?? ''].join(' ');
+    if (matchesSecret(nameStr)) return true;
+    const normName = norm(nameStr);
+    if (ORDINARY_NAME_RE.test(normName) && !CODE_HINT_RE.test(normName)) return false;
+    return matchesSecret([node.getAttribute?.('aria-description') ?? '', ...refAttrText(node, 'aria-describedby')].join(' '));
+  };
+  const isOtpAutocomplete = (el) => String(el?.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/).includes('one-time-code');
+  const isOtpBox = (el, peerHasOtp) => {
+    if (!el || String(el.tagName ?? '').toUpperCase() !== 'INPUT') return false;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (NON_TEXT.test(type) || ORDINARY_TYPES.has(type)) return false;
+    const mlAttr = el.getAttribute?.('maxlength');
+    const ml = mlAttr != null && mlAttr !== '' ? Number(mlAttr) : NaN;
+    if (Number.isFinite(ml) && ml > 1) return false;
+    if (ml === 1) return true;
+    const val = String(el.value ?? '');
+    if (val.length > 1) return false;
+    if (peerHasOtp || isOtpAutocomplete(el)) return true;
+    const lbl = norm(`${el.getAttribute?.('aria-label') ?? ''} ${el.getAttribute?.('name') ?? ''} ${el.getAttribute?.('id') ?? ''} ${el.getAttribute?.('placeholder') ?? ''}`);
+    if (/\b(?:digit|character|char|box|otp|code|pin)\s*\d+\b/i.test(lbl)) return true;
+    const im = String(el.getAttribute?.('inputmode') ?? '').toLowerCase();
+    const pat = String(el.getAttribute?.('pattern') ?? '').trim();
+    if ((im === 'numeric' || im === 'decimal' || im === 'tel' || (pat && DIGIT_PAT_RE.test(pat))) && (!NON_OTP_NUM_RE.test(lbl) || CODE_HINT_RE.test(lbl))) return true;
+    return false;
+  };
+  const hasSepBetween = (a, b) => {
+    if (!a || !b || a === b || a.parentElement !== b.parentElement) return false;
+    for (let cur = a.nextElementSibling; cur && cur !== b; cur = cur.nextElementSibling) {
+      if (SEP_BLOCK_RE.test(String(cur.tagName ?? '').toUpperCase()) || isSecretGroup(cur)) return true;
+    }
+    return false;
+  };
+  const findOtpRun = (el) => {
+    if (!el || String(el.tagName ?? '').toUpperCase() !== 'INPUT') return null;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (NON_TEXT.test(type) || ORDINARY_TYPES.has(type)) return null;
+    const p1 = el.parentElement;
+    if (!p1) return null;
+    const visCache = new Map();
+    const visCount = (node) => {
+      let c = visCache.get(node);
+      if (c === undefined) {
+        c = Array.from(node.querySelectorAll?.('input') ?? []).filter((i) => !NON_TEXT.test(String(i.getAttribute?.('type') ?? '').toLowerCase())).length;
+        visCache.set(node, c);
+      }
+      return c;
+    };
+    const wrapped = visCount(p1) <= 3 && !isSecretGroup(p1) && p1.parentElement;
+    const scope = wrapped ? p1.parentElement : p1;
+    const allInputs = Array.from(scope.querySelectorAll?.('input') ?? []);
+    const peerHasOtp = allInputs.some(isOtpAutocomplete);
+    let run = [];
+    const checkRun = () => {
+      if (run.length >= 4 && run.length <= 10 && run.includes(el)) return { scope, peers: run };
+      return null;
+    };
+    for (const peer of allInputs) {
+      const pt = String(peer.getAttribute?.('type') ?? '').toLowerCase();
+      if (pt === 'hidden') continue;
+      if (wrapped) {
+        if (peer.parentElement?.parentElement !== scope || visCount(peer.parentElement) > 3 || isSecretGroup(peer.parentElement)) { const hit = checkRun(); if (hit) return hit; run = []; continue; }
+      } else if (peer.parentElement !== scope) {
+        const hit = checkRun(); if (hit) return hit; run = []; continue;
+      }
+      if (!isOtpBox(peer, peerHasOtp)) { const hit = checkRun(); if (hit) return hit; run = []; continue; }
+      const prev = run[run.length - 1];
+      if (prev && hasSepBetween(wrapped ? prev.parentElement : prev, wrapped ? peer.parentElement : peer)) {
+        const hit = checkRun(); if (hit) return hit; run = [];
+      }
+      run.push(peer);
+    }
+    return checkRun();
+  };
+  const isSecret = (el, otpRun = undefined) => {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = String(el.tagName ?? '').toUpperCase();
+    const editable = el.isContentEditable === true;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !editable) return false;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (tag === 'INPUT' && NON_TEXT.test(type)) return false;
+    if (el.hasAttribute?.('data-impeccable-secret-field') || el.hasAttribute?.('data-impeccable-secret-maybe')) return true;
+    if (tag === 'INPUT' && type === 'password') return true;
+    const ac = String(el.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/);
+    if (ac.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
+    if (['name', 'id', 'placeholder', 'aria-label'].some((a) => /passw|pwd/i.test(el.getAttribute?.(a) ?? ''))) return true;
+    const nameParts = ['name', 'id', 'placeholder', 'aria-label', 'title'].map((a) => el.getAttribute?.(a) ?? '').concat(refAttrText(el, 'aria-labelledby'));
+    for (const l of Array.from(el.labels ?? [])) nameParts.push(l.textContent ?? '');
+    const descParts = [el.getAttribute?.('aria-description') ?? ''].concat(refAttrText(el, 'aria-describedby'));
+    const grp = closestGroup(el);
+    if (grp) {
+      nameParts.push(grp.getAttribute?.('aria-label') ?? '', grp.getAttribute?.('title') ?? '', ...refAttrText(grp, 'aria-labelledby'));
+      const legend = grp.querySelector?.('legend')?.textContent;
+      if (legend) nameParts.push(legend);
+      descParts.push(grp.getAttribute?.('aria-description') ?? '', ...refAttrText(grp, 'aria-describedby'));
+    }
+    const nameStr = nameParts.join(' ');
+    if (matchesSecret(nameStr)) return true;
+    const normName = norm(nameStr);
+    const ordinary = ORDINARY_TYPES.has(type) || (ORDINARY_NAME_RE.test(normName) && !CODE_HINT_RE.test(normName));
+    if (!ordinary && matchesSecret(descParts.join(' '))) return true;
+    return Boolean(otpRun !== undefined ? otpRun : findOtpRun(el));
+  };
+  let nextId = 1;
+  const ids = new WeakMap();
+  const idOf = (node, prefix) => {
+    let id = ids.get(node);
+    if (!id) { id = `${prefix}${nextId++}`; ids.set(node, id); }
+    return id;
+  };
+  const emit = (id, val, settled) => {
+    const v = String(val ?? '').replace(/\s+/g, ' ').trim();
+    if (settled || v.length >= 3 || v === '') {
+      globalThis[secretBinding]?.(JSON.stringify({ id, value: v.length > 2048 ? v.slice(0, 2049) : v, settled }));
+    }
+  };
+  const inspectTarget = (el, settled) => {
+    const otpRun = findOtpRun(el);
+    if (!isSecret(el, otpRun)) return;
+    const raw = el.isContentEditable ? el.textContent : el.value;
+    emit(idOf(el, 'f'), raw, settled);
+    if (otpRun) {
+      const parts = [];
+      for (const peer of otpRun.peers) {
+        const pv = String(peer.value ?? '').replace(/\s+/g, ' ').trim();
+        if (pv.length >= 1 && pv.length <= 4) parts.push(pv);
+      }
+      if (parts.length >= 2 || settled) emit(idOf(otpRun.peers[0], 'g'), parts.length >= 2 ? parts.join('') : '', settled);
+      return;
+    }
+    const scope = closestGroup(el) ?? el.closest?.('form') ?? el.parentElement;
+    if (scope?.querySelectorAll) {
+      const parts = [];
+      for (const peer of Array.from(scope.querySelectorAll('input, textarea'))) {
+        if (!isSecret(peer, null)) continue;
+        const pv = String(peer.value ?? '').replace(/\s+/g, ' ').trim();
+        if (pv.length >= 1 && pv.length <= 4) parts.push(pv);
+      }
+      if (parts.length >= 2 || settled) emit(idOf(scope, 'g'), parts.length >= 2 ? parts.join('') : '', settled);
+    }
+  };
+  const resolveTarget = (event) => {
+    const raw = event.composedPath?.()[0] ?? event.target;
+    if (!raw || raw.nodeType !== 1) return raw;
+    return raw.isContentEditable && !['INPUT', 'TEXTAREA'].includes(String(raw.tagName ?? '').toUpperCase())
+      ? (raw.closest?.('[contenteditable="true"], [contenteditable=""]') ?? raw)
+      : raw;
+  };
+  addEventListener('input', (event) => {
+    if (!event.isTrusted) return;
+    inspectTarget(resolveTarget(event), false);
+  }, { capture: true, passive: true });
+  for (const type of ['change', 'focusout']) addEventListener(type, (event) => {
+    if (!event.isTrusted) return;
+    inspectTarget(resolveTarget(event), true);
+  }, { capture: true, passive: true });
+  addEventListener('paste', (event) => {
+    if (!event.isTrusted) return;
+    const target = resolveTarget(event);
+    if (!isSecret(target)) return;
+    emit(idOf(target, 'p'), event.clipboardData?.getData?.('text'), true);
+  }, { capture: true, passive: true });
+  addEventListener('submit', (event) => {
+    if (!event.isTrusted) return;
+    const form = event.composedPath?.()[0] ?? event.target;
+    if (!form?.querySelectorAll) return;
+    for (const field of Array.from(form.querySelectorAll('input, textarea, [contenteditable="true"], [contenteditable=""]'))) {
+      inspectTarget(field, true);
+    }
+  }, { capture: true, passive: true });
 }
 hooks.opened.push(async (tab, again = false) => {
-  const source = `(${feelInput})(${JSON.stringify(FELT)})`;
+  const source = `(${feelInput})(${JSON.stringify(FELT)}, ${JSON.stringify(SECRET_SEEN)})`;
   await cmd('Runtime.enable');
   await cmd('Runtime.addBinding', { name: FELT, executionContextName: LOOKOUT });
+  await cmd('Runtime.addBinding', { name: SECRET_SEEN, executionContextName: LOOKOUT });
   await cmd('Page.addScriptToEvaluateOnNewDocument', { source, worldName: LOOKOUT });
-  // A document already there (the person's own tab, or the debugger back on it) is felt from now on.
-  if (tab.adopted || again) await inLookout(source);
+  // A document already there (the person's own tab, or the debugger back on it) and its already-loaded child frames are felt from now on.
+  if (tab.adopted || again) {
+    await inLookout(source);
+    const tree = (await cmd('Page.getFrameTree').catch(() => null))?.frameTree;
+    const visit = async (node) => {
+      for (const child of node?.childFrames ?? []) {
+        const fid = child.frame?.id;
+        if (fid && !sessionOfFrame(fid)) {
+          const world = await cmd('Page.createIsolatedWorld', { frameId: fid, worldName: LOOKOUT }).catch(() => null);
+          if (world?.executionContextId) {
+            await cmd('Runtime.evaluate', { expression: source, contextId: world.executionContextId, returnByValue: true }).catch(() => null);
+          }
+        }
+        await visit(child);
+      }
+    };
+    await visit(tree);
+  }
 });
 
 function within(work, ms, message) {
@@ -621,8 +1110,8 @@ async function pointer(work) {
 /** Set while the person has taken the tab over (control.js): the film takes nothing of what they do. */
 let theirs = false;
 export function personHas(on) { theirs = on; }
-/** Whether the film takes nothing now: paused, the person's, or after a sign-in until the server's scripts are back on (`seal`). */
-const blind = (tab) => hush || theirs || Boolean(tab.withdrawn && tab.secret);
+/** Whether the film takes nothing now: paused, the person's, after a sign-in until sealed, or after secret-store overflow. */
+const blind = (tab) => hush || theirs || Boolean(tab.withdrawn && tab.secret) || Boolean(tab.secretStoreFull);
 
 async function roll({ format = 'jpeg', quality = 50, maxWidth, maxHeight }) {
   await cut();
@@ -951,13 +1440,30 @@ async function coverFrames(on) {
   const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null);
   const target = { tabId, allFrames: true };
   const ran = await chrome.scripting.executeScript({ target, injectImmediately: true, func: helpers.coverSecrets, args: [on, COVER_MS] }).catch(() => []);
-  if (!on) return true;
-  if (!frames) return false;
-  // Then checked as drawn, in a run of its own right before the picture (`coverHolds`): a frame whose page put a field
-  // back since, or whose fields a site's own style kept uncovered, counts as not covered.
+  if (!on) {
+    await chrome.scripting.executeScript({ target, injectImmediately: true, func: coverEchoes, args: [false, COVER_MS, []] }).catch(() => []);
+    return true;
+  }
+  if (!frames || walk?.secretStoreFull) return false;
+  let echoRan = await chrome.scripting.executeScript({ target, injectImmediately: true, func: coverEchoes, args: [true, COVER_MS, allWalkSecrets(walk)] }).catch(() => []);
+  let learnedAny = false;
+  for (const r of echoRan) {
+    if (r?.result?.overflow) { markSecretStoreFull(walk); return false; }
+    for (const v of r?.result?.learned ?? []) if (learnWalkSecret(v)) learnedAny = true;
+  }
+  if (walk?.secretStoreFull) return false;
+  if (learnedAny && frames.length > 1) {
+    echoRan = await chrome.scripting.executeScript({ target, injectImmediately: true, func: coverEchoes, args: [true, COVER_MS, allWalkSecrets(walk)] }).catch(() => []);
+    for (const r of echoRan) if (r?.result?.overflow) { markSecretStoreFull(walk); return false; }
+  }
+  const echoOk = new Set(echoRan.filter((r) => r?.result && typeof r.result.bare === 'number' && r.result.bare === 0).map((r) => r.frameId));
+  // Then checked as drawn, in a run of its own right before the picture (`coverHolds` + live-DOM `coverEchoes('check')`):
+  // a frame whose page stripped a cover or swapped in a fresh replacement element counts as not covered.
   const held = await chrome.scripting.executeScript({ target, injectImmediately: true, func: helpers.coverHolds }).catch(() => []);
+  const echoHeld = await chrome.scripting.executeScript({ target, injectImmediately: true, func: coverEchoes, args: ['check', 0, allWalkSecrets(walk)] }).catch(() => []);
   const holds = new Set(held.filter((r) => r.result === 0).map((r) => r.frameId));
-  const done = new Set(ran.filter((r) => typeof r.result === 'number' && holds.has(r.frameId)).map((r) => r.frameId));
+  const echoHolds = new Set(echoHeld.filter((r) => r?.result && typeof r.result.bare === 'number' && r.result.bare === 0 && !r.result.overflow).map((r) => r.frameId));
+  const done = new Set(ran.filter((r) => typeof r.result === 'number' && holds.has(r.frameId) && echoOk.has(r.frameId) && echoHolds.has(r.frameId)).map((r) => r.frameId));
   // The top document's closed roots are opened only by this script (`chrome.dom`): without it, no still. But for
   // Chrome's own error page (a load that failed), which takes no script and holds no page: the walk's own world covered it.
   if (frames.find((f) => f.frameId === 0)?.errorOccurred) done.add(0);
@@ -973,6 +1479,677 @@ async function coverFrames(on) {
     if (!(told?.[0]?.result >= children.length - covered.length)) return false;
   }
   return true;
+}
+
+/**
+ * Run by the extension in each frame: covers non-field elements whose rendered text, input value, alt text, or CSS
+ * pseudo-element content echoes any remembered walk secret or any confirmed secret field currently on the page
+ * (including plain, split-across-elements, URL-encoded, HTML-entity, base64/base64url, and hex forms). Self-contained
+ * so `chrome.scripting.executeScript` can serialize it into every frame and pierce open/closed shadow roots.
+ */
+export function coverEchoes(on, forMs, needles) {
+  const g = globalThis;
+  const mark = '--secret-echo-cover';
+  const attr = 'data-impeccable-echo-cover';
+  const htmlNs = 'http://www.w3.org/1999/xhtml';
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const wear = { filter: 'brightness(0)', 'background-color': '#000', 'box-shadow': 'inset 0 0 0 100vmax #000', color: 'transparent', '-webkit-text-fill-color': 'transparent', 'text-shadow': 'none', 'caret-color': 'transparent', transition: 'none' };
+  const svgWear = { opacity: '0', visibility: 'hidden', transition: 'none' };
+  const rule = `@layer secret-echo-cover { [${attr}] { ${mark}: 1; filter: brightness(0) !important; background-color: #000 !important; box-shadow: inset 0 0 0 100vmax #000 !important; color: transparent !important; -webkit-text-fill-color: transparent !important; text-shadow: none !important; caret-color: transparent !important; } }`;
+  const keptSym = Symbol.for('secret-echo-kept');
+  const keptOf = (el) => {
+    const view = el?.ownerDocument?.defaultView ?? g;
+    return (view[keptSym] ??= new Map());
+  };
+  const timer = Symbol.for('secret-echo-timer');
+  const ours = (sheet) => { try { return sheet.cssRules[0]?.cssText.includes(mark) === true; } catch { return false; } };
+  const shadow = (el) => {
+    if (el.shadowRoot || (el.namespaceURI && el.namespaceURI !== htmlNs)) return el.shadowRoot ?? null;
+    try { return g.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null; } catch { return null; }
+  };
+  const walkRoots = (root, fn) => {
+    fn(root);
+    for (const el of Array.from(root.querySelectorAll('*'))) {
+      const own = shadow(el);
+      if (own) walkRoots(own, fn);
+      if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') continue;
+      let inner = null;
+      try { inner = el.contentDocument ?? null; } catch { inner = null; }
+      if (inner?.defaultView) walkRoots(inner, fn);
+    }
+  };
+  const restoreEl = (el, saved) => {
+    if (!saved) return;
+    for (const [prop, [val, pri]] of Object.entries(saved.props)) {
+      if (val) el.style?.setProperty(prop, val, pri);
+      else el.style?.removeProperty(prop);
+    }
+    if (!saved.styled && el.getAttribute?.('style') === '') el.removeAttribute?.('style');
+    el.removeAttribute?.(attr);
+  };
+  const viewsSeen = new Set([g]);
+  const off = () => {
+    walkRoots(g.document, (root) => {
+      const view = root.defaultView ?? root.ownerDocument?.defaultView;
+      if (view) viewsSeen.add(view);
+      const others = root.adoptedStyleSheets?.filter((sheet) => !ours(sheet));
+      if (others && others.length !== root.adoptedStyleSheets.length) root.adoptedStyleSheets = others;
+    });
+    for (const view of viewsSeen) {
+      const map = view[keptSym];
+      if (!map) continue;
+      for (const [el, saved] of map) restoreEl(el, saved);
+      map.clear();
+    }
+  };
+  const checkOnly = on === 'check';
+  if (!on) {
+    off();
+    g.clearTimeout(g[timer]);
+    return { covered: 0, bare: 0, learned: [] };
+  }
+
+  const MASK_RE = /^[\u2022\u25cf\u25cb*\s]+$/;
+  const NON_TEXT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/i;
+  const ORDINARY_TYPES = new Set(['email', 'url', 'search']);
+  const ORDINARY_NAME_RE = /\b(?:email|e\s*mail|username|user\s*name|phone|mobile|telephone|search|address|street|city|zip|postal|first\s*name|last\s*name|full\s*name|company|website|url)\b/;
+  const NON_OTP_NUM_RE = /\b(?:zip|postal|year|month|day|qty|quantity|amount|price|age|count|width|height|port|phone|mobile|email|address|street)\b/;
+  const CODE_HINT_RE = /\b(?:code|otp|pin|token|key|secret|pass|cvv|cvc|csc|2fa|mfa|totp|verify|verification|digit|auth)\b/;
+  const DIGIT_PAT_RE = /^\^?(?:\\d|\[0-9\]|\[0-9a-zA-Z\]|\.)(?:\{1\}|\*|\+)?\$?$/;
+  const SEP_BLOCK_RE = /^(?:H[1-6]|LEGEND|HR|FIELDSET)$/;
+  const COVER_SECRETS_SEL = 'input[type="password" i], [data-impeccable-secret-field], [data-impeccable-secret-maybe], input:not([type="checkbox" i], [type="radio" i], [type="button" i], [type="submit" i], [type="hidden" i], [type="file" i], [type="range" i], [type="color" i], [type="image" i], [type="reset" i], [type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]):is([name*="passw" i], [name*="pwd" i], [id*="passw" i], [id*="pwd" i], [placeholder*="passw" i], [placeholder*="pwd" i], [aria-label*="passw" i], [aria-label*="pwd" i]), [autocomplete*="password" i], [autocomplete*="one-time-code" i], [autocomplete*="cc-" i]';
+  const SECRET_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|(?:email|phone|mobile|sms|text)\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+  const SECRET_EXACT_SET = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
+  const normSecret = (s) => String(s ?? '').normalize('NFKC').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const isSecretName = (s) => { const n = normSecret(s); return Boolean(n) && (SECRET_EXACT_SET.has(n) || SECRET_RE.test(n)); };
+  const refCache = new Map();
+  const nodeTexts = (node) => {
+    let cached = refCache.get(node);
+    if (cached) return cached;
+    const readIds = (attrName) => {
+      const out = [];
+      const root = node.getRootNode?.();
+      for (const id of String(node.getAttribute?.(attrName) ?? '').trim().split(/\s+/)) {
+        if (id) out.push(root?.getElementById?.(id)?.textContent ?? node.ownerDocument?.getElementById?.(id)?.textContent ?? '');
+      }
+      return out;
+    };
+    cached = {
+      name: [node.getAttribute?.('aria-label') ?? '', node.getAttribute?.('title') ?? '', ...readIds('aria-labelledby')].join(' '),
+      desc: [node.getAttribute?.('aria-description') ?? '', ...readIds('aria-describedby')].join(' '),
+    };
+    refCache.set(node, cached);
+    return cached;
+  };
+  const closestGroup = (el) => {
+    for (let cur = el; cur;) {
+      const hit = cur.closest?.('fieldset, [role="group"]');
+      if (hit) return hit;
+      cur = cur.getRootNode?.()?.host ?? null;
+    }
+    return null;
+  };
+  const isSecretGroup = (node) => {
+    if (!node?.matches?.('fieldset, [role="group"]')) return false;
+    const gt = nodeTexts(node);
+    const nameStr = `${gt.name} ${node.querySelector?.('legend')?.textContent ?? ''}`;
+    if (isSecretName(nameStr)) return true;
+    const normName = normSecret(nameStr);
+    if (ORDINARY_NAME_RE.test(normName) && !CODE_HINT_RE.test(normName)) return false;
+    return isSecretName(gt.desc);
+  };
+  const isOtpAutocomplete = (el) => String(el?.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/).includes('one-time-code');
+  const isOtpBox = (el, peerHasOtp) => {
+    if (String(el.tagName ?? '').toUpperCase() !== 'INPUT') return false;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (NON_TEXT.test(type) || ORDINARY_TYPES.has(type)) return false;
+    const mlAttr = el.getAttribute?.('maxlength');
+    const ml = mlAttr != null && mlAttr !== '' ? Number(mlAttr) : NaN;
+    if (Number.isFinite(ml) && ml > 1) return false;
+    if (ml === 1) return true;
+    const val = String(el.value ?? '');
+    if (val.length > 1) return false;
+    if (peerHasOtp || isOtpAutocomplete(el)) return true;
+    const lbl = normSecret(`${el.getAttribute?.('aria-label') ?? ''} ${el.getAttribute?.('name') ?? ''} ${el.getAttribute?.('id') ?? ''} ${el.getAttribute?.('placeholder') ?? ''}`);
+    if (/\b(?:digit|character|char|box|otp|code|pin)\s*\d+\b/i.test(lbl)) return true;
+    const im = String(el.getAttribute?.('inputmode') ?? '').toLowerCase();
+    const pat = String(el.getAttribute?.('pattern') ?? '').trim();
+    if ((im === 'numeric' || im === 'decimal' || im === 'tel' || (pat && DIGIT_PAT_RE.test(pat))) && (!NON_OTP_NUM_RE.test(lbl) || CODE_HINT_RE.test(lbl))) return true;
+    return false;
+  };
+  const hasSepBetween = (a, b) => {
+    if (!a || !b || a === b || a.parentElement !== b.parentElement) return false;
+    for (let cur = a.nextElementSibling; cur && cur !== b; cur = cur.nextElementSibling) {
+      if (SEP_BLOCK_RE.test(String(cur.tagName ?? '').toUpperCase()) || isSecretGroup(cur)) return true;
+    }
+    return false;
+  };
+  const otpRunInputs = new Set();
+  const otpRunScope = new Map();
+  const collectOtpRuns = (root) => {
+    const inputs = Array.from(root.querySelectorAll('input'));
+    const visByParent = new Map();
+    const otpByScope = new Set();
+    for (const el of inputs) {
+      const t = String(el.getAttribute?.('type') ?? '').toLowerCase();
+      if (isOtpAutocomplete(el)) {
+        if (el.parentElement) otpByScope.add(el.parentElement);
+        if (el.parentElement?.parentElement) otpByScope.add(el.parentElement.parentElement);
+      }
+      if (!NON_TEXT.test(t) && el.parentElement) visByParent.set(el.parentElement, (visByParent.get(el.parentElement) ?? 0) + 1);
+    }
+    let run = [];
+    let runScope = null;
+    let runWrapped = false;
+    const flush = () => {
+      if (run.length >= 4 && run.length <= 10) {
+        const key = run[0];
+        for (const el of run) { otpRunInputs.add(el); otpRunScope.set(el, key); }
+      }
+      run = [];
+      runScope = null;
+      runWrapped = false;
+    };
+    for (const el of inputs) {
+      const t = String(el.getAttribute?.('type') ?? '').toLowerCase();
+      if (t === 'hidden') continue;
+      const p1 = el.parentElement;
+      const wrapped = Boolean(p1 && visByParent.get(p1) <= 3 && !isSecretGroup(p1) && p1.parentElement);
+      const scope = wrapped ? p1.parentElement : p1;
+      const peerHasOtp = Boolean((scope && otpByScope.has(scope)) || (p1 && otpByScope.has(p1)));
+      if (!isOtpBox(el, peerHasOtp)) { flush(); continue; }
+      const prev = run[run.length - 1];
+      if (prev) {
+        const same = scope === runScope && wrapped === runWrapped && !hasSepBetween(wrapped ? prev.parentElement : prev, wrapped ? p1 : el);
+        if (!same) flush();
+      }
+      if (!run.length) { runScope = scope; runWrapped = wrapped; }
+      run.push(el);
+    }
+    flush();
+  };
+  const isConfirmedSecretInput = (el) => {
+    const tag = String(el.tagName ?? '').toUpperCase();
+    const editable = el.isContentEditable === true;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !editable) return false;
+    const type = String(el.getAttribute?.('type') ?? '').toLowerCase();
+    if (tag === 'INPUT' && NON_TEXT.test(type)) return false;
+    if (el.hasAttribute?.('data-impeccable-secret-field') || el.hasAttribute?.('data-impeccable-secret-maybe')) return true;
+    if (tag === 'INPUT' && type === 'password') return true;
+    const ac = String(el.getAttribute?.('autocomplete') ?? '').toLowerCase().split(/\s+/);
+    if (ac.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
+    if (['name', 'id', 'placeholder', 'aria-label'].some((a) => /passw|pwd/i.test(el.getAttribute?.(a) ?? ''))) return true;
+    if (otpRunInputs.has(el)) return true;
+    const own = nodeTexts(el);
+    const nameParts = ['name', 'id', 'placeholder'].map((a) => el.getAttribute?.(a) ?? '');
+    nameParts.push(own.name);
+    for (const l of Array.from(el.labels ?? [])) nameParts.push(l.textContent ?? '');
+    const descParts = [own.desc];
+    const grp = closestGroup(el);
+    if (grp) {
+      const gt = nodeTexts(grp);
+      nameParts.push(gt.name);
+      const legend = grp.querySelector?.('legend')?.textContent;
+      if (legend) nameParts.push(legend);
+      descParts.push(gt.desc);
+    }
+    const nameStr = nameParts.join(' ');
+    if (isSecretName(nameStr)) return true;
+    const normName = normSecret(nameStr);
+    const ordinary = ORDINARY_TYPES.has(type) || (ORDINARY_NAME_RE.test(normName) && !CODE_HINT_RE.test(normName));
+    return !ordinary && isSecretName(descParts.join(' '));
+  };
+
+  const given = new Set((Array.isArray(needles) ? needles : []).map((v) => String(v ?? '').replace(/\s+/g, ' ').trim()).filter((v) => v.length >= 3 && !MASK_RE.test(v)));
+  const vals = new Set(given);
+  const learned = [];
+  let overflow = false;
+  const addVal = (raw) => {
+    const v = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    if (v.length < 3 || MASK_RE.test(v) || vals.has(v)) return;
+    if (vals.size >= 64) { overflow = true; return; }
+    vals.add(v);
+    if (!given.has(v)) learned.push(v);
+  };
+  const secretInputs = new Set();
+  walkRoots(g.document, (root) => {
+    collectOtpRuns(root);
+    const shortRun = [];
+    const flushShort = () => {
+      if (shortRun.length >= 2) {
+        const byGroup = new Map();
+        for (const item of shortRun) {
+          const list = byGroup.get(item.group) ?? [];
+          list.push(item.v);
+          byGroup.set(item.group, list);
+        }
+        for (const parts of byGroup.values()) {
+          if (parts.length >= 2) {
+            const joined = parts.join('');
+            const minJoined = parts.every((p) => p.length === 1) ? 3 : 4;
+            if (joined.length >= minJoined && joined.length <= 64) addVal(joined);
+          }
+        }
+      }
+      shortRun.length = 0;
+    };
+    for (const el of Array.from(root.querySelectorAll('input, textarea, [contenteditable]:not([contenteditable="false" i])'))) {
+      if (String(el.tagName ?? '').toUpperCase() === 'INPUT' && String(el.getAttribute?.('type') ?? '').toLowerCase() === 'hidden') continue;
+      if (!isConfirmedSecretInput(el)) { flushShort(); continue; }
+      secretInputs.add(el);
+      const rawVal = el.isContentEditable ? el.textContent : el.value;
+      const v = String(rawVal ?? '').replace(/\s+/g, ' ').trim();
+      if (!v || MASK_RE.test(v)) { flushShort(); continue; }
+      if (v.length >= 3) addVal(v);
+      if (v.length <= 4) {
+        const group = otpRunScope.get(el) ?? closestGroup(el) ?? el.closest?.('form') ?? el.parentElement ?? root;
+        shortRun.push({ v, group });
+      } else flushShort();
+    }
+    flushShort();
+  });
+
+  if (overflow) {
+    if (!checkOnly) { off(); g.clearTimeout(g[timer]); }
+    return { covered: 0, bare: 0, learned: checkOnly ? [] : learned, overflow: true };
+  }
+  if (!vals.size && !secretInputs.size) {
+    if (!checkOnly) { off(); g.clearTimeout(g[timer]); }
+    return { covered: 0, bare: 0, learned: [] };
+  }
+
+  const SEP_NO_H = /^[\s\u00a0\u200b-\u200d\u2060\ufeff\u00ad]$/;
+  const SEP_H = /^[\s\u00a0\u200b-\u200d\u2060\ufeff\u00ad-]$/;
+  const ALNUM = /^[A-Za-z0-9]$/;
+  const DIGIT = /^\d$/;
+  const ENC = new TextEncoder();
+  const DEC = new TextDecoder('utf-8', { fatal: false });
+  const DEC_STRICT = new TextDecoder('utf-8', { fatal: true });
+  const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', plus: '+', sol: '/', equals: '=', colon: ':', num: '#', percnt: '%', commat: '@', lowbar: '_', hyphen: '-', dash: '-' };
+  const toB64 = (s) => { const b = ENC.encode(s); let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(bin); };
+  const fromB64 = (tok) => {
+    if (tok.length > 2048) return null;
+    const u = tok.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+    if (u.length < 4 || u.length % 4 === 1) return null;
+    try {
+      const bin = atob(u + '='.repeat((4 - (u.length % 4)) % 4));
+      const b = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+      return DEC.decode(b);
+    } catch { return null; }
+  };
+  const fromHex = (tok) => {
+    if (tok.length < 6 || tok.length > 2048 || tok.length % 2 !== 0) return null;
+    const b = new Uint8Array(tok.length / 2);
+    for (let i = 0; i < b.length; i++) b[i] = parseInt(tok.slice(i * 2, i * 2 + 2), 16);
+    try { return DEC_STRICT.decode(b); } catch { return null; }
+  };
+  const foldLower = (text) => {
+    let lower = '';
+    const starts = [], ends = [];
+    for (let i = 0; i < text.length;) {
+      const cp = text.codePointAt(i);
+      const step = cp > 0xffff ? 2 : 1;
+      const f = text.slice(i, i + step).toLowerCase().replace(/ς/g, 'σ');
+      lower += f;
+      for (let k = 0; k < f.length; k++) { starts.push(i); ends.push(i + step); }
+      i += step;
+    }
+    return { lower, starts, ends };
+  };
+  const entries = [...vals].sort((a, b) => b.length - a.length).map((raw) => {
+    const compactNum = raw.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff\u00ad-]+/g, '');
+    const isNumeric = compactNum.length >= 3 && compactNum.length <= 32 && /^\d+$/.test(compactNum);
+    const lower = foldLower(raw).lower;
+    const compact = foldLower(raw.replace(/[\s\u00a0\u200b-\u200d\u2060\ufeff\u00ad]+/g, '')).lower;
+    const b64Set = new Set();
+    for (const base of isNumeric && compactNum !== raw ? [raw, compactNum] : [raw]) {
+      const std = toB64(base).replace(/=+$/, '');
+      if (std.length >= 4) { b64Set.add(std); b64Set.add(std.replace(/\+/g, '-').replace(/\//g, '_')); }
+    }
+    return { raw, lower, isNumeric, compactNum, compact, b64: [...b64Set] };
+  });
+  const okBound = (text, start, end, numeric, needle) => {
+    if (numeric) return !(start > 0 && DIGIT.test(text[start - 1])) && !(end < text.length && DIGIT.test(text[end]));
+    if (start > 0 && ALNUM.test(needle[0]) && ALNUM.test(text[start - 1])) return false;
+    if (end < text.length && ALNUM.test(needle[needle.length - 1]) && ALNUM.test(text[end])) return false;
+    return true;
+  };
+  const scanDirect = (text, minLen = 3) => {
+    const out = [];
+    if (!text) return out;
+    const { lower, starts: lowerStarts, ends: lowerEnds } = foldLower(text);
+    let normStr = null, normStarts = null, normEnds = null, caseStr = null, caseIdx = null;
+    const prep = () => {
+      if (normStr !== null) return;
+      normStr = ''; normStarts = []; normEnds = []; caseStr = ''; caseIdx = [];
+      for (let i = 0; i < text.length;) {
+        const cp = text.codePointAt(i);
+        const step = cp > 0xffff ? 2 : 1;
+        const unit = text.slice(i, i + step);
+        if (step === 1 && SEP_NO_H.test(unit)) { i += 1; continue; }
+        const f = unit.toLowerCase().replace(/ς/g, 'σ');
+        normStr += f;
+        for (let k = 0; k < f.length; k++) { normStarts.push(i); normEnds.push(i + step); }
+        for (let k = 0; k < step; k++) { caseStr += text[i + k]; caseIdx.push(i + k); }
+        i += step;
+      }
+    };
+    for (const e of entries) {
+      if (e.raw.length < minLen) continue;
+      if (e.isNumeric) {
+        const digits = e.compactNum;
+        for (let i = 0; i < text.length; i++) {
+          if (text[i] !== digits[0]) continue;
+          let pos = i + 1, d = 1;
+          while (d < digits.length && pos < text.length) {
+            let sep = 0;
+            while (pos < text.length && sep < 3 && SEP_H.test(text[pos])) { pos += 1; sep += 1; }
+            if (pos >= text.length || text[pos] !== digits[d]) break;
+            pos += 1; d += 1;
+          }
+          if (d === digits.length && (digits.length > 3 || okBound(text, i, pos, true, digits))) out.push([i, pos]);
+        }
+      } else {
+        for (let at = lower.indexOf(e.lower); at !== -1; at = lower.indexOf(e.lower, at + e.lower.length)) {
+          const start = lowerStarts[at], end = lowerEnds[at + e.lower.length - 1];
+          if (e.lower.length > 3 || okBound(text, start, end, false, e.lower)) out.push([start, end]);
+        }
+        if (e.compact.length >= 3) {
+          prep();
+          for (let at = normStr.indexOf(e.compact); at !== -1; at = normStr.indexOf(e.compact, at + 1)) {
+            let ok = true;
+            for (let k = 1; k < e.compact.length; k++) if (normStarts[at + k] - normEnds[at + k - 1] > 3) { ok = false; break; }
+            if (!ok) continue;
+            const start = normStarts[at], end = normEnds[at + e.compact.length - 1];
+            const slice = text.slice(start, end);
+            const inserted = foldLower(slice).lower !== e.lower && /\s/.test(slice);
+            if ((e.compact.length === 3 || inserted) && !okBound(text, start, end, false, e.compact)) continue;
+            out.push([start, end]);
+          }
+        }
+      }
+      if (e.b64.length) {
+        prep();
+        for (const b64 of e.b64) {
+          for (let at = caseStr.indexOf(b64); at !== -1; at = caseStr.indexOf(b64, at + 1)) {
+            let ok = true;
+            for (let k = 1; k < b64.length; k++) if (caseIdx[at + k] - caseIdx[at + k - 1] - 1 > 3) { ok = false; break; }
+            if (!ok) continue;
+            const start = caseIdx[at];
+            let end = caseIdx[at + b64.length - 1] + 1;
+            let eq = 0;
+            while (eq < 2 && end < text.length && text[end] === '=') { end += 1; eq += 1; }
+            if (b64.length <= 4 && !okBound(text, start, end, false, b64)) continue;
+            out.push([start, end]);
+          }
+        }
+      }
+    }
+    return out;
+  };
+  const scanTokens = (text) => {
+    const out = [];
+    if (!text || text.length < 4) return out;
+    const seen = new Set();
+    const check = (re) => {
+      for (const m of text.matchAll(re)) {
+        const key = `${m.index}:${m[0].length}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const dec = fromB64(m[0]);
+        if (dec) {
+          let hit = scanDirect(dec).length > 0;
+          if (!hit && dec.includes('%')) {
+            const pct = decPct(dec, false);
+            if (pct) hit = scanDirect(pct.text).length > 0;
+          }
+          if (!hit && dec.includes('+')) {
+            const pct = decPct(dec, true);
+            if (pct) hit = scanDirect(pct.text).length > 0;
+          }
+          if (hit) out.push([m.index, m.index + m[0].length]);
+        }
+      }
+    };
+    check(/[A-Za-z0-9+_-]{4,}={0,2}/g);
+    if (text.includes('/')) check(/[A-Za-z0-9+/_-]{4,}={0,2}/g);
+    if (text.length >= 6) {
+      for (const m of text.matchAll(/[0-9a-fA-F]{6,}/g)) {
+        const dec = fromHex(m[0]);
+        if (dec && scanDirect(dec, 3).length) out.push([m.index, m.index + m[0].length]);
+      }
+    }
+    return out;
+  };
+  const decPct = (text, plus) => {
+    let out = '', changed = false;
+    const map = [];
+    for (let i = 0; i < text.length;) {
+      if (text[i] === '%' && i + 2 < text.length && /^[0-9a-fA-F]{2}$/.test(text.slice(i + 1, i + 3))) {
+        const bytes = [], spans = [];
+        while (i + 2 < text.length && text[i] === '%' && /^[0-9a-fA-F]{2}$/.test(text.slice(i + 1, i + 3))) {
+          bytes.push(parseInt(text.slice(i + 1, i + 3), 16)); spans.push([i, i + 3]); i += 3;
+        }
+        for (let b = 0; b < bytes.length;) {
+          const f = bytes[b], need = f < 0x80 ? 1 : (f & 0xe0) === 0xc0 ? 2 : (f & 0xf0) === 0xe0 ? 3 : (f & 0xf8) === 0xf0 ? 4 : 0;
+          let dec = null;
+          if (need > 0 && b + need <= bytes.length) { try { dec = DEC_STRICT.decode(new Uint8Array(bytes.slice(b, b + need))); } catch { dec = null; } }
+          if (dec !== null) { changed = true; const s = spans[b][0], e = spans[b + need - 1][1]; for (let u = 0; u < dec.length; u++) map.push([s, e]); out += dec; b += need; }
+          else { const [s, e] = spans[b]; for (let k = s; k < e; k++) { out += text[k]; map.push([k, k + 1]); } b += 1; }
+        }
+        continue;
+      }
+      if (plus && text[i] === '+') { changed = true; out += ' '; map.push([i, i + 1]); i += 1; continue; }
+      out += text[i]; map.push([i, i + 1]); i += 1;
+    }
+    return changed ? { text: out, map } : null;
+  };
+  const decEnt = (text) => {
+    let out = '', changed = false;
+    const map = [];
+    for (let i = 0; i < text.length;) {
+      if (text[i] === '&') {
+        const rest = text.slice(i, i + 20);
+        let dec = null, len = 0;
+        const dm = /^&#([0-9]{1,7});?/.exec(rest), hm = !dm ? /^&#[xX]([0-9a-fA-F]{1,6});?/.exec(rest) : null, nm = !dm && !hm ? /^&([A-Za-z][A-Za-z0-9]{1,15});/.exec(rest) : null;
+        if (dm) { const cp = parseInt(dm[1], 10); if (cp > 0 && cp <= 0x10ffff) { dec = String.fromCodePoint(cp); len = dm[0].length; } }
+        else if (hm) { const cp = parseInt(hm[1], 16); if (cp > 0 && cp <= 0x10ffff) { dec = String.fromCodePoint(cp); len = hm[0].length; } }
+        else if (nm) { const h = ENT[nm[1]] ?? ENT[nm[1].toLowerCase()]; if (h !== undefined) { dec = h; len = nm[0].length; } }
+        if (dec !== null) { changed = true; for (let u = 0; u < dec.length; u++) map.push([i, i + len]); out += dec; i += len; continue; }
+      }
+      out += text[i]; map.push([i, i + 1]); i += 1;
+    }
+    return changed ? { text: out, map } : null;
+  };
+  const compose = (m1, m2) => m2.map(([s, e]) => [m1[s][0], m1[e - 1][1]]);
+  const matchSpans = (text) => {
+    if (!text) return [];
+    const out = [...scanDirect(text), ...scanTokens(text)];
+    const addMapped = (t, m) => {
+      for (const [s, e] of [...scanDirect(t), ...scanTokens(t)]) out.push([m[s][0], m[e - 1][1]]);
+    };
+    if (text.includes('%') || text.includes('+')) {
+      for (const plus of text.includes('+') ? [false, true] : [false]) {
+        const r1 = decPct(text, plus);
+        if (!r1) continue;
+        addMapped(r1.text, r1.map);
+        if (r1.text.includes('%')) { const r2 = decPct(r1.text, plus); if (r2) addMapped(r2.text, compose(r1.map, r2.map)); }
+      }
+    }
+    if (text.includes('&')) {
+      const e1 = decEnt(text);
+      if (e1) {
+        addMapped(e1.text, e1.map);
+        if (e1.text.includes('%')) { const ep = decPct(e1.text, false); if (ep) addMapped(ep.text, compose(e1.map, ep.map)); }
+        if (e1.text.includes('&')) { const e2 = decEnt(e1.text); if (e2) addMapped(e2.text, compose(e1.map, e2.map)); }
+      }
+    }
+    return out;
+  };
+
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK', 'OPTION', 'OPTGROUP']);
+  const BLOCK_TAGS = new Set(['P', 'LI', 'TR', 'TABLE', 'UL', 'OL', 'DL', 'DT', 'DD', 'BLOCKQUOTE', 'ARTICLE', 'SECTION', 'MAIN', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIALOG', 'FORM', 'FIELDSET', 'HR', 'CAPTION', 'FIGCAPTION']);
+  const isDrawnCovered = (el) => {
+    try {
+      const look = el.ownerDocument?.defaultView?.getComputedStyle(el);
+      const drawn = Boolean(look?.display) && look.display !== 'none' && (el.getClientRects?.().length ?? 1) > 0;
+      if (!drawn) return true;
+      if (el.namespaceURI === svgNs) return look.visibility === 'hidden' || look.opacity === '0';
+      const black = look.backgroundColor === 'rgb(0, 0, 0)' || /^rgb\(0, 0, 0\) .*inset/.test(look.boxShadow ?? '');
+      return /brightness\(0\)/.test(look.filter ?? '') && black && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(look.webkitTextFillColor ?? 'transparent');
+    } catch {
+      return false;
+    }
+  };
+  const coverKept = g[Symbol.for('secret-cover-kept')];
+  const hits = new Set();
+  let bare = 0;
+  for (const el of secretInputs) {
+    // Fields matching coverSecrets' selector (across both LOOKOUT and scripting worlds) are owned by coverSecrets so
+    // coverEchoes never snapshots their black inline styles; if one isn't drawn black, count it bare directly.
+    const ownedByCoverSecrets = Boolean(coverKept?.has?.(el) || el.matches?.(COVER_SECRETS_SEL));
+    if (ownedByCoverSecrets) {
+      if (!isDrawnCovered(el)) bare += 1;
+    } else {
+      hits.add(el);
+    }
+  }
+  const sheetDone = new Set();
+  const ensureSheet = (root, Made) => {
+    if (!root?.adoptedStyleSheets || !Made || sheetDone.has(root)) return;
+    sheetDone.add(root);
+    const others = root.adoptedStyleSheets.filter((sheet) => !ours(sheet));
+    if (others.length === root.adoptedStyleSheets.length) {
+      const sheet = new Made();
+      sheet.replaceSync(rule);
+      root.adoptedStyleSheets = [...others, sheet];
+    }
+  };
+  const scanRoot = (root, Made) => {
+    const run = [];
+    const flush = () => {
+      if (!run.length) return;
+      if (run.length === 1) {
+        if (matchSpans(run[0].text).length) hits.add(run[0].el);
+      } else {
+        const ends = [];
+        let joined = '';
+        for (const item of run) { joined += item.text; ends.push(joined.length); }
+        for (const [s, e] of matchSpans(joined)) {
+          const first = ends.findIndex((x) => x > s);
+          const last = ends.findIndex((x) => x >= e);
+          if (first !== -1 && last >= first) for (let i = first; i <= last; i++) hits.add(run[i].el);
+        }
+      }
+      run.length = 0;
+    };
+    const walkNode = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const el = node.parentElement;
+        if (!el || SKIP_TAGS.has(String(el.tagName ?? '').toUpperCase()) || secretInputs.has(el)) return;
+        const txt = String(node.nodeValue ?? '');
+        if (txt) run.push({ el, text: txt });
+        return;
+      }
+      if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return;
+      const tag = node.nodeType === 1 ? String(node.tagName ?? '').toUpperCase() : '';
+      if (tag && (SKIP_TAGS.has(tag) || secretInputs.has(node))) { flush(); return; }
+      const isBlock = tag && BLOCK_TAGS.has(tag);
+      if (isBlock) flush();
+      if (node.nodeType === 1) {
+        if ((tag === 'INPUT' && String(node.getAttribute?.('type') ?? '').toLowerCase() !== 'hidden') || tag === 'TEXTAREA') {
+          if (node.value && matchSpans(String(node.value)).length) hits.add(node);
+        }
+        if (tag === 'SELECT') {
+          const selText = node.options?.[node.selectedIndex]?.text ?? '';
+          if (selText && matchSpans(String(selText)).length) hits.add(node);
+        }
+        if (tag === 'IMG' && node.alt && matchSpans(String(node.alt)).length) hits.add(node);
+        const view = node.ownerDocument?.defaultView;
+        if (view?.getComputedStyle) {
+          for (const pseudo of ['::before', '::after']) {
+            try {
+              const content = view.getComputedStyle(node, pseudo)?.content;
+              if (content && content.length > 2 && content[0] === '"' && content[content.length - 1] === '"' && matchSpans(content.slice(1, -1)).length) hits.add(node);
+            } catch { /* ignore */ }
+          }
+        }
+        const own = shadow(node);
+        if (own) { flush(); scanRoot(own, Made); }
+        if (tag === 'IFRAME' || tag === 'FRAME') {
+          flush();
+          let inner = null;
+          try { inner = node.contentDocument ?? null; } catch { inner = null; }
+          if (inner?.defaultView) scanRoot(inner, inner.defaultView.CSSStyleSheet);
+          return;
+        }
+      }
+      for (const child of Array.from(node.childNodes ?? [])) walkNode(child);
+      if (isBlock) flush();
+    };
+    walkNode(root === g.document ? (g.document.body ?? g.document.documentElement) : root);
+    flush();
+    if (!checkOnly && hits.size) ensureSheet(root, Made);
+  };
+  if (vals.size) scanRoot(g.document, g.CSSStyleSheet);
+  if (checkOnly) {
+    walkRoots(g.document, (root) => {
+      const view = root.defaultView ?? root.ownerDocument?.defaultView;
+      if (view) viewsSeen.add(view);
+    });
+    const toVerify = new Set(hits);
+    for (const view of viewsSeen) {
+      const map = view[keptSym];
+      if (map) for (const el of map.keys()) if (el?.isConnected) toVerify.add(el);
+    }
+    for (const rawEl of toVerify) {
+      let el = rawEl;
+      while (el && !el.style) el = el.parentElement;
+      if (!el?.style || !isDrawnCovered(el)) bare += 1;
+    }
+    return { covered: toVerify.size, bare, learned: [], ...(overflow ? { overflow: true } : {}) };
+  }
+  for (const el of hits) {
+    const r = el.getRootNode?.();
+    const Made = (r?.defaultView ?? el.ownerDocument?.defaultView ?? g).CSSStyleSheet;
+    if (r) ensureSheet(r, Made);
+  }
+
+  walkRoots(g.document, (root) => {
+    const view = root.defaultView ?? root.ownerDocument?.defaultView;
+    if (view) viewsSeen.add(view);
+  });
+  for (const view of viewsSeen) {
+    const map = view[keptSym];
+    if (!map) continue;
+    for (const [el, saved] of [...map]) {
+      if (!hits.has(el)) { restoreEl(el, saved); map.delete(el); }
+    }
+  }
+  for (const rawEl of hits) {
+    let el = rawEl;
+    while (el && !el.style) el = el.parentElement;
+    if (!el?.style) { bare += 1; continue; }
+    const isSvg = el.namespaceURI === svgNs;
+    const propsToSet = isSvg ? svgWear : wear;
+    const map = keptOf(el);
+    // Each document owns its own kept map on its defaultView; if another world already marked el, never snapshot black cover styles as originals.
+    if (map.has(el) || !el.hasAttribute(attr)) {
+      const saved = map.get(el) ?? { styled: el.hasAttribute('style'), props: {} };
+      el.setAttribute(attr, '');
+      for (const [prop, val] of Object.entries(propsToSet)) {
+        if (!(prop in saved.props)) saved.props[prop] = [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)];
+        el.style.setProperty(prop, val, 'important');
+      }
+      map.set(el, saved);
+    }
+    if (!isDrawnCovered(el)) bare += 1;
+  }
+  g.clearTimeout(g[timer]);
+  if (forMs) g[timer] = g.setTimeout(off, forMs);
+  return { covered: hits.size, bare, learned, ...(overflow ? { overflow: true } : {}) };
 }
 
 /** Run by the extension in a frame: its place among the frames around it (`window.frames`), -1 at the top or unlisted. */
@@ -1242,36 +2419,117 @@ function submitsAt(at, enter, start) {
 }
 
 /**
+ * The words of the row the control under a press sits in, from the node Chrome hit: its table row, list item or
+ * article, else the widest box around it that holds no other control like it (same tag, same words). A box that does
+ * spans rows, so the row is never read past it; with none below it, which row is meant can't be told: ''. Runs in the
+ * walk's own world.
+ */
+function rowAt(start) {
+  const control = 'a, button, [role="button"], [role="link"], [role="menuitem"], [role="option"], input:not([type="hidden"]), select, textarea, summary, label, [onclick]';
+  const tag = (e) => String(e?.localName ?? e?.tagName ?? '').toLowerCase();
+  const up = (e) => e?.parentElement ?? e?.getRootNode?.()?.host ?? null;
+  // Each piece of text apart: innerText runs "Pothos" and a "Delete" button beside it together into one word.
+  const text = (e) => {
+    if (!e?.childNodes) return String(e?.innerText || e?.textContent || '').replace(/\s+/g, ' ').trim();
+    const parts = [];
+    const take = (n) => { if (parts.length > 400) return; if (n.nodeType === 3) parts.push(n.nodeValue); else if (!['script', 'style', 'template'].includes(tag(n))) for (const c of n.childNodes) take(c); };
+    take(e);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  };
+  const named = (c) => text(c) || c?.getAttribute?.('aria-label') || c?.getAttribute?.('title') || '';
+  let own = start && start.nodeType !== 1 ? up(start) : start;
+  for (let e = own; e; e = up(e)) if (e.closest?.(control) === e) { own = e; break; }
+  const said = text(own);
+  const like = [tag(own), named(own)].join('\u0000');
+  let widest = '';
+  for (let e = up(own), n = 0; e && n < 12 && !['body', 'html'].includes(tag(e)); e = up(e), n++) {
+    if ([...(e.querySelectorAll?.(control) ?? [])].some((c) => c !== own && [tag(c), named(c)].join('\u0000') === like)) break;
+    const row = text(e);
+    if (row.length > 2000) break;
+    if (row === said) continue;
+    if (['tr', 'li', 'article'].includes(tag(e)) || ['row', 'listitem', 'article'].includes(e.getAttribute?.('role'))) return row;
+    widest = row;
+  }
+  return widest;
+}
+
+/**
  * What a free walk asks the person before: the control a click, Enter or Space, or a typed new line would
- * press that sends something, unless the server marked it or has opened writes for a deed its plan approved. Its name, or null.
- * `around` runs the look (the badge hides for it).
+ * press that sends something, unless the server marked it or has opened writes for a deed its plan approved: its name
+ * and its row (`pressedNow`), or null. `around` runs the look (the badge hides for it).
  */
 export async function submitIn(name, req, around = (look) => look()) {
   const tab = walk;
   if (!tab?.free || tab.writesOpen) return null;
-  const clicks = name === 'mouse' && (req.action === 'click' || req.action === 'down');
-  const keys = name === 'keyboard' && ((req.action === 'press' && ['Enter', ' ', 'Space'].includes(req.key)) || (req.action === 'type' && /[\r\n]/.test(String(req.text ?? ''))));
-  if (!clicks && !keys) return null;
-  const at = clicks ? (req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }) : null;
-  const enter = keys && req.key !== ' ' && req.key !== 'Space';
-  // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
-  // One it can't reach from there (in a frame) is asked about.
-  const found = await around(() => (clicks ? clickedControl(tab, at) : inLookout(`(${submitsAt})(null, ${enter})`))).catch(() => null);
-  // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
-  if (!found || found.value === '\u0000unread') return UNREADABLE;
-  return typeof found.value === 'string' && found.value ? found.value : null;
+  const how = pressOf(tab, name, req);
+  if (!how) return null;
+  const press = await pressIn(tab, how.at, how.enter, around);
+  return press.said === null ? null : press;
 }
 
-/** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it. */
+/**
+ * Where a press lands: `at` the point a click (`click`, or `down` where the pointer is) hits, or null for Enter or Space
+ * or a typed new line, which press the control focus is on (`enter` for all but Space). Null for anything else.
+ */
+function pressOf(tab, name, req) {
+  if (name === 'mouse' && (req?.action === 'click' || req?.action === 'down')) return { at: req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }, enter: false };
+  if (name === 'keyboard' && ((req?.action === 'press' && ['Enter', ' ', 'Space'].includes(req.key)) || (req?.action === 'type' && /[\r\n]/.test(String(req.text ?? ''))))) return { at: null, enter: req.key !== ' ' && req.key !== 'Space' };
+  return null;
+}
+
+/**
+ * What a click, Enter or Space, or a typed new line would press now, whether or not it sends, read as `submitIn` reads
+ * it: `{ said, row, node }`, `said` its name, null when it sends nothing, or UNREADABLE. Read when a press is asked
+ * about and again right before a Yes presses it (control.js): a row that changed meanwhile is not pressed. Null for
+ * anything else.
+ */
+export async function pressedNow(name, req, around = (look) => look()) {
+  const tab = walk;
+  const how = tab ? pressOf(tab, name, req) : null;
+  return how ? pressIn(tab, how.at, how.enter, around) : null;
+}
+
+/** A press at `at`, or a key's at the focus (`at` null), read: `{ said, row, node }`, `node` the one pressed. */
+async function pressIn(tab, at, enter, around) {
+  // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
+  // A key: from the deepest node focus is on. One it can't reach from there (in a frame) is asked about.
+  const found = await around(() => (at ? clickedControl(tab, at) : focusedControl(tab, enter))).catch(() => null);
+  // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
+  if (!found || found.value === '\u0000unread') return { said: UNREADABLE, row: '', node: found?.node };
+  return { said: typeof found.value === 'string' && found.value ? found.value : null, row: typeof found.row === 'string' ? found.row : '', node: found.node };
+}
+
+/** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it, with its row (`rowAt`). */
 async function clickedControl(tab, at) {
   const hit = await nodeAt(at.x, at.y);
   await inLookout('0');
   const { object } = await cmd('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: tab.lookout.context });
+  return controlOf(object.objectId, hit.backendNodeId, '{ x: 0, y: 0 }, false');
+}
+
+/** `submitsAt` on the deepest node focus is on (`DEEPEST_FOCUS`), as the walk's own world sees it, with its row. */
+async function focusedControl(tab, enter) {
+  await inLookout('0');
+  const { result } = await cmd('Runtime.evaluate', { expression: DEEPEST_FOCUS, contextId: tab.lookout.context, returnByValue: false });
+  // Focus on nothing presses nothing.
+  if (!result?.objectId) return result?.subtype === 'null' ? { value: null, row: '' } : null;
+  let node;
   try {
-    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function () { return (${submitsAt})({ x: 0, y: 0 }, false, this); }`, returnByValue: true });
-    return exceptionDetails ? null : { value: result?.value };
+    ({ node } = await cmd('DOM.describeNode', { objectId: result.objectId }));
+  } catch (err) {
+    await cmd('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
+    throw err;
+  }
+  return controlOf(result.objectId, node?.backendNodeId, `null, ${enter === true}`);
+}
+
+/** `submitsAt(args, this)` and `rowAt(this)` on the node `objectId` holds, released after: `{ value, row, node }`. */
+async function controlOf(objectId, node, args) {
+  try {
+    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId, functionDeclaration: `function () { return { said: (${submitsAt})(${args}, this), row: (() => { try { return (${rowAt})(this); } catch { return ''; } })() }; }`, returnByValue: true });
+    return exceptionDetails ? null : { value: result?.value?.said, row: result?.value?.row, node };
   } finally {
-    await cmd('Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+    await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
   }
 }
 
@@ -1374,6 +2632,13 @@ async function hitIn(to, at, x, y, originOf, path) {
 /** The widest scrollbar a frame's layout viewport leaves out of its box, in CSS pixels. */
 const SCROLLBAR_PX = 20;
 
+/** The deepest element focus is on, through open shadow roots and same-origin frames, as far as a page script can see (cross-model read). */
+const DEEPEST_FOCUS = `(() => { let el = document.activeElement; for (;;) {
+      if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      const tag = String(el?.localName ?? '').toLowerCase();
+      if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement) { el = inner.activeElement; continue; } }
+      return el; } })()`;
+
 /**
  * Whether a key would go somewhere the walk can't see: the deepest element focus is on (through open shadow roots) holds
  * a closed shadow root, whose inside no page script can read (a card field, a frame), or is a frame not on the walk's
@@ -1384,13 +2649,7 @@ async function focusHidden() {
   let objectId = null;
   try {
     await inLookout('0');
-    // Through open shadow roots and same-origin frames, as far as a page script can see (cross-model read).
-    const deepest = `(() => { let el = document.activeElement; for (;;) {
-      if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
-      const tag = String(el?.localName ?? '').toLowerCase();
-      if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement) { el = inner.activeElement; continue; } }
-      return el; } })()`;
-    ({ result: { objectId } } = await cmd('Runtime.evaluate', { expression: deepest, contextId: tab.lookout.context, returnByValue: false }));
+    ({ result: { objectId } } = await cmd('Runtime.evaluate', { expression: DEEPEST_FOCUS, contextId: tab.lookout.context, returnByValue: false }));
     if (!objectId) return false;
     const { node } = await cmd('DOM.describeNode', { objectId, depth: 1, pierce: true });
     if ((node.shadowRoots ?? []).some((root) => root.shadowRootType === 'closed')) return true;
@@ -1435,8 +2694,8 @@ export function letPast(on = true) { if (walk) walk.past = on && walk.url ? walk
 
 /** Whether what {@link lookInPage} saw on the walked tab is a sign-in the walk pauses at. */
 // A filled password field holds it past Continue; a field that may hold one (a server's own code could read it) until
-// Continue, as a false alarm there must not hold a walk for the page's life.
-const signInShows = (tab, seen) => isSignInPage(tab.url) || seen?.status === 401 || seen?.filled === true || ((signingIn(seen) || mayRead(tab, seen)) && (!tab.past || tab.past !== tab.url));
+// Continue, as a false alarm there must not hold a walk for the page's life. `strict`: as if Continue was never pressed.
+const signInShows = (tab, seen, strict = false) => isSignInPage(tab.url) || seen?.status === 401 || seen?.filled === true || ((signingIn(seen) || mayRead(tab, seen)) && (strict || !tab.past || tab.past !== tab.url));
 
 /** Whom to tell of a sign-in (control.js pauses the walk). Told synchronously, so the pause holds before anything else is done. */
 let spotted = () => undefined;
@@ -1448,16 +2707,17 @@ const READ_GAP_MS = 100;
 
 /**
  * Whether the walked tab is at a sign-in right now: by its address, or by what the page shows. Null when the page
- * could not be read, even after a few tries: nothing is taken of a page the walk cannot check.
+ * could not be read, even after a few tries: nothing is taken of a page the walk cannot check. `strict`: a password
+ * field still on a page Continue was pressed at counts too.
  */
-export async function signInNow() {
+export async function signInNow({ strict = false } = {}) {
   for (let tries = 0; tries < READS; tries++) {
     if (!walk) return false;
     // Pushed off the tab (`lost`): nothing to read until the walk is back on it.
     if (walk.lost) return null;
     if (isSignInPage(walk.url)) return true;
     const seen = await look();
-    if (seen) return signInShows(walk, seen);
+    if (seen) return signInShows(walk, seen, strict);
     await sleep(READ_GAP_MS);
   }
   return null;
@@ -1515,7 +2775,8 @@ function noteDocument(tab, { type, frame }) {
 /** Fails closed: a walked tab seen off its site is no longer walked. The guard holds every request, so this is the net under it. */
 function escaped(url) {
   if (!walk || stillHome(url, walk.allowed, walk.agent) || (heldAtSignIn && isSignInPage(url))) return;
-  void endWalk({ event: 'stopped', by: 'guard', url: String(url).slice(0, 500) }, 'left-site');
+  if (personOpened(url, walk)) walk.handled ??= 'address';
+  void endWalk({ event: 'stopped', by: 'guard', url: redactWalkUrl(String(url)).slice(0, 500) }, 'left-site');
 }
 
 chrome.debugger?.onEvent.addListener((source, method, params) => {
@@ -1579,6 +2840,17 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       break;
     }
     case 'Runtime.bindingCalled':
+      if (params.name === SECRET_SEEN && typeof params.payload === 'string') {
+        let parsed = null;
+        try { parsed = JSON.parse(params.payload); } catch { /* plain string */ }
+        if (parsed && typeof parsed === 'object' && typeof parsed.value === 'string') {
+          const key = `${params.executionContextId ?? 0}:${String(parsed.id ?? '')}`;
+          learnLiveWalkSecret(key, parsed.value, Boolean(parsed.settled), walk);
+        } else {
+          learnWalkSecret(params.payload, walk);
+        }
+        break;
+      }
       // The walk sends no input while paused: a press or key then, not one of its own still being answered, is the person's.
       if (params.name === FELT && driver.by === 'sign-in' && ownInput.busy === 0 && Date.now() - ownInput.at > OWN_INPUT_MS) {
         touched = Date.now();
@@ -1601,6 +2873,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       void frameLoads(walk, params.url);
       const seen = popups.announce(params.url);
       if (seen !== null) closePopup(seen.id, params.url, addressOf(seen) !== undefined);
+      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
       break;
     }
     case 'Page.frameNavigated':
@@ -1640,14 +2913,14 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
     case 'Runtime.consoleAPICalled':
       if (walk.agent && (params.type === 'error' || params.type === 'assert') && allowedContext(walk, params.executionContextId)) {
         const frame = params.stackTrace?.callFrames?.[0];
-        recordConsole(walk, params.type, formatConsoleArgs(params.args), frame?.url, frame?.lineNumber);
+        recordConsole(walk, params.type, formatConsoleArgs(params.args, walkMatcher(walk)), frame?.url, frame?.lineNumber);
       }
       break;
     case 'Runtime.exceptionThrown':
       if (walk.agent && allowedContext(walk, params.exceptionDetails?.executionContextId)) {
         const d = params.exceptionDetails ?? {};
         const desc = d.exception?.description ? String(d.exception.description).split('\n')[0] : '';
-        const msg = redactText(desc && (!d.text || desc.includes(d.text)) ? desc : [d.text, desc].filter(Boolean).join(': '));
+        const msg = redactText(desc && (!d.text || desc.includes(d.text)) ? desc : [d.text, desc].filter(Boolean).join(': '), undefined, walkMatcher(walk));
         const frame = d.stackTrace?.callFrames?.[0];
         recordConsole(walk, 'exception', msg, d.url || frame?.url, Number.isInteger(d.lineNumber) ? d.lineNumber : frame?.lineNumber);
       }
@@ -1698,11 +2971,18 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       if (walk.inflight.size === 0) walk.quietSince = Date.now();
       break;
     }
-    case 'Page.javascriptDialogOpening':
-      // A native dialog holds every later command on the tab until it is answered. Dismissed, never accepted.
-      chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: false }).catch(() => undefined);
-      say({ event: 'dialog', type: params.type, message: String(params.message).slice(0, 200) });
+    case 'Page.javascriptDialogOpening': {
+      // A native dialog holds every later command on the tab until it is answered. An alert has only OK. A confirm is
+      // accepted only while the press or key the person just said Yes to is being sent (control.js `saidYes`, `pressing`),
+      // and only once: it is that deed's own "Are you sure?". Any other confirm, every prompt and every leave-page dialog
+      // is dismissed.
+      const yes = params.type === 'confirm' && walk.pressing != null && walk.saidYes === walk.pressing;
+      if (yes) walk.saidYes = null;
+      const accepted = params.type === 'alert' || yes;
+      chrome.debugger.sendCommand({ tabId: walk.tabId }, 'Page.handleJavaScriptDialog', { accept: accepted }).catch(() => undefined);
+      say({ event: 'dialog', type: params.type, message: redactWalkText(String(params.message)).slice(0, 200), accepted });
       break;
+    }
   }
 });
 
@@ -1719,6 +2999,7 @@ chrome.debugger?.onDetach.addListener((source, reason) => {
 function gone(tab, reason) {
   if (walk !== tab) return;
   walk = null;
+  clearWalkSecrets(tab);
   say({ event: 'detached', reason, writes: writesOf(tab) });
   void letGo(tab, reason);
   void unstick(tab, reason);
@@ -1892,6 +3173,16 @@ function closePopup(tabId, url, started) {
   say({ event: 'blocked', what: 'popup', url: String(url).slice(0, 500) });
 }
 
+/**
+ * A new tab the walk's own click or key opened on its own site (a link to a new tab, `window.open`): the walked tab
+ * goes there itself, and the new tab is closed as every popup is. The walk keeps its one tab, so its guard, its film
+ * and its end stay as they were. Never one opened while paused, taken over or going back, nor one to another site.
+ */
+function follows({ url, userGesture }) {
+  if (!walk || hush || driver.by !== null || walk.goingBack || userGesture !== true) return false;
+  return Date.now() - walk.lastInputAt <= ASK_AFTER_INPUT_MS && onSite(url, walk.allowed, walk.agent);
+}
+
 chrome.tabs.onCreated.addListener((tab) => {
   if (!walk || tab.id === walk.tabId) return;
   const url = popups.created(tab, walk.tabId);
@@ -1955,46 +3246,573 @@ const FRAMES_MAX = 5;
 /** Fields checked for a secret one: past it, every field's value and the text inside it are left out. */
 const FIELDS_CHECKED = 200;
 const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox']);
+const TEXT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton']);
+const TREE_ROOTS = new Set(['RootWebArea', 'WebArea']);
+const TREE_SKIP = new Set(['InlineTextBox', 'LineBreak', 'ListMarker']);
+const TREE_LANDMARKS = new Set(['banner', 'navigation', 'main', 'contentinfo', 'complementary', 'search', 'form', 'region']);
+const TREE_BLOCKS = new Set(['paragraph', 'blockquote', 'article', 'listitem', 'row', 'table', 'list', 'caption', 'definition', 'term', 'note', 'dialog', 'alertdialog', 'treeitem']);
+const TREE_WHOLE = new Set(['link', 'button', 'DisclosureTriangle', 'heading', 'image', 'img', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', ...FIELD_ROLES]);
+const axRaw = (v) => (typeof v?.value === 'string' ? v.value.replace(/\s+/g, ' ') : '');
+const NON_TEXT_INPUT = /^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/;
+const ORDINARY_TYPES = new Set(['email', 'search', 'url']);
+const ORDINARY_AUTOCOMPLETE = new Set(['email', 'url', 'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name', 'name', 'given-name', 'family-name', 'organization', 'username', 'nickname']);
+const ADDRESS_AUTOCOMPLETE = new Set(['postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1', 'address-level2', 'country', 'country-name']);
+const PWD_SUBSTRING_ATTRS = ['name', 'id', 'placeholder', 'aria-label'];
+const SECRET_MARKERS = new Set(['data-impeccable-secret-field', 'data-impeccable-secret-maybe']);
+const TEXT_ATTRS = ['name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description'];
+const SIG_ATTRS = ['type', 'autocomplete', 'name', 'id', 'placeholder', 'aria-label', 'title', 'aria-description', 'data-impeccable-secret-field', 'data-impeccable-secret-maybe'];
+const SECRET_TEXT_RE = /\b(?:pass\s*word|pass\s*phrase|pass\s*code|passwd|pwd|card\s*(?:number|num|no)|cc\s*(?:num(?:ber)?|no|code|exp(?:ir(?:y|ation))?|cvv|cvc|csc)|credit\s*card|debit\s*card|payment\s*card|card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|card\s*security|security\s*code|cvv2?|cvc2?|csc|cardholder|one\s*time\s*(?:code|pass(?:word|code)?)|otp|2fa|mfa|totp|verification\s*code|auth(?:entication|orization)?\s*code|login\s*code|sign\s*in\s*code|confirmation\s*code|recovery\s*code|backup\s*code|pin\s*(?:code|number)|security\s*pin|enter\s*(?:your\s*)?pin|api\s*key|secret\s*key|access\s*token|auth\s*token|bearer\s*token|private\s*key|client\s*secret|webhook\s*secret|signing\s*secret|recovery\s*key|seed\s*phrase|social\s*security|ssn|tax\s*id|routing\s*number|bank\s*account(?:\s*number)?|iban)\b|passw/;
+const SECRET_EXACT = new Set(['pin', 'cc', 'ccv', 'cid', 'cvn', 'pan', 'cvv', 'cvc', 'otp', 'ssn', 'iban']);
+const CARD_EXPIRY_RE = /\b(?:card\s*expir(?:y|ation)|expir(?:y|ation)\s*(?:date|month|year)|cc\s*exp)\b/;
+const MARKED_EXPR = "(() => { const out = []; const walk = (r) => { if (!r || !r.querySelectorAll) return; for (const el of r.querySelectorAll('[data-impeccable-secret-field],[data-impeccable-secret-maybe]')) out.push(el); for (const el of r.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot); }; walk(document); return out.length ? out : null; })()";
 /**
  * The states a secret field keeps: Chrome's own booleans and tokens, none the page's text. A field counted as one
  * unread (past the fields checked, or not described) still says whether it is checked, pressed, open or chosen.
  */
 const SECRET_STATES = new Set(['focusable', 'focused', 'disabled', 'required', 'invalid', 'editable', 'readonly', 'hidden', 'multiline', 'checked', 'pressed', 'expanded', 'selected']);
 const isFrameNode = (n) => (n.role?.value === 'Iframe' || n.role?.value === 'IframePresentational') && Number.isInteger(n.backendDOMNodeId);
+const axStr = (v) => (typeof v?.value === 'string' ? v.value.replace(/\s+/g, ' ').trim() : '');
+const axValStr = (v) => (typeof v?.value === 'string' ? v.value.replace(/\s+/g, ' ').trim() : typeof v?.value === 'number' && Number.isFinite(v.value) ? String(v.value) : '');
+const axProp = (n, name) => n.properties?.find((p) => p.name === name)?.value?.value;
+const isFieldNode = (n) => FIELD_ROLES.has(axStr(n.role)) || (axProp(n, 'editable') !== undefined && axProp(n, 'focusable') === true);
+const isTextLikeRole = (n) => {
+  const role = axStr(n.role);
+  return TEXT_ROLES.has(role) || (role === 'combobox' && axProp(n, 'editable') !== undefined) || (axProp(n, 'editable') !== undefined && axProp(n, 'focusable') === true);
+};
 
-/** A field that may hold a password, payment card or one-time code, by its element's own attributes: the broad rule the picture cover keeps (`coverSecrets`). */
-function secretField(node) {
+function normalizeSecretText(raw) {
+  return String(raw ?? '')
+    .normalize('NFKC')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+function matchesSecretText(raw) {
+  const norm = normalizeSecretText(raw);
+  return Boolean(norm) && (SECRET_EXACT.has(norm) || SECRET_TEXT_RE.test(norm));
+}
+
+function secretMarker(attrs) {
+  for (let i = 0; i < attrs.length; i += 2) {
+    if (SECRET_MARKERS.has(String(attrs[i]).toLowerCase())) return true;
+  }
+  return false;
+}
+
+function fieldSignature(node) {
   const attrs = node?.attributes ?? [];
-  const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]).toLowerCase(); return ''; };
-  const tokens = attr('autocomplete').split(/\s+/);
-  const input = String(node?.nodeName ?? '').toUpperCase() === 'INPUT';
-  return (input && attr('type') === 'password') || attrs.some((name, i) => i % 2 === 0 && ['data-impeccable-secret-field', 'data-impeccable-secret-maybe'].includes(String(name).toLowerCase())) || tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-')) || (input && !/^(?:checkbox|radio|button|submit|hidden|file|range|color|image|reset|date|datetime-local|month|time|week)$/.test(attr('type')) && ['name', 'id', 'placeholder', 'aria-label'].some((name) => /passw|pwd/.test(attr(name))));
+  const map = new Map();
+  for (let i = 0; i + 1 < attrs.length; i += 2) {
+    const k = String(attrs[i]).toLowerCase();
+    if (SIG_ATTRS.includes(k)) map.set(k, String(attrs[i + 1]));
+  }
+  return `${String(node?.nodeName ?? '').toUpperCase()}|${SIG_ATTRS.map((k) => `${k}=${map.has(k) ? map.get(k) : '\x00'}`).join('\x01')}`;
+}
+
+/** A field that may hold a password, payment card or one-time code, by its DOM attributes and Chrome's computed accessible name/description. */
+function secretField(node, axName = '', axDescription = '', textLike = false, axGroup = '') {
+  const attrs = node?.attributes ?? [];
+  const attr = (name) => { for (let i = 0; i + 1 < attrs.length; i += 2) if (String(attrs[i]).toLowerCase() === name) return String(attrs[i + 1]); return ''; };
+  if (secretMarker(attrs)) return true;
+  const tag = String(node?.nodeName ?? '').toUpperCase();
+  const type = attr('type').toLowerCase();
+  if (tag === 'INPUT' && type === 'password') return true;
+  const tokens = attr('autocomplete').toLowerCase().split(/\s+/);
+  if (tokens.some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'))) return true;
+  const isTextInput = (tag === 'INPUT' && !NON_TEXT_INPUT.test(type)) || tag === 'TEXTAREA' || (textLike && tag !== 'SELECT' && !NON_TEXT_INPUT.test(type));
+  if (isTextInput) {
+    if (PWD_SUBSTRING_ATTRS.some((name) => /passw|pwd/i.test(attr(name)))) return true;
+    if (TEXT_ATTRS.some((name) => matchesSecretText(attr(name)))) return true;
+    if (matchesSecretText(axName)) return true;
+    if (!ORDINARY_TYPES.has(type) && !tokens.some((t) => ORDINARY_AUTOCOMPLETE.has(t)) && matchesSecretText(axDescription)) return true;
+    if (!ORDINARY_TYPES.has(type) && !tokens.some((t) => ADDRESS_AUTOCOMPLETE.has(t)) && matchesSecretText(axGroup)) return true;
+  } else if (tag === 'SELECT') {
+    if ([...TEXT_ATTRS.map((name) => attr(name)), axName, axDescription, axGroup].some((v) => CARD_EXPIRY_RE.test(normalizeSecretText(v)))) return true;
+  }
+  return false;
+}
+
+function parentMapOf(nodes) {
+  const parentOf = new Map();
+  for (const n of nodes) for (const c of n.childIds ?? []) parentOf.set(c, n.nodeId);
+  return parentOf;
+}
+
+function fieldContext(n, byId, parentOf) {
+  const groups = [];
+  let cur = parentOf.get(n.nodeId);
+  for (let depth = 0; cur && depth < 6; depth++) {
+    const p = byId.get(cur);
+    if (!p) break;
+    const role = axStr(p.role);
+    if (TREE_ROOTS.has(role)) break;
+    if (role === 'group' || role === 'fieldset') {
+      const gn = axStr(p.name);
+      if (gn) groups.push(gn);
+    }
+    cur = parentOf.get(cur);
+  }
+  return { name: axStr(n.name), desc: axStr(n.description), group: groups.join(' '), textLike: isTextLikeRole(n) };
+}
+
+function spliceSpans(text, spans) {
+  if (!spans.length) return text;
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged = [];
+  for (const s of spans) {
+    const prev = merged[merged.length - 1];
+    if (!prev || s.start >= prev.end) merged.push({ ...s });
+    else if (s.end > prev.end) { prev.end = s.end; if (s.label === '(hidden)') prev.label = '(hidden)'; }
+  }
+  let out = '', at = 0;
+  for (const s of merged) { out += text.slice(at, s.start) + s.label; at = s.end; }
+  return out + text.slice(at);
+}
+
+function redactAxValue(axVal, redact) {
+  if (!axVal || typeof axVal !== 'object') return axVal;
+  let changed = false;
+  let value = axVal.value;
+  if (typeof value === 'string') {
+    const next = redact(value);
+    if (next !== value) { value = next; changed = true; }
+  } else if (typeof value === 'number' && Number.isFinite(value)) {
+    const s = String(value);
+    const next = redact(s);
+    if (next !== s) { value = next; changed = true; }
+  }
+  let relatedNodes = axVal.relatedNodes;
+  if (Array.isArray(relatedNodes)) {
+    let rChanged = false;
+    const nextRel = relatedNodes.map((rn) => {
+      if (!rn || typeof rn !== 'object') return rn;
+      let itemChanged = false;
+      const next = { ...rn };
+      if (typeof rn.text === 'string') {
+        const t = redact(rn.text);
+        if (t !== rn.text) { next.text = t; itemChanged = true; }
+      }
+      if (typeof rn.idref === 'string') {
+        const idr = redact(rn.idref);
+        if (idr !== rn.idref) { next.idref = idr; itemChanged = true; }
+      }
+      if (itemChanged) { rChanged = true; return next; }
+      return rn;
+    });
+    if (rChanged) { relatedNodes = nextRel; changed = true; }
+  }
+  let sources = axVal.sources;
+  if (Array.isArray(sources)) {
+    let sChanged = false;
+    const nextSrc = sources.map((src) => {
+      if (!src || typeof src !== 'object') return src;
+      const v = redactAxValue(src.value, redact);
+      const av = redactAxValue(src.attributeValue, redact);
+      const nsv = redactAxValue(src.nativeSourceValue, redact);
+      const rn = Array.isArray(src.relatedNodes) ? redactAxValue({ relatedNodes: src.relatedNodes }, redact).relatedNodes : src.relatedNodes;
+      if (v !== src.value || av !== src.attributeValue || nsv !== src.nativeSourceValue || rn !== src.relatedNodes) {
+        sChanged = true;
+        return { ...src, ...(v !== src.value ? { value: v } : {}), ...(av !== src.attributeValue ? { attributeValue: av } : {}), ...(nsv !== src.nativeSourceValue ? { nativeSourceValue: nsv } : {}), ...(rn !== src.relatedNodes ? { relatedNodes: rn } : {}) };
+      }
+      return src;
+    });
+    if (sChanged) { sources = nextSrc; changed = true; }
+  }
+  if (!changed) return axVal;
+  return { ...axVal, value, ...(relatedNodes !== axVal.relatedNodes ? { relatedNodes } : {}), ...(sources !== axVal.sources ? { sources } : {}) };
+}
+
+function fieldGroupKey(n, byId, parentOf) {
+  let cur = parentOf.get(n.nodeId);
+  for (let depth = 0; cur && depth < 6; depth++) {
+    const p = byId.get(cur);
+    if (!p) break;
+    const role = axStr(p.role);
+    if (TREE_ROOTS.has(role)) break;
+    if (role === 'group' || role === 'fieldset' || role === 'form') return p.nodeId;
+    cur = parentOf.get(cur);
+  }
+  return parentOf.get(n.nodeId) ?? 'root';
+}
+
+/**
+ * Learns confirmed typed secret values from a snapshot into the walk's lifetime store, including
+ * 3-char CVVs/PINs and composite values joined from adjacent single-digit or split secret inputs.
+ */
+function learnConfirmedSecrets(nodes, byId, parentOf, confirmedTyped, tab = walk) {
+  const localValues = new Set();
+  const add = (raw) => {
+    const v = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    if (v.length < 3 || MASK_ONLY_RE.test(v)) return;
+    localValues.add(v);
+    learnWalkSecret(v, tab);
+  };
+  const byField = tab ? (tab.secretByField ??= new Map()) : null;
+  const shortRun = [];
+  const flushShort = () => {
+    if (shortRun.length >= 2) {
+      if (shortRun.every((item) => item.v.length === 1)) {
+        const joined = shortRun.map((item) => item.v).join('');
+        if (joined.length >= 3 && joined.length <= 64) add(joined);
+      }
+      const byGroup = new Map();
+      for (const item of shortRun) {
+        const list = byGroup.get(item.group) ?? [];
+        list.push(item.v);
+        byGroup.set(item.group, list);
+      }
+      for (const parts of byGroup.values()) {
+        if (parts.length >= 2) {
+          const joined = parts.join('');
+          if (joined.length >= 4 && joined.length <= 64) add(joined);
+        }
+      }
+    }
+    shortRun.length = 0;
+  };
+  for (const n of nodes) {
+    if (!isFieldNode(n)) continue;
+    if (!confirmedTyped.has(n.nodeId)) { flushShort(); continue; }
+    let v = axValStr(n.value);
+    if (v && !MASK_ONLY_RE.test(v)) {
+      if (byField && Number.isInteger(n.backendDOMNodeId)) byField.set(n.backendDOMNodeId, v);
+    } else if (byField && Number.isInteger(n.backendDOMNodeId)) {
+      v = byField.get(n.backendDOMNodeId) ?? '';
+    }
+    if (!v || MASK_ONLY_RE.test(v)) { flushShort(); continue; }
+    if (v.length >= 3) add(v);
+    if (v.length <= 4) shortRun.push({ v, group: fieldGroupKey(n, byId, parentOf) });
+    else flushShort();
+  }
+  flushShort();
+  return localValues;
+}
+
+/**
+ * Redacts remembered and current confirmed typed secret values echoed outside their field: across adjacent StaticText
+ * runs (e.g. OTP slot divs), across sibling controls (e.g. split buttons), inside control labels, and inside nested
+ * AX properties/sources/relatedNodes, while flushing at block/paragraph boundaries to avoid false matches.
+ */
+function redactCopiedSecrets(nodes, byId, secret, matcher, drop, under) {
+  const patches = new Map();
+  if (!matcher || matcher.empty) return patches;
+  const { matchSpans, redact } = matcher;
+  const hasControl = (id) => (byId.get(id)?.childIds ?? []).some((c) => {
+    const n = byId.get(c);
+    return Boolean(n && (secret.has(c) || isFieldNode(n) || TREE_WHOLE.has(axStr(n.role)) || axStr(n.role) === 'treeitem' || hasControl(c)));
+  });
+  const visited = new Set();
+  let run = [];
+  const flush = () => {
+    const units = run; run = [];
+    if (units.length < 2) return;
+    const starts = [];
+    const ends = [];
+    let joined = '';
+    for (const u of units) { starts.push(joined.length); joined += u.text; ends.push(joined.length); }
+    const textRanges = [];
+    const controlUnitSpans = new Map();
+    for (const span of matchSpans(joined)) {
+      const first = ends.findIndex((e) => e > span.start), last = ends.findIndex((e) => e >= span.end);
+      if (first === -1 || last <= first) continue;
+      const allText = units.slice(first, last + 1).every((u) => u.kind === 'text');
+      if (allText) {
+        const prev = textRanges[textRanges.length - 1];
+        if (!prev || first > prev[1]) textRanges.push([first, last]); else if (last > prev[1]) prev[1] = last;
+      } else {
+        for (let i = first; i <= last; i++) {
+          const s = Math.max(span.start, starts[i]) - starts[i];
+          const e = Math.min(span.end, ends[i]) - starts[i];
+          if (e <= s) continue;
+          const list = controlUnitSpans.get(i) ?? [];
+          list.push({ start: s, end: e, label: span.label });
+          controlUnitSpans.set(i, list);
+        }
+      }
+    }
+    for (const [first, last] of textRanges) {
+      patches.set(units[first].node.nodeId, { name: { value: redact(joined.slice(starts[first], ends[last])).trim() || '(hidden)' } });
+      under(units[first].node.nodeId);
+      for (let i = first + 1; i <= last; i++) { drop.add(units[i].node.nodeId); under(units[i].node.nodeId); }
+    }
+    for (const [i, localSpans] of controlUnitSpans) {
+      const u = units[i];
+      if (drop.has(u.node.nodeId)) continue;
+      if (u.kind === 'text' && !u.text.trim()) {
+        drop.add(u.node.nodeId);
+        under(u.node.nodeId);
+        continue;
+      }
+      const next = spliceSpans(u.text, localSpans).trim() || '(hidden)';
+      patches.set(u.node.nodeId, { name: { value: next } });
+      under(u.node.nodeId);
+    }
+  };
+  const walkTree = (id) => {
+    if (visited.has(id) || drop.has(id)) return;
+    visited.add(id);
+    const n = byId.get(id); if (!n) return;
+    const role = axStr(n.role);
+    if (TREE_SKIP.has(role)) return;
+    if (secret.has(id) || isFieldNode(n)) { flush(); return; }
+    if (role === 'StaticText') {
+      if (!n.ignored) {
+        const txt = axRaw(n.name);
+        if (txt) run.push({ node: n, kind: 'text', text: txt });
+      }
+      return;
+    }
+    if (TREE_WHOLE.has(role)) {
+      if (!hasControl(id)) {
+        if (!n.ignored) {
+          const txt = axRaw(n.name);
+          if (txt) run.push({ node: n, kind: 'control', text: txt });
+        }
+        return;
+      }
+      for (const c of n.childIds ?? []) walkTree(c);
+      return;
+    }
+    const boundary = TREE_BLOCKS.has(role) || role === 'Iframe' || role === 'IframePresentational' || TREE_LANDMARKS.has(role) || TREE_ROOTS.has(role);
+    if (boundary) flush();
+    for (const c of n.childIds ?? []) walkTree(c);
+    if (boundary) flush();
+  };
+  if (nodes.length) walkTree(nodes[0].nodeId);
+  for (const n of nodes) if (!visited.has(n.nodeId)) walkTree(n.nodeId);
+  flush();
+  for (const n of nodes) {
+    if (drop.has(n.nodeId) || secret.has(n.nodeId)) continue;
+    const patch = patches.get(n.nodeId) ?? {};
+    let namePatched = Boolean(patch.name);
+    for (const k of ['name', 'description', 'value']) {
+      if (patch[k] || !n[k]) continue;
+      const next = redactAxValue(n[k], redact);
+      if (next !== n[k]) {
+        patch[k] = typeof next.value === 'string' && next.value !== n[k].value ? { ...next, value: next.value.trim() || '(hidden)' } : next;
+        if (k === 'name') namePatched = true;
+      }
+    }
+    if (Array.isArray(n.properties) && n.properties.length) {
+      let pChanged = false;
+      const nextProps = n.properties.map((p) => {
+        if (!p || !p.value) return p;
+        const nv = redactAxValue(p.value, redact);
+        if (nv !== p.value) { pChanged = true; return { ...p, value: nv }; }
+        return p;
+      });
+      if (pChanged) patch.properties = nextProps;
+    }
+    if (!patch.name && !patch.description && !patch.value && !patch.properties) continue;
+    patches.set(n.nodeId, patch);
+    if (namePatched && (axStr(n.role) === 'StaticText' || (TREE_WHOLE.has(axStr(n.role)) && !hasControl(n.nodeId)))) under(n.nodeId);
+  }
+  return patches;
+}
+
+/** Runs walk-remembered secret redaction over an already-scrubbed AX snapshot (e.g. pages with no secret fields or cross-frame re-pass). */
+function redactTreeSnapshot(nodes, tab = walk) {
+  const matcher = walkMatcher(tab);
+  if (!matcher || matcher.empty || !nodes?.length) return nodes;
+  const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+  const secret = new Set(nodes.filter((n) => n.secret).map((n) => n.nodeId));
+  const drop = new Set();
+  const under = (id) => { for (const c of byId.get(id)?.childIds ?? []) if (!drop.has(c)) { drop.add(c); under(c); } };
+  const patches = redactCopiedSecrets(nodes, byId, secret, matcher, drop, under);
+  if (!patches.size && !drop.size) return nodes;
+  return nodes
+    .filter((n) => !drop.has(n.nodeId))
+    .map((n) => {
+      const childIds = n.childIds?.some((c) => drop.has(c)) ? n.childIds.filter((c) => !drop.has(c)) : n.childIds;
+      const patch = patches.get(n.nodeId);
+      if (!patch && childIds === n.childIds) return n;
+      return { ...n, ...(patch ?? {}), ...(childIds !== n.childIds ? { childIds } : {}) };
+    });
+}
+
+const hasSecretRelated = (nodes, secretBackends) => Boolean(nodes?.some((r) => Number.isInteger(r.backendDOMNodeId) && secretBackends.has(r.backendDOMNodeId)));
+
+function valueRefsSecret(v, secretBackends) {
+  if (!v) return false;
+  if (hasSecretRelated(v.relatedNodes, secretBackends)) return true;
+  return Boolean(v.sources?.some((s) => hasSecretRelated(s.relatedNodes, secretBackends) || hasSecretRelated(s.value?.relatedNodes, secretBackends) || hasSecretRelated(s.attributeValue?.relatedNodes, secretBackends) || hasSecretRelated(s.nativeSourceValue?.relatedNodes, secretBackends)));
+}
+
+const nodeLabelRefsSecret = (n, secretBackends) => valueRefsSecret(n.name, secretBackends) || valueRefsSecret(n.description, secretBackends) || valueRefsSecret(n.value, secretBackends);
+const safeProperties = (properties) => properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number');
+
+function roleOnly({ nodeId, ignored, role, backendDOMNodeId, properties }) {
+  return { nodeId, ...(ignored !== undefined ? { ignored } : {}), ...(role !== undefined ? { role } : {}), ...(backendDOMNodeId !== undefined ? { backendDOMNodeId } : {}), properties: safeProperties(properties), childIds: [], secret: true };
+}
+
+function scrubWithheld({ nodeId, ignored, role, backendDOMNodeId, properties }, childIds) {
+  return { nodeId, ...(ignored !== undefined ? { ignored } : {}), ...(role !== undefined ? { role } : {}), ...(backendDOMNodeId !== undefined ? { backendDOMNodeId } : {}), properties: safeProperties(properties), ...(childIds !== undefined ? { childIds } : {}), withheld: true };
 }
 
 /**
  * A tree without what a secret field holds: it keeps its role and its states alone. Its name and description go too, as
- * a page may set either from the secret (an aria-label holding a one-time code, REN-2935), and so does the text inside
- * it. Each is marked `secret`, so a reader can say its name was left out rather than that it has none. One that can't
- * be described, or past the fields checked, counts as one: so each is said as one that may hold a secret.
+ * a page may set either from the secret, and so does the text inside it. A field whose element can't be described, or
+ * whose classification changed across the read, counts as secret — hiding that field alone, never the rest of the page.
  */
-async function withoutSecrets(nodes) {
-  // An editable region by its focusable root only: what is inside a rich-text editor is editable too, and no field.
-  const editable = (n) => n.properties?.some((p) => p.name === 'editable') && n.properties?.some((p) => p.name === 'focusable' && p.value?.value === true);
-  const fields = nodes.filter((n) => FIELD_ROLES.has(n.role?.value) || editable(n));
-  const secret = new Set();
-  await Promise.all(fields.map(async (n, i) => {
-    const node = i < FIELDS_CHECKED && Number.isInteger(n.backendDOMNodeId) ? (await cmd('DOM.describeNode', { backendNodeId: n.backendDOMNodeId }).catch(() => null))?.node : null;
-    if (!node || secretField(node)) secret.add(n.nodeId);
-  }));
-  if (!secret.size) return nodes;
+async function withoutSecrets(nodes, { preCheck, markedIds, confirmedSecrets } = {}) {
   const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+  const parentOf = parentMapOf(nodes);
+  const described = new Map();
+  const describe = (backendNodeId) => {
+    let pending = described.get(backendNodeId);
+    if (!pending) {
+      pending = cmd('DOM.describeNode', { backendNodeId }).then((r) => (r?.node?.nodeName ? r.node : null), () => null);
+      described.set(backendNodeId, pending);
+    }
+    return pending;
+  };
+  const secret = new Set();
+  const confirmedTyped = new Set();
+  if (markedIds?.size) {
+    for (const n of nodes) if (Number.isInteger(n.backendDOMNodeId) && markedIds.has(n.backendDOMNodeId)) secret.add(n.nodeId);
+  }
+  const fields = nodes.filter(isFieldNode);
+  const ancestorBackends = new Set();
+  await Promise.all(fields.map(async (n, i) => {
+    let cur = parentOf.get(n.nodeId);
+    for (let depth = 0; cur && depth < 12 && ancestorBackends.size < FIELDS_CHECKED; depth++) {
+      const p = byId.get(cur);
+      if (!p || TREE_ROOTS.has(axStr(p.role))) break;
+      if (Number.isInteger(p.backendDOMNodeId)) ancestorBackends.add(p.backendDOMNodeId);
+      cur = parentOf.get(cur);
+    }
+    if (i >= FIELDS_CHECKED || !Number.isInteger(n.backendDOMNodeId)) { secret.add(n.nodeId); return; }
+    const pre = preCheck?.get(n.backendDOMNodeId);
+    const node = await describe(n.backendDOMNodeId);
+    const ctx = fieldContext(n, byId, parentOf);
+    const matched = Boolean(node && secretField(node, ctx.name, ctx.desc, ctx.textLike, ctx.group));
+    if (matched || pre?.confirmed) {
+      confirmedSecrets?.add(n.backendDOMNodeId);
+      if (node && String(node.nodeName).toUpperCase() !== 'SELECT' && ctx.textLike) confirmedTyped.add(n.nodeId);
+    }
+    if (!node || pre?.secret || (pre !== undefined && fieldSignature(node) !== pre.sig) || matched) {
+      secret.add(n.nodeId);
+    }
+  }));
+  if (ancestorBackends.size) {
+    const markedAncestors = new Set();
+    await Promise.all([...ancestorBackends].map(async (backendId) => {
+      const node = await describe(backendId);
+      if (node && secretMarker(node.attributes ?? [])) markedAncestors.add(backendId);
+    }));
+    if (markedAncestors.size) {
+      for (const n of nodes) if (Number.isInteger(n.backendDOMNodeId) && markedAncestors.has(n.backendDOMNodeId)) secret.add(n.nodeId);
+    }
+  }
+  const localValues = confirmedTyped.size ? learnConfirmedSecrets(nodes, byId, parentOf, confirmedTyped) : new Set();
+  const matcher = walkMatcher(walk) ?? (localValues.size ? compileSecretMatcher(localValues) : null);
+  if (!secret.size && (!matcher || matcher.empty)) return nodes;
   const drop = new Set();
   const under = (id) => { for (const c of byId.get(id)?.childIds ?? []) if (!drop.has(c)) { drop.add(c); under(c); } };
   for (const id of secret) under(id);
-  // Only states named here stay, by name: any other property may carry the page's text, a number (a bound) or other
-  // nodes and their text (Codex on #2002).
-  const roleOnly = ({ name: _name, description: _description, value: _value, properties, ...n }) => ({ ...n, properties: properties?.filter((p) => SECRET_STATES.has(p.name) && !p.value?.relatedNodes && typeof p.value?.value !== 'number'), childIds: [], secret: true });
-  return nodes.filter((n) => !drop.has(n.nodeId)).map((n) => (secret.has(n.nodeId) ? roleOnly(n) : n));
+  const secretBackends = new Set();
+  for (const id of [...secret, ...drop]) {
+    const backend = byId.get(id)?.backendDOMNodeId;
+    if (Number.isInteger(backend)) secretBackends.add(backend);
+  }
+  const patches = matcher && !matcher.empty ? redactCopiedSecrets(nodes, byId, secret, matcher, drop, under) : new Map();
+  return nodes
+    .filter((n) => !drop.has(n.nodeId))
+    .map((n) => {
+      if (secret.has(n.nodeId)) return roleOnly(n);
+      const childIds = n.childIds?.some((c) => drop.has(c)) ? n.childIds.filter((c) => !drop.has(c)) : n.childIds;
+      if (secretBackends.size && nodeLabelRefsSecret(n, secretBackends)) return scrubWithheld(n, childIds);
+      const patch = patches.get(n.nodeId);
+      const baseProps = patch?.properties ?? n.properties;
+      const hasSecretProp = secretBackends.size > 0 && Boolean(baseProps?.some((p) => valueRefsSecret(p.value, secretBackends)));
+      if (!patch && !hasSecretProp && childIds === n.childIds) return n;
+      return {
+        ...n,
+        ...(patch ?? {}),
+        ...(childIds !== n.childIds ? { childIds } : {}),
+        ...(hasSecretProp ? { properties: baseProps?.filter((p) => !valueRefsSecret(p.value, secretBackends)) } : {}),
+      };
+    });
+}
+
+async function findMarkedBackends(frameId) {
+  const out = new Set();
+  const tab = walk;
+  let contextId;
+  if (frameId) {
+    contextId = (await cmd('Page.createIsolatedWorld', { frameId, worldName: READER }).catch(() => null))?.executionContextId;
+    if (contextId === undefined) return out;
+  } else if (tab?.mainFrame) {
+    if (tab.reader?.loader !== tab.loader) {
+      const created = await cmd('Page.createIsolatedWorld', { frameId: tab.mainFrame, worldName: READER }).catch(() => null);
+      if (created?.executionContextId !== undefined) tab.reader = { loader: tab.loader, context: created.executionContextId };
+    }
+    contextId = tab.reader?.context;
+  }
+  const evalRes = await cmd('Runtime.evaluate', { expression: MARKED_EXPR, ...(contextId !== undefined ? { contextId } : {}), returnByValue: false }).catch(() => null);
+  const res = evalRes?.result;
+  if (!res?.objectId || res.subtype !== 'array') return out;
+  try {
+    const props = (await cmd('Runtime.getProperties', { objectId: res.objectId, ownProperties: true }).catch(() => null))?.result ?? [];
+    const ids = props.filter((p) => /^\d+$/.test(p.name ?? '') && p.value?.objectId).slice(0, FIELDS_CHECKED).map((p) => p.value.objectId);
+    await Promise.all(ids.map(async (objectId) => {
+      try {
+        const backend = (await cmd('DOM.describeNode', { objectId }).catch(() => null))?.node?.backendNodeId;
+        if (Number.isInteger(backend)) out.add(backend);
+      } finally {
+        await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
+      }
+    }));
+  } finally {
+    await cmd('Runtime.releaseObject', { objectId: res.objectId }).catch(() => undefined);
+  }
+  return out;
+}
+
+async function cleanHearFrame(frameId) {
+  const params = frameId ? { frameId } : undefined;
+  const nodesOf = (r) => (Array.isArray(r?.nodes) && r.nodes.length > 0 ? r.nodes : null);
+  const snap1 = nodesOf(await cmd('Accessibility.getFullAXTree', params).catch(() => null));
+  if (!snap1) return null;
+  const tab = walk;
+  if (tab && !frameId) {
+    const root = snap1[0]?.backendDOMNodeId;
+    if (Number.isInteger(root) && root !== tab.secretDocRoot) {
+      tab.secretDocRoot = root;
+      tab.secretFields = new Set();
+      tab.secretByField = new Map();
+    }
+  }
+  const remembered = tab ? (tab.secretFields ??= new Set()) : new Set();
+  const marked1 = await findMarkedBackends(frameId);
+  const fields1 = snap1.filter(isFieldNode);
+  if (!fields1.length && !marked1.size) return walkMatcher(tab) ? redactTreeSnapshot(snap1, tab) : snap1;
+  const preCheck = new Map();
+  if (fields1.length) {
+    const byId1 = new Map(snap1.map((n) => [n.nodeId, n]));
+    const parentOf1 = parentMapOf(snap1);
+    const confirmedTyped1 = new Set();
+    await Promise.all(fields1.slice(0, FIELDS_CHECKED).map(async (n) => {
+      if (!Number.isInteger(n.backendDOMNodeId)) return;
+      const node = await cmd('DOM.describeNode', { backendNodeId: n.backendDOMNodeId }).then((r) => (r?.node?.nodeName ? r.node : null), () => null);
+      const ctx = fieldContext(n, byId1, parentOf1);
+      const confirmed = Boolean(node && (remembered.has(n.backendDOMNodeId) || secretField(node, ctx.name, ctx.desc, ctx.textLike, ctx.group)));
+      if (confirmed && String(node.nodeName).toUpperCase() !== 'SELECT' && ctx.textLike) confirmedTyped1.add(n.nodeId);
+      preCheck.set(n.backendDOMNodeId, {
+        secret: !node || confirmed,
+        confirmed,
+        sig: node ? fieldSignature(node) : '',
+      });
+    }));
+    if (confirmedTyped1.size) learnConfirmedSecrets(snap1, byId1, parentOf1, confirmedTyped1, tab);
+  }
+  const snap2 = nodesOf(await cmd('Accessibility.getFullAXTree', params).catch(() => null));
+  if (!snap2) return null;
+  const marked2 = await findMarkedBackends(frameId);
+  return withoutSecrets(snap2, { preCheck, markedIds: new Set([...marked1, ...marked2, ...remembered]), confirmedSecrets: remembered });
 }
 
 /**
@@ -2002,24 +3820,32 @@ async function withoutSecrets(nodes) {
  * same site by its frame element (another site's is listed as null, never read), with each secret field by its role only.
  */
 async function hearTree() {
+  if (walk?.secretStoreFull) return { nodes: [], frames: [], unavailable: true };
   const { frameTree } = await cmd('Page.getFrameTree');
   const urls = new Map();
   const list = (t) => { urls.set(t.frame.id, t.frame.url); for (const c of t.childFrames ?? []) list(c); };
   list(frameTree);
   const home = webOrigin(frameTree.frame.url);
   const ours = (url) => typeof url === 'string' && (url === 'about:blank' || url === 'about:srcdoc' || (home !== null && webOrigin(url) === home));
-  // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field (Codex on #2002).
-  const nodes = await withoutSecrets((await cmd('Accessibility.getFullAXTree'))?.nodes ?? []);
+  // Frames are found in the tree once it is without secrets: a frame inside a secret field goes with the field.
+  let nodes = await cleanHearFrame();
+  if (!nodes) return { nodes: [], frames: [], unavailable: true };
+  const genBeforeFrames = walk?.secretGen ?? 0;
   const frames = [];
-  const queue = nodes.filter(isFrameNode);
+  const queue = nodes.filter((n) => !n.secret && isFrameNode(n));
   while (queue.length && frames.length < FRAMES_MAX) {
     const el = queue.shift().backendDOMNodeId;
     const frameId = (await cmd('DOM.describeNode', { backendNodeId: el }).catch(() => null))?.node?.frameId;
-    const read = frameId && ours(urls.get(frameId)) ? (await cmd('Accessibility.getFullAXTree', { frameId }).catch(() => null))?.nodes ?? null : null;
-    const inner = read && (await withoutSecrets(read));
+    const inner = frameId && ours(urls.get(frameId)) ? await cleanHearFrame(frameId) : null;
     frames.push([el, inner]);
-    for (const n of inner ?? []) if (isFrameNode(n)) queue.push(n);
+    for (const n of inner ?? []) if (!n.secret && isFrameNode(n)) queue.push(n);
   }
+  // A secret learned in a same-origin child frame may also be echoed in the top document or an earlier sibling frame.
+  if ((walk?.secretGen ?? 0) !== genBeforeFrames) {
+    nodes = redactTreeSnapshot(nodes, walk);
+    for (const pair of frames) if (pair[1]) pair[1] = redactTreeSnapshot(pair[1], walk);
+  }
+  if (walk?.secretStoreFull) return { nodes: [], frames: [], unavailable: true };
   return { nodes, frames };
 }
 
@@ -2044,11 +3870,12 @@ async function focusedNode() {
  */
 function fieldName() {
   // Followed as focus is when a key is checked (`focusHidden`): through open shadow roots and same-origin frames.
+  // A frame's own body only where it is the field, as a rich-text editor's is.
   let el = document.activeElement;
   for (;;) {
     if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
     const tag = String(el?.localName ?? '').toLowerCase();
-    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && inner.activeElement !== inner.body) { el = inner.activeElement; continue; } }
+    if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement && (inner.activeElement !== inner.body || inner.body.isContentEditable === true)) { el = inner.activeElement; continue; } }
     break;
   }
   if (!el || el === document.body) return null;
@@ -2064,6 +3891,42 @@ function fieldName() {
   const label = el.getAttribute('aria-label') || byIds || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('name') || '';
   return label.trim().replace(/\s+/g, ' ').slice(0, 40);
 }
+/**
+ * `typeInto` (its `source`, `noSecrets` already set) run in each frame the top document holds and can read, as a key's
+ * check reads focus (`look`), in a world of our own there, until one has the field: the keys that follow go where it
+ * left focus. Its boxes come back in the top viewport. A frame on another origin, sandboxed, or drawn turned or scaled
+ * (as `hitIn` refuses one) is never tried.
+ */
+async function typeInFrames(source, at) {
+  const { frameTree } = await cmd('Page.getFrameTree');
+  for (const { frame } of (frameTree.childFrames ?? []).slice(0, FRAMES_MAX)) {
+    // Paused or taken over meanwhile: nothing of the person's tab is read or focused.
+    if (fences !== at) return null;
+    if (sessionOfFrame(frame.id) || (await inLookout('0')) === null) continue;
+    const owner = await cmd('DOM.getFrameOwner', { frameId: frame.id }).catch(() => null);
+    const element = owner && (await cmd('DOM.resolveNode', { backendNodeId: owner.backendNodeId, executionContextId: walk.lookout.context }).catch(() => null))?.object;
+    if (!element?.objectId) continue;
+    const readable = await cmd('Runtime.callFunctionOn', { objectId: element.objectId, functionDeclaration: 'function () { try { const w = this.contentDocument && this.contentWindow; return w ? [w.innerWidth, w.innerHeight] : null; } catch { return null; } }', returnByValue: true }).catch(() => null);
+    await cmd('Runtime.releaseObject', { objectId: element.objectId }).catch(() => undefined);
+    const size = readable?.result?.value;
+    const drawn = Array.isArray(size) && (await cmd('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }).catch(() => null))?.model?.content;
+    // Upright and its own size, so adding its corner maps its boxes; checked before the helper runs, which types.
+    if (!drawn || drawn[1] !== drawn[3] || drawn[5] !== drawn[7] || drawn[0] !== drawn[6] || drawn[2] !== drawn[4] || Math.abs(drawn[2] - drawn[0] - size[0]) > 1 || Math.abs(drawn[5] - drawn[1] - size[1]) > 1) continue;
+    const world = await cmd('Page.createIsolatedWorld', { frameId: frame.id, worldName: READER }).catch(() => null);
+    if (fences !== at) return null;
+    if (!world) continue;
+    // Its access checked again in the very script that types: the frame may have gone to another origin since.
+    const guarded = `(() => { try { if (!parent.document) return null; } catch { return null; } return ${source}; })()`;
+    const { result } = await cmd('Runtime.evaluate', { expression: guarded, contextId: world.executionContextId, returnByValue: true, awaitPromise: true, userGesture: true }).catch(() => ({}));
+    if (!result?.value) continue;
+    // Read again: the helper scrolls its field into view, which may scroll the top document too.
+    const q = (await cmd('DOM.getBoxModel', { backendNodeId: owner.backendNodeId }).catch(() => null))?.model?.content ?? drawn;
+    const [dx, dy] = [Math.round(q[0]), Math.round(q[1])];
+    const { typed, target, point } = result.value;
+    return { value: { typed, target: { ...target, x: target.x + dx, y: target.y + dy }, point: { x: point.x + dx, y: point.y + dy } } };
+  }
+  return null;
+}
 async function markTyped(at) {
   const tab = walk;
   // Paused or taken over already: the page is never read while the person holds the tab (Greptile on #1960).
@@ -2071,8 +3934,8 @@ async function markTyped(at) {
   const named = await inLookout(`(${fieldName})()`).catch(() => null);
   // Paused while the name was read: nothing is typed there, so nothing is kept (Greptile on this PR).
   if (fences !== at) return undefined;
-  if (typeof named?.value === 'string') (tab.typedIn ??= new Set()).add(named.value);
-  return named?.value;
+  if (typeof named?.value === 'string') (tab.typedIn ??= new Set()).add(redactWalkText(named.value, tab));
+  return typeof named?.value === 'string' ? redactWalkText(named.value, tab) : named?.value;
 }
 function rememberTyped(tab) {
   tab.leftTyped = [...(tab.typedIn ?? [])].slice(0, 4);
@@ -2203,6 +4066,17 @@ async function typable(key) {
   // Behind a closed shadow root, or in a frame on another site now, focus can't be seen: only keys that leave it
   // (cross-model floor read on #1948). Not for the person's own agent, trusted at the agent (REN-2053).
   if (!MOVES.has(key) && !walk.agent && (await focusHidden())) throw fail('NotAllowed', 'a journey types only where it can see the focus');
+}
+
+/**
+ * Sends the press or key of op `req` itself: only while it is sent, and only if `req` is the op the person said Yes to
+ * (control.js `saidYes`), may its confirm be accepted (`Page.javascriptDialogOpening`). Never while the pointer moves
+ * to it or anything is checked, and never for another op sent meanwhile.
+ */
+async function pressing(req, send) {
+  const tab = walk;
+  tab.pressing = req;
+  try { return await send(); } finally { tab.pressing = null; }
 }
 
 async function press(name) {
@@ -2375,7 +4249,7 @@ export const ops = {
       const sent = await within(cmd('Page.navigate', { url }), timeout, navigationTimeout(timeout));
       // The address was on the site and something it led to was not: refused by name, not as a load that failed.
       if (sent.errorText && page.saw((e) => e.kind === 'refused')) throw fail('NotAllowed', `a journey stays on ${walk.origin}`);
-      if (sent.errorText) throw fail('Error', `${sent.errorText} at ${url}`);
+      if (sent.errorText) throw fail('Error', `${sent.errorText} at ${redactWalkUrl(String(url))}`);
       // The same document (a fragment): nothing loads.
       if (!sent.loaderId) return { value: { status: null } };
       // A page that sends itself on by script (`location.replace` in its head) never loads: the document that replaced
@@ -2425,13 +4299,14 @@ export const ops = {
   async url() {
     const { frameTree } = await cmd('Page.getFrameTree');
     setUrl(frameTree.frame.url + (frameTree.frame.urlFragment ?? ''));
-    return { value: walk.url };
+    return { value: redactWalkUrl(walk.url) };
   },
 
   // In the server's own world (`READER`), made once a document, so what one read leaves (a listener) the next can find.
   async evaluate(req) {
     const tab = walk;
     if (!tab) throw fail('OutingClosed', 'no tab is open');
+    if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
     const at = fences;
     const source = await serverExpression(req);
     const run = async () => {
@@ -2456,11 +4331,15 @@ export const ops = {
       tab.reader = null;
       answer = await run();
     }
-    const { result, exceptionDetails } = answer;
-    if (exceptionDetails) throw fail('Error', String(exceptionDetails.exception?.description ?? exceptionDetails.text).slice(0, 500));
+    let { result, exceptionDetails } = answer;
+    if (exceptionDetails) throw fail('Error', redactWalkText(String(exceptionDetails.exception?.description ?? exceptionDetails.text)).slice(0, 500));
+    // No field in the top document: the same helper in its frames, where a rich-text editor keeps its own.
+    if (req.helper === 'typeInto' && result.value == null && fences === at) result = (await typeInFrames(source, at)) ?? result;
     // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
-    if (req.helper === 'typeInto' && result.value) await markTyped(at);
-    return result.unserializableValue ? { unserializable: result.unserializableValue } : { value: result.value };
+    // A field it refused (`{ blocked: 'secret' }`) was never filled.
+    if (req.helper === 'typeInto' && typeof result.value?.typed === 'string') await markTyped(at);
+    if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
+    return result.unserializableValue ? { unserializable: redactWalkText(String(result.unserializableValue)) } : { value: redactWalkData(result.value) };
   },
 
   // In the page's own world, as the server's own browser runs them (its system face, its consent rules).
@@ -2523,6 +4402,7 @@ export const ops = {
     const size = stillSize(walk);
     const seen = async (taken) => {
       const drawn = await seenAs(taken, format, quality);
+      if (walk?.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to picture the page safely');
       return { value: { data: drawn, ...(plain === true && drawn !== taken ? { plain: taken } : {}) } };
     };
     if (!clip && !size) return seen(data);
@@ -2549,9 +4429,10 @@ export const ops = {
     if (!looks || walk?.agent !== true) throw fail('NotSupported', 'measure is the person’s own agent’s');
     const tabId = walk.tabId;
     if (what === 'align') {
+      if (walk.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
       const measured = await looks.align(tabId).catch(() => null);
       if (!measured?.ok) throw fail('Error', UNMEASURED);
-      return { value: measured.measurement };
+      return { value: redactWalkData(measured.measurement, walk, 0, { keys: false, numbers: false }) };
     }
     // Where the picture was taken, read around the capture itself (`screenshot` `at`).
     const layout = ['guides', 'boxes', 'gaps'].includes(String(view));
@@ -2568,7 +4449,8 @@ export const ops = {
   },
 
   // Never while a film's picture is being taken (`pointer`).
-  async mouse({ action, x, y, dx, dy }) {
+  async mouse(req) {
+    const { action, x, y, dx, dy } = req;
     const at = fences;
     return pointer(async () => {
       const m = walk.mouse;
@@ -2609,7 +4491,7 @@ export const ops = {
         overtaken(at);
         m.down = true;
         walk.lastInputAt = Date.now();
-        await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 });
+        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 }));
       }
       if (action === 'up' || action === 'click') {
         if (action === 'up') {
@@ -2628,7 +4510,7 @@ export const ops = {
         }
         // A button pressed is let go of whatever came meanwhile: a pause never leaves it held down.
         m.down = false;
-        await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 });
+        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 }));
       }
       return {};
     });
@@ -2636,7 +4518,8 @@ export const ops = {
 
   // Every key is checked first: none reaches a password, card or one-time-code field, or a frame on another origin, but
   // Tab, Shift+Tab and Escape, which only leave it.
-  async keyboard({ action, key, text }) {
+  async keyboard(req) {
+    const { action, key, text } = req;
     const at = fences;
     walk.lastInputAt = Date.now();
     if (action === 'press') {
@@ -2647,7 +4530,7 @@ export const ops = {
       overtaken(at);
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
       const listed = await inLookout(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
-      if (listed?.value !== true) await press(key);
+      if (listed?.value !== true) await pressing(req, () => press(key));
     } else {
       let first;
       for (const [i, ch] of [...text].entries()) {
@@ -2655,7 +4538,7 @@ export const ops = {
         await typable();
         if (i === 0) first = await markTyped(at);
         overtaken(at);
-        if (ch === '\n' || ch === '\r') await press('Enter');
+        if (ch === '\n' || ch === '\r') await pressing(req, () => press('Enter'));
         // One code point a key where it has one; anything else is put in as text, as an input method would.
         else if (ch.length === 1 && ch >= ' ' && ch <= '~') await press(ch === ' ' ? 'Space' : ch);
         else await cmd('Input.insertText', { text: ch });
@@ -2683,15 +4566,16 @@ export const ops = {
     overtaken(at);
     const { result, exceptionDetails } = await cmd('Runtime.evaluate', { expression: expression({ fn: String(attach), args: [Number(x), Number(y), data, PHOTO.name, PHOTO.type] }), contextId: executionContextId, returnByValue: true, userGesture: true });
     if (exceptionDetails || !result?.value) throw fail('NotFound', 'nothing there takes a file');
-    return { value: result.value };
+    return { value: redactWalkData(result.value, walk, 0, { keys: false, numbers: false }) };
   },
 
   // Fixed reads at a point, in the walk's own world: the element's computed styles, or its ink edges (inspect.js).
   async inspect({ what, x, y }) {
+    if (walk?.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
     const read = INSPECTS[what];
     if (!read) throw fail('NotSupported', `inspect has no ${String(what).slice(0, 40)}`);
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw fail('Error', 'inspect needs a point');
-    return { value: (await inLookout(`(${read})(${x}, ${y})`))?.value ?? null };
+    return { value: redactWalkData((await inLookout(`(${read})(${x}, ${y})`))?.value ?? null, walk, 0, { keys: false, numbers: false }) };
   },
 
   async waitForNetworkIdle({ idleTime, timeout }) {
@@ -2713,7 +4597,15 @@ export const ops = {
       if (walk?.agent !== true) throw fail('NotSupported', `${what} is the person’s own agent’s`);
       if (await passwordIn()) throw fail('Paused', 'not read while a password is in a field');
       const list = what === 'console' ? walk.consoleErrors : walk.networkFailures;
-      return { value: list.map(({ page: _page, ...entry }) => entry) };
+      return {
+        value: list.map(({ page: _page, ...entry }) => ({
+          ...entry,
+          ...(typeof entry.message === 'string' ? { message: redactWalkText(entry.message) } : {}),
+          ...(typeof entry.url === 'string' ? { url: redactWalkUrl(entry.url) } : {}),
+          ...(typeof entry.statusText === 'string' ? { statusText: redactWalkText(entry.statusText) } : {}),
+          ...(typeof entry.error === 'string' ? { error: redactWalkText(entry.error) } : {}),
+        })),
+      };
     }
     if (!Number.isInteger(node) || node <= 0) throw fail('Error', 'hear needs a node by its number');
     if (what === 'box') return { value: (await cmd('DOM.getBoxModel', { backendNodeId: node }).catch(() => null))?.model?.border ?? null };
@@ -2752,21 +4644,22 @@ export const ops = {
     return {};
   },
 
-  // The debugger leaves; the tab stays as the walk left it.
+  // The debugger leaves; the tab stays as the walk left it, unless the walk opened it for itself (`ownsTab`).
   async close() {
     stopOpening();
     const tab = walk;
+    const goes = tab ? ownsTab(tab) : false;
     if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
     walk = null;
+    clearWalkSecrets(tab);
     if (tab) {
       await releaseMouse(tab);
       await unsize(tab);
       await unhook(tab);
       await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
-      await letGo(tab, 'closed');
-      if (terminal !== null && !tab.adopted) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
+      await letGo(tab, 'closed', goes);
     }
     return tab ? { writes: writesOf(tab) } : {};
   },

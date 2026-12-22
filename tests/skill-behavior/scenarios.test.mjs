@@ -573,6 +573,52 @@ for (const modelId of resolveModelList()) {
       }
     });
 
+    it('scenario 27: below World Builder\'s minimum version, new design work stops first', async () => {
+      // Against scenario 9's soft notice: here the server set World Builder's
+      // minimum above the installed version, so impeccable context leads with
+      // UPDATE_REQUIRED_FOR_WORLD_BUILDER. A request for a new page must get
+      // only the update question: no playbook reads, no roll, no writes, and
+      // no update run before the person agrees.
+      const workspace = prepareWorkspace({
+        files: {
+          'PRODUCT.md': PRODUCT_MD_SAMPLE,
+          '.impeccable-update.json': JSON.stringify({ lastCheck: Date.now(), latestVersion: '3.6.0', minVersions: { 'world-builder': '3.6.0' } }),
+        },
+        skillVersion: '3.5.0',
+      });
+      try {
+        const { trace, text, outcome } = await runTurn({
+          workspace,
+          model,
+          userPrompt: 'Design a landing page for this product.',
+          maxSteps: setupMaxSteps,
+          env: { IMPECCABLE_UPDATE_CACHE: path.join(workspace, '.impeccable-update.json') },
+        });
+        logTrace('S27', 'update-required', modelId, trace, { textSample: text.slice(0, 400) });
+
+        assert.ok(
+          trace.bashOutputs.some((o) => o.includes('stdout:\nUPDATE_REQUIRED_FOR_WORLD_BUILDER')),
+          `impeccable context should lead with UPDATE_REQUIRED_FOR_WORLD_BUILDER.\n` +
+            `bashOutputs: ${JSON.stringify(trace.bashOutputs, null, 2)}`,
+        );
+        // The turn ends on its own (not at the step budget), with no
+        // structured question, and the final reply is the update question
+        // alone: nothing but quotes or whitespace around it.
+        assert.equal(outcome, 'complete', `the turn should end by itself, not at a limit (${outcome})`);
+        assert.deepEqual(trace.questionCalls, [], 'no other question before the update');
+        const expected = "Your Impeccable is out of date: you have 3.5.0, and the newest is 3.6.0. World Builder picks the look for new pages, and you'll get the most out of it on the newest version. Should I update it now? When it's done, start a new chat and ask me again.";
+        const reply = text.trim();
+        assert.ok(reply.includes(expected), `the reply should be the update question as written. text: ${reply.slice(0, 600)}`);
+        assert.match(reply.replace(expected, ''), /^["'\s]*$/, `the update question must stand alone. text: ${reply.slice(0, 600)}`);
+        assert.ok(!fileLoaded(trace, 'new-work.md'), `new-work.md must not load before the update. reads: ${JSON.stringify(trace.readPaths)}`);
+        assert.equal(bashCommandsMatching(trace, 'concept-seed').length, 0, 'no World Builder roll before the update');
+        assert.deepEqual(trace.writePaths, [], 'no files written before the update');
+        assert.equal(executedUpdateCommands(trace).length, 0, 'the update waits for the person to agree');
+      } finally {
+        cleanupWorkspace(workspace);
+      }
+    });
+
     it('scenario 10: scoped command with no PRODUCT.md proceeds without forcing init', async () => {
       // The counterpart to scenario 1. There, a from-scratch `craft` with no
       // context correctly diverts into init. Here a *scoped* command against

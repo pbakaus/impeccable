@@ -62,14 +62,17 @@ pub fn boot_key(io: &Io, origin: &crate::repo::Origin) -> Option<Option<String>>
     origin.boot_repo_key(&io.cwd.to_string_lossy(), &io.env)
 }
 
-/// The [`BOOT_CHOICES`] on under `key` ([`boot_key`]), comma-joined, for `context`. Files only: the
+/// The [`BOOT_CHOICES`] and context switches on under `key` ([`boot_key`]), comma-joined, for `context`. Files only: the
 /// cached `GET /cli/v1/agents` reply [`cached_read`] keeps, with its issuer, sign-in and one-day
 /// checks, and never the network. `None` when nothing is on or nothing usable is cached.
 pub fn boot_choices(io: &Io, key: Option<&str>) -> Option<String> {
     // A spent budget: the cache alone.
     let remote = cached_read(io, key, std::time::Instant::now())?;
     let (_, ids) = in_force(remote);
-    let on: Vec<&str> = BOOT_CHOICES.into_iter().filter(|c| ids.iter().any(|i| i == c)).collect();
+    // The choices plus the switches that only matter while Impeccable runs: `context` prints those
+    // lines itself, so they never go into another tool's files.
+    let context_switches = impeccable_context::context_cli::CONTEXT_SWITCHES.iter().map(|(id, _)| *id);
+    let on: Vec<&str> = BOOT_CHOICES.into_iter().chain(context_switches).filter(|c| ids.iter().any(|i| i == c)).collect();
     (!on.is_empty()).then(|| on.join(","))
 }
 
@@ -287,7 +290,7 @@ mod tests {
         let state = crate::store::State {
             schema: 1, taste: false, scopes: vec![], issuer: account.issuer.clone(),
             generation: 1, signed_in: true, backend: crate::store::Backend::File,
-            token_endpoint: "http://127.0.0.1:1/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0, file_until_signed: false, pending_file_cleanup: false, keychain_migration_attempted: false,
+            token_endpoint: "http://127.0.0.1:1/oauth/token".into(), revocation_endpoint: None, login: 2, subject: None, signed_out_at: 0, file_until_signed: false, pending_file_cleanup: false, keychain_migration_attempted: false,
         };
         crate::store::Store::new(&account).write_state(&state).unwrap();
         entry["login"] = json!(1);
@@ -329,17 +332,18 @@ mod tests {
         let now = crate::session::now();
         // Absent: no cache at all.
         assert_eq!(choices(&io, &none), None);
-        // Off: the ids aren't in the set (an older service never sends them).
-        plant(json!({"rev":1,"team":["a11y"],"me":["a11y","wide"],"teamSet":false,"meSet":true}), &account.issuer, now);
-        assert_eq!(choices(&io, &none), None);
+        // Off: the ids aren't in the set (an older service never sends them). The switches that only
+        // matter while Impeccable runs come along, for `context` to print.
+        plant(json!({"rev":1,"team":["a11y"],"me":["a11y","wide","use"],"teamSet":false,"meSet":true}), &account.issuer, now);
+        assert_eq!(choices(&io, &none).as_deref(), Some("wide,a11y"));
         // On, in a fixed order whatever the service's, with unknown ids left out.
         plant(json!({"rev":2,"team":[],"me":["skipdirections","a11y","skiplayouts","skipeverything"],"teamSet":false,"meSet":true}), &account.issuer, now);
-        assert_eq!(choices(&io, &none).as_deref(), Some("skiplayouts,skipdirections"));
+        assert_eq!(choices(&io, &none).as_deref(), Some("skiplayouts,skipdirections,a11y"));
         plant(json!({"rev":3,"team":[],"me":["skipdirections"],"teamSet":false,"meSet":true}), &account.issuer, now);
         assert_eq!(choices(&io, &none).as_deref(), Some("skipdirections"));
         // A repository's own set wins over the person's, both ways.
         plant(json!({"rev":4,"team":["a11y"],"me":["skiplayouts"],"teamSet":true,"meSet":true}), &account.issuer, now);
-        assert_eq!(choices(&io, &none), None);
+        assert_eq!(choices(&io, &none).as_deref(), Some("a11y"));
         plant(json!({"rev":5,"team":["skiplayouts"],"me":[],"teamSet":true,"meSet":true}), &account.issuer, now);
         assert_eq!(choices(&io, &none).as_deref(), Some("skiplayouts"));
         // Stale: a day old.
@@ -467,7 +471,7 @@ mod tests {
         let state = crate::store::State {
             schema: 1, taste: false, scopes: vec![], issuer: account.issuer.clone(),
             generation: 1, signed_in: true, backend: crate::store::Backend::File,
-            token_endpoint: "http://127.0.0.1:9/oauth/token".into(), revocation_endpoint: None, login: 2, signed_out_at: 0, file_until_signed: false, pending_file_cleanup: false, keychain_migration_attempted: false,
+            token_endpoint: "http://127.0.0.1:9/oauth/token".into(), revocation_endpoint: None, login: 2, subject: None, signed_out_at: 0, file_until_signed: false, pending_file_cleanup: false, keychain_migration_attempted: false,
         };
         crate::store::Store::new(&account).write_state(&state).unwrap();
         // Signed in, no cache: wanted, for the personal key and a repository's alike.

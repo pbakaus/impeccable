@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Inert subtrees under opaque overlays</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 16px;
+      line-height: 1.5;
+      color: #18181b;
+      background: #fafafa;
+    }
+    h1 { font-size: 28px; margin: 0 0 16px; }
+    .columns {
+      display: grid;
+      grid-template-columns: 560px 560px;
+      gap: 24px;
+      align-items: start;
+    }
+    .column h2 { font-size: 20px; margin: 0 0 12px; }
+    .case {
+      margin: 0 0 20px;
+      width: 560px;
+    }
+    .case h3 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+    .stage {
+      position: relative;
+      width: 560px;
+      height: 200px;
+      background: #ffffff;
+    }
+    .stage--tall {
+      height: 260px;
+    }
+    .card {
+      width: 340px;
+      border: 1px solid #d4d4d8;
+      border-radius: 8px;
+      padding: 6px;
+      background: #ffffff;
+      color: #18181b;
+    }
+    .inner-card {
+      border: 1px solid #d4d4d8;
+      border-radius: 8px;
+      padding: 6px;
+      margin-bottom: 6px;
+      background: #f4f4f5;
+      color: #18181b;
+    }
+    .inner-card p {
+      margin: 4px 0 0;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 40;
+      background: #ffffff;
+      color: #18181b;
+      padding: 20px;
+    }
+    .overlay--auto {
+      position: absolute;
+      inset: 0;
+      z-index: auto;
+      background: #ffffff;
+      color: #18181b;
+      padding: 20px;
+    }
+    .overlay--translucent {
+      position: absolute;
+      inset: 0;
+      z-index: 40;
+      background: rgba(255, 255, 255, 0.5);
+      color: #18181b;
+      padding: 20px;
+    }
+    .overlay--partial-top {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 110px;
+      z-index: 40;
+      background: #ffffff;
+      color: #18181b;
+      padding: 20px;
+    }
+    .overlay--z10 {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      background: #ffffff;
+      color: #18181b;
+      padding: 20px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Inert subtrees under opaque overlays</h1>
+  <div class="columns">
+    <section class="column">
+      <h2>Should pass</h2>
+
+      <div class="case">
+        <h3>Pass 1: In-flow inert workspace buried by opaque route overlay</h3>
+        <div class="stage">
+          <div inert class="workspace-panel" style="width: 560px; height: 200px;">
+            <aside id="pass-route-outer" class="card">
+              <div id="pass-route-inner" class="inner-card">
+                <strong>Workspace A</strong>
+                <p>Queued deploy logs and branch notes</p>
+              </div>
+              <span id="pass-route-text">Status text fully covered by route overlay</span>
+            </aside>
+          </div>
+          <main class="overlay">Active route overlay</main>
+        </div>
+      </div>
+
+      <div class="case">
+        <h3>Pass 2: App shell with scrolling inert view under inset overlay</h3>
+        <div class="stage" style="display: flex; overflow: hidden;">
+          <div inert class="workspace-panel" style="flex: 1 1 auto; height: 200px; overflow: auto;">
+            <div style="height: 460px; padding: 12px;">
+              <div id="pass-shell-outer" class="card">
+                <div id="pass-shell-inner" class="inner-card">
+                  <strong>Scrolled pane card</strong>
+                  <p>Workspace summary behind route overlay</p>
+                </div>
+                <span id="pass-shell-text">Workspace status inside scrolling inert pane</span>
+              </div>
+              <div id="pass-shell-fold" class="card" style="margin-top: 160px;">
+                Below-fold inert pane card summary
+              </div>
+            </div>
+          </div>
+          <div class="overlay">Overlay route inside app shell</div>
+        </div>
+      </div>
+
+      <div class="case">
+        <h3>Pass 3: Inert view buried by later z-index auto opaque sibling</h3>
+        <div class="stage">
+          <div inert class="workspace-panel" style="width: 560px; height: 200px;">
+            <div id="pass-auto-outer" class="card">
+              <div id="pass-auto-inner" class="inner-card">
+                <strong>Background panel</strong>
+                <p>Tasks hidden behind later sibling</p>
+              </div>
+              <span id="pass-auto-text">Covered by later positioned sibling</span>
+            </div>
+          </div>
+          <div class="overlay--auto">Later positioned opaque sibling</div>
+        </div>
+      </div>
+
+      <div class="case">
+        <h3>Pass 4: High z-index child trapped inside isolated inert wrapper</h3>
+        <div class="stage">
+          <div inert class="workspace-panel" style="width: 560px; height: 200px; isolation: isolate;">
+            <div id="pass-trapped-outer" class="card" style="position: relative; z-index: 60;">
+              <div id="pass-trapped-inner" class="inner-card">
+                <strong>Trapped elevated card</strong>
+                <p>Isolated root traps child below cover</p>
+              </div>
+              <span id="pass-trapped-text">Isolated inert root traps child below overlay</span>
+            </div>
+          </div>
+          <div class="overlay">Opaque overlay above isolated inert root</div>
+        </div>
+      </div>
+
+      <div class="case">
+        <h3>Pass 5: Inert view clipped by overflow hidden under full cover</h3>
+        <div class="stage">
+          <div inert class="workspace-panel" style="width: 560px; height: 200px; overflow: hidden;">
+            <div id="pass-clipped-card" class="card" style="margin-top: 140px;">
+              Overflow clipped at inert wrapper edge
+            </div>
+          </div>
+          <div class="overlay">Opaque overlay covering clipped inert wrapper</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="column">
+      <h2>Should flag</h2>
+
+      <div class="case">
+        <h3>Flag 1: Live non-inert workspace covered by opaque route overlay</h3>
+        <div class="stage">
+          <div class="workspace-panel" style="width: 560px; height: 200px;">
+            <aside id="flag-live-outer" class="card">
+              <div id="flag-live-inner" class="inner-card">
+                <strong>Live Workspace A</strong>
+                <p>Active runner logs without inert flag</p>
+              </div>
+              <span id="flag-live-text">Live status text covered without inert</span>
+            </aside>
+          </div>
+          <div class="overlay">Overlay covering live non-inert content</div>
+        </div>
+      </div>
+
+      <div class="case">
+        <h3>Flag 2: Inert view under translucent overlay stays visible</h3>
+        <div class="stage">
+          <div inert class="workspace-panel" style="width: 560px; height: 200px;">
+            <div id="flag-translucent-outer" class="card">
+              <div id="flag-translucent-inner" class="inner-card">
+                <strong>Visible through glass</strong>
+                <p>Translucent cover leaves card visible</p>
+              </div>
+              <span id="flag-translucent-text">Translucent sheet does not bury inert card</span>
+            </div>
+          </div>
+          <div class="overlay--translucent">Translucent overlay</div>
+        </div>
+      </div>
+
+      <div class="case">
+        <h3>Flag 3: Inert view with no overlay stays visible</h3>
+        <div class="stage">
+          <div inert class="workspace-panel" style="width: 560px; height: 200px;">
+            <div id="flag-bare-outer" class="card">
+              <div id="flag-bare-inner" class="inner-card">
+                <strong>Uncovered inert card</strong>
+                <p>Inert alone without opaque cover</p>
+              </div>
+              <span id="flag-bare-text">Inert alone without an opaque cover</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="case">
+        <h3>Flag 4: Child overflowing unclipped inert wrapper below cover</h3>
+        <div class="stage stage--tall">
+          <div inert class="workspace-panel" style="width: 560px; height: 110px;">
+            <div style="height: 120px;"></div>
+            <div id="flag-overflow-status" class="card">
+              Visible cramped card overflowing below cover
+            </div>
+          </div>
+          <div class="overlay--partial-top">Top 110px cover only</div>
+        </div>
+      </div>
+
+      <div class="case">
+        <h3>Flag 5: Positioned child escaping above lower-z overlay</h3>
+        <div class="stage">
+          <div inert class="workspace-panel" style="width: 560px; height: 200px;">
+            <div id="flag-escaped-card" class="card" style="position: relative; z-index: 20;">
+              Escaped card painted above lower overlay
+            </div>
+          </div>
+          <div class="overlay--z10">Lower z-index 10 overlay</div>
+        </div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

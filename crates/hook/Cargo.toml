@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-impeccable-common = { workspace = true }
+impeccable-common = { workspace = true, features = ["fingerprint"] }
 impeccable-comp-verbs = { workspace = true }
 impeccable-core = { workspace = true }
 impeccable-detect = { workspace = true }

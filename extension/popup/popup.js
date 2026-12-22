@@ -50,7 +50,9 @@ const LOADING = 'The page is still loading.';
 
 let overlaysVisible = true;
 let activeTabId = null;
-/** The window this is in, known from its tab: its pages' outlines go when Slop check does (`outlines`). */
+/** The side panel's own tab, which its address names (walks/toolbar.js): another in front hides the panel, and it scans and outlines no other. Null in the popup. */
+const ownTab = Number(new URLSearchParams(globalThis.location?.search).get('tab')) || null;
+/** The window this is in, as last heard. */
 let windowId = null;
 /** The front tab's address as last heard, to tell a move of its #fragment (a section spy as the page scrolls) from a navigation. */
 let tabUrl = '';
@@ -96,10 +98,11 @@ let settings = DEFAULTS;
 let ruleNames = new Map();
 let ruleSays = new Map();
 
+/** The tab in front, or undefined when it isn't the panel's own. */
 async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   windowId = tab?.windowId ?? windowId;
-  return tab;
+  return ownTab === null || tab?.id === ownTab ? tab : undefined;
 }
 
 /** Pages no extension may scan: the browser's own, and the extension stores. */
@@ -152,10 +155,11 @@ function showOverlays(visible) {
   toggleLabel.textContent = overlaysVisible ? 'Hide outlines' : 'Show outlines';
 }
 
-/** Slop check opened or left: the outlines on the window's scanned pages come back, or go (background/service-worker.js). */
+/** Slop check opened or left, or its tab in front again or not: the outlines on its page come back, or go (background/service-worker.js). */
 function outlines(visible) {
   if (visible) showOverlays(true);
-  if (windowId !== null) Promise.resolve(chrome.runtime.sendMessage({ action: 'outlines', windowId, tabId: activeTabId, visible })).catch(() => {});
+  const tabId = ownTab ?? activeTabId;
+  if (tabId !== null) Promise.resolve(chrome.runtime.sendMessage({ action: 'outlines', tabId, visible })).catch(() => {});
 }
 
 /** Outlines an element on the page (null: none), and brings one into view. */
@@ -405,9 +409,15 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   else if (left || loaded) rest(tab);
 });
 
-// The side panel stays open as the person moves from tab to tab (walks/panel/panel.html): it shows the front tab's scan.
-chrome.tabs.onActivated?.addListener(() => {
+// Another tab in front hides the side panel, though it runs on (walks/panel/panel.js `turned`): Slop check's outlines go
+// with it, and come back with its tab unless they were hidden by hand.
+chrome.tabs.onActivated?.addListener((now) => {
+  if (ownTab !== null) {
+    if (now.tabId === ownTab) windowId = now.windowId;
+    else if (now.windowId !== windowId) return; // another window's
+  }
   cards()?.letGo(); // while the tab left is still the one it speaks to
+  if (ownTab !== null && auto() && overlaysVisible) outlines(now.tabId === ownTab);
   activeTabId = pressed = null;
   asked = false;
   movedAt = 0;

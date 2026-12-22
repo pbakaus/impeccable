@@ -17,6 +17,8 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
   const runtimeMessages = [];
   const tabMessages = [];
   const frames = [];
+  const badgeState = new Map();
+  const patchBadge = (tabId, patch) => badgeState.set(tabId, { ...(badgeState.get(tabId) ?? {}), ...patch });
   let creates = 0;
   let ready = existingHost;
   const listeners = {};
@@ -36,7 +38,11 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
         if (message.action === 'ping') return ping ? ping() : { ok: ready };
       },
     },
-    action: { async setBadgeText() {}, async setBadgeBackgroundColor() {} },
+    action: {
+      async setBadgeText({ text, tabId }) { patchBadge(tabId, { text }); },
+      async setBadgeBackgroundColor({ color, tabId }) { patchBadge(tabId, { color }); },
+      async setBadgeTextColor({ color, tabId }) { patchBadge(tabId, { textColor: color }); },
+    },
     webNavigation: { onCompleted: event('navigation') },
     scripting: { async executeScript() { if (inject) await inject(); } },
     storage: { sync: { async get(defaults) { return defaults; } } },
@@ -63,10 +69,62 @@ function scannerHarness({ firefox = false, existingHost = false, failFirstCreate
     body: { appendChild(frame) { create(); frames.push(frame); } },
   } : undefined;
   if (!firefox) chrome.offscreen = { async createDocument() { create(); } };
-  const context = vm.createContext({ chrome, document, setTimeout, clearTimeout, crypto: webcrypto });
+  const context = vm.createContext({ chrome, document, setTimeout, clearTimeout, crypto: webcrypto, URL });
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/background/service-worker.js'), 'utf8'), context);
-  return { context, frames, runtimeMessages, tabMessages, listeners, creates: () => creates };
+  return { context, frames, runtimeMessages, tabMessages, listeners, badgeState, creates: () => creates };
 }
+
+describe('ask badge priority over scan badges', () => {
+  it('overrides per-tab scan badges (counts, empty clean scans, and quiet scans) while asking and restores them afterward', () => {
+    const h = scannerHarness({});
+    vm.runInContext(`
+      getState(7).findings = [{ findings: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }];
+      updateBadge(7);
+      getState(8).findings = [];
+      updateBadge(8);
+      getState(9).quietBadge = true;
+    `, h.context);
+    assert.deepEqual(h.badgeState.get(7), { text: '3', color: '#ffba00', textColor: '#0b0903' });
+    assert.deepEqual(h.badgeState.get(8), { text: '', color: '#ffba00', textColor: '#0b0903' });
+
+    const ask = { text: '!', color: '#f59e0b', textColor: '#0b0903' };
+    h.context.impeccableBadges.setAsk(ask);
+    assert.deepEqual(h.badgeState.get(7), ask);
+    assert.deepEqual(h.badgeState.get(8), ask);
+    assert.deepEqual(h.badgeState.get(9), ask);
+
+    // A scan completing mid-ask must not overwrite the waiting question badge.
+    vm.runInContext(`
+      getState(7).findings = [{ findings: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }] }];
+      updateBadge(7);
+    `, h.context);
+    assert.deepEqual(h.badgeState.get(7), ask);
+
+    // Once answered, each scanned tab restores its current scan badge and quiet tabs clear '!'.
+    h.context.impeccableBadges.setAsk(null);
+    assert.deepEqual(h.badgeState.get(7), { text: '5', color: '#ffba00', textColor: '#0b0903' });
+    assert.deepEqual(h.badgeState.get(8), { text: '', color: '#ffba00', textColor: '#0b0903' });
+    assert.equal(h.badgeState.get(9).text, '');
+  });
+
+  it('does not mark tabs created only by get-state as badged so restart cleanup still clears stale badges', () => {
+    const h = scannerHarness({});
+    vm.runInContext('getState(10);', h.context);
+    assert.equal(h.context.impeccableBadges.hasTab(10), false);
+    assert.equal(h.context.impeccableBadges.hasBadgedTab(10), false);
+
+    // setAsk leaves unbadged get-state entries alone so toolbar.js can read and restore pre-restart scan badges.
+    const ask = { text: '!', color: '#f59e0b', textColor: '#0b0903' };
+    h.context.impeccableBadges.setAsk(ask);
+    assert.equal(h.badgeState.has(10), false);
+    h.context.impeccableBadges.setAsk(null);
+
+    // Once a real scan updates the badge in this worker, both predicates become true.
+    vm.runInContext('updateBadge(10);', h.context);
+    assert.equal(h.context.impeccableBadges.hasTab(10), true);
+    assert.equal(h.context.impeccableBadges.hasBadgedTab(10), true);
+  });
+});
 
 describe('extension settings rescans', () => {
   it('scans the tab a settings change names, even when a restarted worker remembers no tabs', async () => {
@@ -231,7 +289,8 @@ describe('Live in the builds', () => {
       }
       assert.match(readFileSync(path.join(dir, 'store/background/chrome-worker.js'), 'utf8'), /^import '\.\.\/account\/worker\.js';/m);
       assert.match(readFileSync(path.join(dir, 'store/shared/build.js'), 'utf8'), /account: true, devHosts: false, agent: true/, 'production alone, the agent’s line included');
-      for (const permission of ['identity', 'alarms', 'notifications', 'nativeMessaging']) assert.ok(store.permissions.includes(permission), permission);
+      for (const permission of ['identity', 'alarms', 'nativeMessaging']) assert.ok(store.permissions.includes(permission), permission);
+      assert.equal(store.permissions.includes('notifications'), false, 'no Chrome notifications');
       assert.equal('key' in store, false, 'the store gives the id');
       // Content scripts on production hosts only; Live's fence on loopback alone, where Live runs.
       const fence = store.content_scripts.find((entry) => entry.js.includes('account/live/fence.js'));
@@ -325,6 +384,38 @@ describe('extension popup scan state', () => {
     assert.equal(message.findings.length, 0);
   });
 
+  it('tracks live SPA sub-page URLs when Chrome keeps sender.url at the initial document URL', () => {
+    const h = scannerHarness();
+    const scanId = vm.runInContext("getState(7).scanId ||= 'spa-scan'", h.context);
+
+    // Chrome MV3 keeps sender.url at '/' after history.pushState('/pricing') while sender.tab.url updates.
+    h.listeners.message(
+      { action: 'findings', findings: [], scanComplete: true, scanId },
+      { url: 'https://example.test/', tab: { id: 7, url: 'https://example.test/pricing' } },
+      () => {},
+    );
+    assert.equal(state(h).url, 'https://example.test/pricing');
+    assert.equal(h.runtimeMessages.at(-1).url, 'https://example.test/pricing');
+
+    // A same-origin snapshot URL from the content script is preserved if the SPA moves mid-scan.
+    h.listeners.message(
+      { action: 'findings', findings: [], scanComplete: true, scanId, url: 'https://example.test/page-a?tab=1' },
+      { url: 'https://example.test/', tab: { id: 7, url: 'https://example.test/page-b' } },
+      () => {},
+    );
+    assert.equal(state(h).url, 'https://example.test/page-a?tab=1');
+
+    // Cross-origin or non-HTTP(S) reported URLs are ignored in favor of the browser-supplied tab URL.
+    for (const bad of ['https://evil.test/spoof', 'javascript:alert(1)', 'file:///etc/passwd']) {
+      h.listeners.message(
+        { action: 'findings', findings: [], scanComplete: true, scanId, url: bad },
+        { url: 'https://example.test/', tab: { id: 7, url: 'https://example.test/pricing' } },
+        () => {},
+      );
+      assert.equal(state(h).url, 'https://example.test/pricing', `rejects ${bad}`);
+    }
+  });
+
   it('invalidates cached copy data while scanning and after failure', async () => {
     const h = scannerHarness();
     report(h, [{ findings: [{ name: 'Old finding' }] }]);
@@ -364,8 +455,10 @@ describe('extension popup scan state', () => {
 
 // Exercise the real content script across the offscreen protocol, including a
 // delayed image read. No generated detector code is replaced in production.
-function contentScanHarness({ visual = true, fail = false } = {}) {
+function contentScanHarness({ visual = true, fail = false, startScan = true, url = 'https://example.test/' } = {}) {
   const messages = [];
+  const windowListeners = new Map();
+  const timers = [];
   let listener;
   let releaseImage;
   const image = new Promise(resolve => { releaseImage = resolve; });
@@ -373,6 +466,7 @@ function contentScanHarness({ visual = true, fail = false } = {}) {
   const initial = [{ selector: '#text', findings: [] }];
   const final = [{ selector: '#text', findings: [{ type: 'low-contrast' }] }];
   const overlay = { remove() {}, clearOverlays() {}, highlight() {}, setFirstScanDone() {}, showPageBanner() {} };
+  const location = { href: url };
   const context = vm.createContext({
     window: {
       __impeccableSnapshot: {
@@ -380,11 +474,14 @@ function contentScanHarness({ visual = true, fail = false } = {}) {
         visualIO: () => ({ loadImage: () => image }),
       },
       __impeccableCreateOverlay: () => overlay,
-      addEventListener() {},
+      addEventListener(type, fn) {
+        if (!windowListeners.has(type)) windowListeners.set(type, []);
+        windowListeners.get(type).push(fn);
+      },
     },
     Event, document: { body: { classList: { toggle() {} } }, documentElement: {}, addEventListener() {}, dispatchEvent() {} },
-    location: { href: 'https://example.test/' }, performance,
-    setTimeout() {},
+    location, performance,
+    setTimeout(fn, delay) { timers.push({ fn, delay }); },
     chrome: { runtime: {
       onMessage: { addListener(fn) { listener = fn; } },
       async sendMessage(msg) {
@@ -402,8 +499,15 @@ function contentScanHarness({ visual = true, fail = false } = {}) {
     } },
   });
   vm.runInContext(readFileSync(path.join(ROOT, 'extension/content/content-script.js'), 'utf8'), context);
-  listener({ action: 'scan' }, {}, () => {});
-  return { messages, releaseImage, listener };
+  if (startScan) listener({ action: 'scan' }, {}, () => {});
+  return {
+    messages,
+    releaseImage,
+    listener,
+    location,
+    fire(type) { for (const fn of windowListeners.get(type) ?? []) fn(); },
+    flushTimers() { for (const { fn } of timers.splice(0)) fn(); },
+  };
 }
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 
@@ -434,6 +538,39 @@ describe('content script scan completion', () => {
     await nextTurn();
     assert.equal(h.messages.some(m => m.scanComplete), false);
     assert.equal(h.messages.find(m => m.action === 'detector-error').message, 'Image read failed');
+  });
+
+  it('keeps the snapshot URL on every findings report if the SPA navigates mid-scan', async () => {
+    const h = contentScanHarness({ startScan: false, url: 'https://example.test/' });
+    // Simulate pushState to a sub-page before scanning starts.
+    h.location.href = 'https://example.test/pricing?plan=pro';
+    h.listener({ action: 'scan', scanId: 'spa-1' }, {}, () => {});
+    await nextTurn();
+    // Navigate again while the delayed image pass is still pending.
+    h.location.href = 'https://example.test/about';
+    h.releaseImage({});
+    await nextTurn();
+    const reports = h.messages.filter(m => m.action === 'findings');
+    assert.equal(reports.length, 3);
+    assert.deepEqual(reports.map(m => m.url), [
+      'https://example.test/pricing?plan=pro',
+      'https://example.test/pricing?plan=pro',
+      'https://example.test/pricing?plan=pro',
+    ]);
+  });
+
+  it('triggers SPA re-scan when navigating Back to the initial URL after scanning a pushState sub-page', async () => {
+    const h = contentScanHarness({ startScan: false, url: 'https://example.test/' });
+    h.location.href = 'https://example.test/pricing';
+    h.listener({ action: 'scan', scanId: 'spa-2' }, {}, () => {});
+    await nextTurn();
+    h.releaseImage({});
+    await nextTurn();
+    // Navigating Back returns location.href to the initial URL loaded at script startup.
+    h.location.href = 'https://example.test/';
+    h.fire('popstate');
+    h.flushTimers();
+    assert.ok(h.messages.some(m => m.action === 'scan'));
   });
 });
 
@@ -929,6 +1066,43 @@ describe('extension instruments', () => {
     h.context.Date = real;
   });
 
+  // Catches (Greptile on #1976) Live letting go of its pick's check and cancelling a newer one the side panel started.
+  it('clears only the check Live started, never a newer one', async () => {
+    const h = checkHarness({ shown: { ok: true, unsure: false, rows: [] } });
+    await h.context.impeccableLooks.check(7, { selector: '.card' });
+    const lives = h.context.impeccableLooks.checkTurn(7);
+    await h.context.impeccableLooks.check(7, { selector: '.card' });
+    const clears = () => h.tabMessages.filter((m) => m.action === 'align-clear').length;
+    const before = clears();
+    assert.equal(await h.context.impeccableLooks.clearCheck(7, lives), null, 'a newer check owns the page');
+    assert.equal(clears(), before, 'its marks stay');
+    await h.context.impeccableLooks.clearCheck(7, h.context.impeccableLooks.checkTurn(7));
+    assert.equal(clears(), before + 1, 'the newest check is cleared when it is the one named');
+  });
+
+  // The panel's own word as it closes can be lost (seen in Chrome 152), which left Align check's marks on the page.
+  it('takes the side panel’s check off the page when the panel closes, never another’s', async () => {
+    const h = checkHarness({ shown: { ok: true, unsure: false, rows: [] } });
+    const { impeccableLooks: looks } = h.context;
+    const clears = () => h.tabMessages.filter((m) => m.action === 'align-clear').length;
+    const panelCheck = () => new Promise((done) => { h.listeners.message({ action: 'check', tabId: 7, design: false }, { id: 'test', url: 'moz-extension://test/walks/panel/panel.html?tab=7' }, done); });
+    await panelCheck();
+    let before = clears();
+    await looks.panelClosed(7);
+    assert.equal(clears(), before + 1);
+    const cut = panelCheck();
+    await looks.panelClosed(7);
+    assert.equal((await cut).why, 'replaced', 'one still at work never draws');
+    await panelCheck();
+    await looks.check(7, { selector: '.card' });
+    before = clears();
+    assert.equal(await looks.panelClosed(7), null, 'an agent’s newer check stays');
+    assert.equal(clears(), before);
+    const woken = checkHarness({});
+    await woken.context.impeccableLooks.panelClosed(7);
+    assert.deepEqual(woken.tabMessages.map((m) => m.action).sort(), ['align-clear', 'set-overlays'], 'a worker started anew takes marks and outlines off too');
+  });
+
   it('answers a pick that left the page as gone, and takes its quiet off', async () => {
     const h = checkHarness({ shown: { rows: [], gone: true } });
     const answer = await h.context.impeccableLooks.check(7, { selector: '.card' });
@@ -1088,26 +1262,24 @@ describe('Heat map’s scores', () => {
 describe('outlines on the page while Slop check is open', () => {
   const panel = { id: 'test', url: 'moz-extension://test/walks/panel/panel.html' };
   const settle = async () => { for (let n = 0; n < 30; n += 1) await new Promise((r) => setImmediate(r)); };
-  /** Tabs 7 and 8 in one window, 9 in another. `told`: what the tabs heard since last asked. */
+  /** `told`: what the tabs heard since last asked. */
   function windows(options = {}) {
     const h = scannerHarness({ existingHost: true, ...options });
-    const tabs = [{ id: 7, windowId: 1 }, { id: 8, windowId: 1 }, { id: 9, windowId: 2 }];
-    h.context.chrome.tabs.query = async ({ windowId }) => tabs.filter((tab) => tab.windowId === windowId);
-    h.context.chrome.tabs.get = async (id) => tabs.find((tab) => tab.id === id);
+    const closePanel = async (id) => { await h.context.impeccableLooks.panelClosed(id); await settle(); };
     const say = async (message, from = panel) => { let answer; h.listeners.message(message, from, (said) => { answer = said; }); await settle(); return answer; };
     const told = () => h.tabMessages.splice(0).filter((m) => ['set-overlays', 'scan'].includes(m.action)).map((m) => [m.tabId, m.action, m.visible ?? m.outlines]);
-    return { say, told, close: (id) => h.listeners.removed(id), shown: async () => (await say({ action: 'get-state', tabId: 7 })).overlaysVisible };
+    return { say, told, closePanel, close: (id) => h.listeners.removed(id), shown: async () => (await say({ action: 'get-state', tabId: 7 })).overlaysVisible };
   }
-  const leave = { action: 'outlines', windowId: 1, tabId: 7, visible: false };
+  const leave = { action: 'outlines', tabId: 7, visible: false };
 
-  it('hides them on every page of its window as it is left, and brings them back', async () => {
+  it('hides them on its own page as it is left, no other, and brings them back', async () => {
     const h = windows();
     await h.say({ action: 'scan', tabId: 7 });
     assert.deepEqual(h.told(), [[7, 'scan', undefined]]);
     await h.say(leave);
-    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', false], [8, 'set-overlays', false]], false]);
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', false]], false]);
     await h.say({ ...leave, visible: true });
-    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', true], [8, 'set-overlays', true]], true]);
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', true]], true]);
   });
 
   it('draws a scan still on its way hidden', async () => {
@@ -1115,6 +1287,46 @@ describe('outlines on the page while Slop check is open', () => {
     const h = windows({ inject: () => new Promise((r) => { inject = r; }) });
     await h.say({ action: 'scan', tabId: 7 });
     await h.say(leave);
+    inject();
+    await settle();
+    assert.deepEqual(h.told().at(-1), [7, 'scan', false]);
+  });
+
+  // The panel's own word as it closes can be lost (seen in Chrome 152), which left them on the page.
+  it('puts them away on a tab whose panel closes, there alone, until Slop check is open there again', async () => {
+    const h = windows();
+    await h.say({ action: 'scan', tabId: 7 });
+    h.told();
+    await h.closePanel(7);
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', false]], false]);
+    await h.say({ action: 'disabled-rules-changed', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', false]], 'a settings rescan draws none');
+    await h.say({ action: 'outlines', tabId: 8, visible: true });
+    assert.deepEqual(h.told(), [[8, 'set-overlays', true]], 'Slop check on another tab brings back its own');
+    await h.say({ ...leave, visible: true });
+    assert.deepEqual([h.told(), await h.shown()], [[[7, 'set-overlays', true]], true]);
+    // Catches (Greptile on #2255) a show still on its way overtaking the close after it.
+    void h.say({ ...leave, visible: true });
+    await h.closePanel(7);
+    assert.deepEqual([h.told().at(-1), await h.shown()], [[7, 'set-overlays', false], false]);
+    await h.say({ action: 'scan', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', true]], 'as does Scan pressed there');
+  });
+
+  it('leaves Show outlines, pressed while they were away, to stand', async () => {
+    const h = windows();
+    await h.say(leave);
+    await h.say({ action: 'toggle-overlays', tabId: 7 });
+    h.told();
+    await h.say({ action: 'disabled-rules-changed', tabId: 7 });
+    assert.deepEqual(h.told(), [[7, 'scan', undefined]]);
+  });
+
+  it('draws a scan still on its way as its panel closes hidden', async () => {
+    let inject;
+    const h = windows({ inject: () => new Promise((r) => { inject = r; }) });
+    await h.say({ action: 'scan', tabId: 7 });
+    await h.closePanel(7);
     inject();
     await settle();
     assert.deepEqual(h.told().at(-1), [7, 'scan', false]);
@@ -1144,7 +1356,7 @@ describe('outlines on the page while Slop check is open', () => {
     h.told();
     await h.say({ action: 'scan' }, page);
     assert.deepEqual(h.told(), [[7, 'scan', false]]);
-    await h.say({ action: 'outlines', windowId: 1, visible: true }, page);
+    await h.say({ action: 'outlines', tabId: 7, visible: true }, page);
     assert.deepEqual(h.told(), []);
   });
 });

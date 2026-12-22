@@ -1190,6 +1190,53 @@ impl Parser {
         }
     }
 
+    /// True when the next construct inside a style block is a nested rule
+    /// rather than a declaration: a top-level `{` arrives before `;`, `}`, or
+    /// EOF. A custom property (`--name: ...`) stays a declaration even when
+    /// its value contains `{ ... }`.
+    fn looks_like_nested_rule(&self) -> bool {
+        if self.ts.token_type == IDENT
+            && self
+                .ts
+                .substring(self.ts.token_start, self.ts.token_end)
+                .starts_with("--")
+        {
+            let mut next = 1isize;
+            loop {
+                match self.ts.lookup_type(next) {
+                    WHITESPACE | COMMENT => next += 1,
+                    COLON => return false,
+                    _ => break,
+                }
+            }
+        }
+        let mut offset: isize = 0;
+        let mut paren_depth: usize = 0;
+        let mut bracket_depth: usize = 0;
+        let mut prev_non_sc = EOF;
+        loop {
+            let ty = self.ts.lookup_type(offset);
+            match ty {
+                EOF => return false,
+                LEFT_PARENTHESIS | FUNCTION => paren_depth += 1,
+                RIGHT_PARENTHESIS => paren_depth = paren_depth.saturating_sub(1),
+                LEFT_SQUARE_BRACKET => bracket_depth += 1,
+                RIGHT_SQUARE_BRACKET => bracket_depth = bracket_depth.saturating_sub(1),
+                LEFT_CURLY_BRACKET if paren_depth == 0 && bracket_depth == 0 => {
+                    return prev_non_sc != COLON;
+                }
+                SEMICOLON | RIGHT_CURLY_BRACKET if paren_depth == 0 && bracket_depth == 0 => {
+                    return false
+                }
+                _ => {}
+            }
+            if ty != WHITESPACE && ty != COMMENT {
+                prev_non_sc = ty;
+            }
+            offset += 1;
+        }
+    }
+
     fn atrule(&mut self, is_declaration: bool) -> PResult<Node> {
         let start = self.ts.token_start;
         self.eat(AT_KEYWORD)?;
@@ -1217,10 +1264,9 @@ impl Parser {
             LEFT_CURLY_BRACKET => {
                 block = Some(Box::new(match name_lower.as_str() {
                     // atrule/*.js block handlers
-                    "media" | "supports" | "container" | "scope" | "starting-style" => {
+                    "media" | "supports" | "container" | "scope" | "starting-style" | "layer" => {
                         self.block(is_declaration)?
                     }
-                    "layer" => self.block(false)?,
                     "nest" | "page" | "font-face" => self.block(true)?,
                     _ => {
                         let is_decl = self.is_declaration_block_atrule();
@@ -1274,7 +1320,9 @@ impl Parser {
                 }
                 _ => {
                     let before = (self.ts.token_index, self.ts.eof);
-                    if is_style_block && self.ts.is_delim(AMPERSAND) {
+                    if is_style_block
+                        && (self.ts.is_delim(AMPERSAND) || self.looks_like_nested_rule())
+                    {
                         children.push(self.consume_rule()?);
                     } else if is_style_block {
                         children.push(self.consume_declaration()?);

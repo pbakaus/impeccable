@@ -53,6 +53,46 @@ fn meta(important: bool, specificity: [u32; 3], order: i64, inline: bool) -> Dec
 }
 
 #[test]
+fn logical_block_spacing_preserves_pairs_and_cascade_priority() {
+    for prop in ["padding", "margin"] {
+        for value in ["24px", "24px 32px"] {
+            let mut pair: SpecifiedStore<&str> = SpecifiedStore::new();
+            apply_static_declaration(
+                &mut pair,
+                "n",
+                &format!("{prop}-block"),
+                value,
+                &meta(false, [0, 1, 0], 0, false),
+            );
+            let map = pair.get(&"n").unwrap();
+            assert_eq!(map.get(&format!("{prop}Top")).unwrap().value, "24px");
+            assert_eq!(
+                map.get(&format!("{prop}Bottom")).unwrap().value,
+                if value.contains(' ') { "32px" } else { "24px" },
+            );
+        }
+        let mut specified: SpecifiedStore<&str> = SpecifiedStore::new();
+        let mut apply = |suffix: &str, value: &str, important: bool, order: i64| {
+            apply_static_declaration(
+                &mut specified,
+                "n",
+                &format!("{prop}{suffix}"),
+                value,
+                &meta(important, [0, 1, 0], order, false),
+            );
+        };
+        apply("-block", "24px 32px", false, 0);
+        apply("-top", "8px", false, 1);
+        apply("-block-start", "16px", true, 2);
+        apply("-block", "0", false, 3);
+        apply("-block-end", "12px", false, 4);
+        let map = specified.get(&"n").unwrap();
+        assert_eq!(map.get(&format!("{prop}Top")).unwrap().value, "16px");
+        assert_eq!(map.get(&format!("{prop}Bottom")).unwrap().value, "12px");
+    }
+}
+
+#[test]
 fn apply_static_declaration_matches_node() {
     let mut specified: SpecifiedStore<&str> = SpecifiedStore::new();
     let node = "n1";

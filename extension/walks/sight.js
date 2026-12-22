@@ -3,6 +3,7 @@
 // sends (stills and film) is drawn the way those eyes see it, with a small label in the corner. The persona works from that picture, and the replay is made of the
 // same pictures, so whoever watches sees what it saw. Off, a picture goes as it came.
 import { COPY } from './panel/copy.js';
+import OPTIONS from './persona-options.json' with { type: 'json' };
 
 /** sRGB to linear light, and back (the colour-blind matrix is meant for linear light). */
 const LINEAR = Float32Array.from({ length: 256 }, (_, v) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
@@ -59,9 +60,10 @@ function label(ctx, text, right) {
   ctx.fillText(text, left + size * 0.6, size * 1.6);
 }
 
-/** The ways a journey may see the page, as the side panel names them; and a persona card's names for them. */
+/** The ways a journey may see the page, as the side panel names them. */
 export const SIGHTS = ['normal', ...Object.keys(LOOKS)];
-const CARD = { 'older-eyes': 'older', 'colour-blind': 'colour-blind' };
+/** The side panel's name for a way of seeing, given by it or by the server's name (../persona-options.json); else undefined. */
+export const sightOf = (name) => SIGHTS.find((sight) => sight === name || OPTIONS.aliases[sight] === name);
 
 /**
  * A picture (base64, `format`) as the persona sees it, as base64 again, drawn at `size` if given; as it came for one
@@ -69,7 +71,7 @@ const CARD = { 'older-eyes': 'older', 'colour-blind': 'colour-blind' };
  */
 export async function seenAs(data, format = 'png', quality, size = null) {
   const { handoff } = await chrome.storage.session.get('handoff').catch(() => ({}));
-  const sight = handoff?.sees ?? CARD[handoff?.persona?.sees];
+  const sight = sightOf(handoff?.sees ?? handoff?.persona?.sees);
   const look = Object.hasOwn(LOOKS, sight) ? LOOKS[sight] : null;
   if (!look) return data;
   const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0))], { type: `image/${format}` }));

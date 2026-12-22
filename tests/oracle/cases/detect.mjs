@@ -357,16 +357,22 @@ function Thumb({ url }: { url?: string }) {
     {
       // One live file-level waiver, one stale file-level waiver, a partial
       // multi-rule line waiver, a stale next-line, a live next-line, and a
-      // file-level `*` on a clean component. See
-      // crates/detect/tests/fixtures/unused-ignores/.
+      // file-level `*` on a clean component. Staged into the workspace so the
+      // repo's own `.impeccable/config.json` (`crates/*/tests/fixtures/**` in
+      // ignoreFiles) does not skip them once nearest-project config applies.
       id: 'detect-unused-ignores', verb: 'detect',
+      setup: (ws) => {
+        const src = path.join(REPO_ROOT, 'crates', 'detect', 'tests', 'fixtures', 'unused-ignores');
+        for (const f of ['page.html', 'brand.css', 'Quiet.tsx']) {
+          fs.copyFileSync(path.join(src, f), path.join(ws, f));
+        }
+      },
       args: [
         '--no-design-system', '--json', '--report-unused-ignores',
-        '<REPO>/crates/detect/tests/fixtures/unused-ignores/page.html',
-        '<REPO>/crates/detect/tests/fixtures/unused-ignores/brand.css',
-        '<REPO>/crates/detect/tests/fixtures/unused-ignores/Quiet.tsx',
+        'page.html',
+        'brand.css',
+        'Quiet.tsx',
       ],
-      isolateHome: false,
     },
     // --changed: the UI files git reports as changed.
     { id: 'detect-changed-json', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--no-config', '--json', '--changed'] },
@@ -376,6 +382,7 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-changed-not-a-repo', verb: 'detect', args: ['--json', '--changed'] },
     { id: 'detect-changed-with-target', verb: 'detect', setup: (ws) => stageChangedRepo(ws), args: ['--changed', 'src'] },
     { id: 'detect-sarif-json', verb: 'detect', args: ['--sarif', '--json'] },
+    { id: 'detect-gitlab-json', verb: 'detect', args: ['--gitlab', '--json'] },
     {
       id: 'detect-sarif', verb: 'detect',
       setup: (ws) => fs.writeFileSync(
@@ -400,6 +407,19 @@ function Thumb({ url }: { url?: string }) {
         '',
         '"version": "<ENGINE>"',
       ]],
+    },
+    {
+      id: 'detect-gitlab', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(
+        path.join(ws, 'card.html'),
+        '<div style="border-left: 4px solid #ff0000; border-radius: 10px">x</div>\n',
+      ),
+      args: ['--no-config', '--gitlab', 'card.html'],
+    },
+    {
+      id: 'detect-gitlab-clean', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(path.join(ws, 'ok.css'), 'body { margin: 0; }\n'),
+      args: ['--no-config', '--gitlab', 'ok.css'],
     },
     { id: 'detect-list-rules', verb: 'detect', args: ['--list-rules'] },
     { id: 'detect-list-rules-json', verb: 'detect', args: ['--list-rules', '--json'] },
@@ -459,6 +479,13 @@ function Thumb({ url }: { url?: string }) {
     { id: 'detect-cdp-with-viewport', verb: 'detect', args: ['--cdp', '9222', '--viewport', '390x844'] },
     { id: 'detect-target-without-cdp', verb: 'detect', args: ['--target', 'app', `<REPO>/tests/fixtures/antipatterns/blinking-cursor.html`], isolateHome: false },
     { id: 'detect-target-missing-value', verb: 'detect', args: ['--cdp', '9222', '--target'] },
+    // --element: the flag surface only. Measuring a rendered element needs
+    // Chromium, which the oracle cannot host; crates/browser/tests/element_measure.rs
+    // covers the full browser pass.
+    { id: 'detect-element-missing-value', verb: 'detect', args: ['--element', '--json'] },
+    { id: 'detect-element-no-target', verb: 'detect', args: ['--element', '.cta'] },
+    { id: 'detect-element-conflict', verb: 'detect', args: ['--element', '.cta', '--changed', 'http://localhost:5173'] },
+    { id: 'detect-element-fix-conflict', verb: 'detect', args: ['--fix', '--element', '.cta', '.'] },
     // Sign-in closed (no cached answer in a fresh home): --help leaves out the Pro rows.
     { id: 'cli-help', verb: 'cli-help', args: [], env: { IMPECCABLE_HOME: '<WS>/impeccable-home' } },
     {
@@ -466,6 +493,7 @@ function Thumb({ url }: { url?: string }) {
       // A fixture skill dir keeps the golden off every release cadence.
       setup: (ws) => fs.writeFileSync(path.join(ws, 'SKILL.md'), '---\nname: impeccable\nversion: 9.9.9\n---\n'),
       env: { IMPECCABLE_SKILL_DIR: '<WS>' },
+      normalize: [['\\(engine [^)]+\\)', 'g', '(engine <ENGINE>)']],
     },
 
     // Project config, DESIGN.md, inline ignores (detect-config workspace)
@@ -491,8 +519,22 @@ function Thumb({ url }: { url?: string }) {
     // regex engine and is counted.
     { id: 'detect-config-extensions-dir-text', verb: 'detect', workspace: 'detect-extensions', args: ['--no-design-system', 'app/views'] },
     { id: 'detect-config-extensions-file-text-no-config', verb: 'detect', workspace: 'detect-extensions', args: ['--no-config', '--no-design-system', 'app/views/first.html.erb'] },
-    // A file in one project must not pick up another project's DESIGN.md
-    { id: 'detect-config-cross-project', verb: 'detect', workspace: 'detect-config', args: ['--json', `<REPO>/tests/fixtures/antipatterns/blinking-cursor.html`], isolateHome: false },
+    // A file in a separate git repo must not pick up the start folder's DESIGN.md
+    // or `.impeccable/config.json` when it carries its own.
+    {
+      id: 'detect-config-cross-project', verb: 'detect', workspace: 'detect-config',
+      setup: (ws) => {
+        const other = path.join(ws, 'other-repo');
+        fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+        fs.mkdirSync(path.join(other, '.impeccable'), { recursive: true });
+        fs.writeFileSync(path.join(other, '.impeccable', 'config.json'), '{}\n');
+        fs.copyFileSync(
+          path.join(FIXTURES, 'blinking-cursor.html'),
+          path.join(other, 'blinking-cursor.html'),
+        );
+      },
+      args: ['--json', 'other-repo/blinking-cursor.html'],
+    },
 
     // #1001: CSS var() fallbacks in a declared font stack are real design
     // system fonts, not variable names split at the fallback comma.

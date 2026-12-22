@@ -3,7 +3,7 @@
 use crate::artifact_schema::*;
 use crate::context::{BriefSummary, Ctx, TargetCandidate};
 use crate::jsp;
-use crate::util::{exists, js_trim, mtime_ms, read_json};
+use crate::util::{exists, js_trim, mtime_ms, read_dir_entries, read_json, safe_read};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -35,8 +35,21 @@ pub fn finding(id: &str, artifact: &str, path: Option<String>, severity: &'stati
     Finding { id: id.to_string(), artifact: artifact.to_string(), path, severity, summary, fix }
 }
 
-const KNOWN_CONFIG_KEYS: [&str; 11] =
-    ["hook", "detector", "updateCheck", "stalenessCheck", "projectRoots", "buildPath", "browser", "telemetry", "reports", "$schema", "version"];
+const KNOWN_CONFIG_KEYS: [&str; 13] = [
+    "hook",
+    "detector",
+    "updateCheck",
+    "stalenessCheck",
+    "projectRoots",
+    "buildPath",
+    "fingerprintScope",
+    "polishAlign",
+    "browser",
+    "telemetry",
+    "reports",
+    "$schema",
+    "version",
+];
 const BUILD_PATH_VALUES: [&str; 2] = ["comp", "code"];
 const DIRECTION_WORK_PATHS: [&str; 2] = [".impeccable/surfaces", ".impeccable/mocks/decision"];
 const KNOWN_DETECTOR_KEYS: [&str; 5] = ["ignoreRules", "ignoreFiles", "ignoreValues", "designSystem", "extensions"];
@@ -134,14 +147,88 @@ pub fn check_product(product: Option<&str>, product_path: &str) -> Vec<Finding> 
     out
 }
 
+/// Folders never searched for app markers: dependencies and build output.
+const MARKER_SKIP_DIRS: [&str; 9] =
+    ["node_modules", "Pods", "Carthage", "build", "DerivedData", "SourcePackages", ".build", "vendor", "dist"];
+
+/// Where an app's project can sit: the root, each top-level folder, and one
+/// more level under top-level folders whose name says ios, android or app
+/// (`ios-app/Tivi/`, `android-app/app/`). Listings only, never a tree walk.
+fn marker_dirs(dir: &str) -> Vec<String> {
+    let mut dirs = vec![dir.to_string()];
+    let Some(entries) = read_dir_entries(dir) else { return dirs };
+    for e in entries.iter().filter(|e| e.is_dir && !e.name.starts_with('.') && !MARKER_SKIP_DIRS.contains(&e.name.as_str())) {
+        if e.name.ends_with(".xcodeproj") || e.name.ends_with(".xcworkspace") {
+            continue;
+        }
+        let child = jsp::join(&[dir, &e.name]);
+        let lower = e.name.to_lowercase();
+        if lower.contains("ios") || lower.contains("android") || lower.contains("app") {
+            if let Some(grand) = read_dir_entries(&child) {
+                for g in grand.iter().filter(|g| g.is_dir && !g.name.starts_with('.') && !g.name.ends_with(".xcodeproj")) {
+                    dirs.push(jsp::join(&[&child, &g.name]));
+                }
+            }
+        }
+        dirs.push(child);
+    }
+    dirs
+}
+
+/// XcodeGen's `project.yml` targets iOS when it names the platform or an iOS
+/// deployment target (generated projects often don't commit `project.pbxproj`).
+static XCODEGEN_IOS_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?m)^\s*(platform:\s*\[?\s*iOS\b|iOS:\s*['"]?\d)"#).unwrap());
+
+/// An Xcode project that builds for iPhone or iPad. A macOS-only project is
+/// not iOS, so the project file has to say so.
+fn has_ios_xcode_project(dirs: &[String]) -> bool {
+    dirs.iter().any(|base| {
+        safe_read(&jsp::join(&[base, "project.yml"])).is_some_and(|y| XCODEGEN_IOS_RE.is_match(&y))
+            || read_dir_entries(base).is_some_and(|entries| {
+                entries.iter().any(|e| {
+                    e.is_dir
+                        && e.name.ends_with(".xcodeproj")
+                        && safe_read(&jsp::join(&[base, &e.name, "project.pbxproj"])).is_some_and(|pbx| {
+                            pbx.contains("SDKROOT = iphoneos")
+                                || pbx.contains("iphoneos iphonesimulator")
+                                || pbx.contains("IPHONEOS_DEPLOYMENT_TARGET")
+                        })
+                })
+            })
+    })
+}
+
+/// An Android app module: a manifest that declares an activity is an app with
+/// screens (a library module's manifest usually declares none).
+fn has_android_app_manifest(dirs: &[String]) -> bool {
+    dirs.iter().any(|base| {
+        safe_read(&jsp::join(&[base, "src/main/AndroidManifest.xml"])).is_some_and(|m| m.contains("<activity"))
+    })
+}
+
 /// Native project markers in `dir`: the files and package.json dependencies
 /// that say a codebase is native.
 fn native_evidence_at(dir: &str) -> Vec<NativeEvidence> {
     let mut evidence: Vec<NativeEvidence> = Vec::new();
     for (rel, platform, reason) in NATIVE_EVIDENCE_PATHS {
-        if exists(&jsp::join(&[dir, rel])) {
+        let path = jsp::join(&[dir, rel]);
+        // Every Dart package has a pubspec.yaml; only a Flutter one is an app with screens.
+        let present = if rel == "pubspec.yaml" {
+            safe_read(&path).is_some_and(|body| crate::context::is_flutter_pubspec(&body))
+        } else {
+            exists(&path)
+        };
+        if present {
             evidence.push(NativeEvidence { platform, reason });
         }
+    }
+    let dirs = marker_dirs(dir);
+    if !evidence.iter().any(|e| e.platform == "ios") && has_ios_xcode_project(&dirs) {
+        evidence.push(NativeEvidence { platform: "ios", reason: "an Xcode project that builds for iOS" });
+    }
+    if !evidence.iter().any(|e| e.platform == "android") && has_android_app_manifest(&dirs) {
+        evidence.push(NativeEvidence { platform: "android", reason: "an Android app manifest" });
     }
     if let Some(pkg) = read_json(&jsp::join(&[dir, "package.json"])) {
         // JS: { ...pkg.dependencies, ...pkg.devDependencies } then deps[name] truthy
@@ -182,53 +269,90 @@ pub(crate) fn has_native_evidence(dir: &str) -> bool {
         })
 }
 
-/// JS: checkNativePlatformEvidence
+/// The native platform `dir`'s project markers point to, and the markers
+/// themselves (for the line that says why). `None` when there are none.
+pub fn infer_native_platform(dir: &str) -> Option<(&'static str, Vec<&'static str>)> {
+    if dir.is_empty() {
+        return None;
+    }
+    // A hybrid web app (Capacitor, Ionic, Cordova) carries the same android/
+    // and ios/ folders, but its screens are web: a web UI dependency without
+    // React Native or Expo keeps the project web.
+    if let Some(pkg) = read_json(&jsp::join(&[dir, "package.json"])) {
+        let has_dep = |name: &str| {
+            ["dependencies", "devDependencies"]
+                .iter()
+                .any(|f| pkg.get(*f).and_then(|d| d.get(name)).is_some_and(js_truthy))
+        };
+        if !has_dep("react-native") && !has_dep("expo") && crate::context::has_ui_dependency(&pkg) {
+            return None;
+        }
+    }
+    let evidence = native_evidence_at(dir);
+    let first = evidence.first()?.platform;
+    let mixed = evidence.iter().any(|e| e.platform != first);
+    let platform = if mixed || first == "adaptive" { "adaptive" } else { first };
+    Some((platform, evidence.iter().map(|e| e.reason).collect()))
+}
+
+/// JS: checkNativePlatformEvidence. With no `## Platform` the platform is
+/// inferred from the markers, so only a declared `web`, or a value this
+/// version doesn't recognize, can disagree with them.
 pub fn check_native_platform_evidence(
     project_root: &str,
     platform: Option<&str>,
     product: Option<&str>,
     product_path: Option<&str>,
 ) -> Vec<Finding> {
-    if project_root.is_empty() {
+    let unrecognized = match platform {
+        Some(_) => None,
+        None => crate::context::extract_section_value(product, "Platform").filter(|raw| !raw.trim().is_empty()),
+    };
+    if platform != Some("web") && unrecognized.is_none() {
         return vec![];
     }
-    if let Some(p) = platform {
-        if !p.is_empty() && p != "web" {
-            return vec![];
-        }
-    }
-    let evidence = native_evidence_at(project_root);
-    if evidence.is_empty() {
-        return vec![];
-    }
-    let mut platforms: Vec<&str> = Vec::new();
-    for e in &evidence {
-        if !platforms.contains(&e.platform) {
-            platforms.push(e.platform);
-        }
-    }
-    let suggested = if platforms.len() > 1 || platforms.contains(&"adaptive") { "adaptive" } else { platforms[0] };
-    let declared = if platform == Some("web") {
-        "PRODUCT.md declares `## Platform: web`"
-    } else if product.map(|p| !p.is_empty()).unwrap_or(false) {
-        "PRODUCT.md has no `## Platform` section, so the project resolves to web"
-    } else {
-        "no PRODUCT.md declares a platform, so the project resolves to web"
+    let inferred = infer_native_platform(project_root);
+    let (summary, suggested) = match (&unrecognized, &inferred) {
+        (Some(raw), Some((suggested, reasons))) => (
+            format!(
+                "PRODUCT.md's `## Platform` is `{}`, which isn't a platform value, so the project is treated as `{}` from its markers ({}).",
+                raw.trim(),
+                suggested,
+                reasons.join(" and ")
+            ),
+            *suggested,
+        ),
+        // An unrecognized value is worth saying even with no native markers.
+        (Some(raw), None) => (
+            format!(
+                "PRODUCT.md's `## Platform` is `{}`, which isn't a platform value, so the project is treated as `web`.",
+                raw.trim()
+            ),
+            "web",
+        ),
+        (None, Some((suggested, reasons))) => (
+            format!(
+                "PRODUCT.md declares `## Platform: web`, but the project carries {}. Web guidance is being applied to a native codebase, and the iOS and Android references never load.",
+                reasons.join(" and ")
+            ),
+            *suggested,
+        ),
+        (None, None) => return vec![],
     };
     vec![finding(
         "platform-native-evidence",
         "PRODUCT.md",
         product_path.map(|s| s.to_string()),
         "mention",
-        format!(
-            "{}, but the project carries {}. Web guidance is being applied to a native codebase, and the iOS and Android references never load.",
-            declared,
-            evidence.iter().map(|e| e.reason).collect::<Vec<_>>().join(" and ")
-        ),
-        format!(
-            "Ask the user whether `## Platform` should be `{}`. If it should, write the value and load the matching native reference before designing.",
-            suggested
-        ),
+        summary,
+        if suggested == "web" {
+            "Ask the user which design language the app renders (`web`, `ios`, `android`, or `adaptive`) and write that value.".to_string()
+        } else {
+            format!(
+                "Ask the user whether `## Platform` should be `{}`. If it should, write the value and load the matching native reference before designing.",
+                suggested
+            )
+        },
     )]
 }
 
@@ -243,7 +367,12 @@ pub fn js_truthy(v: &Value) -> bool {
 }
 
 /// JS: checkDesignSidecar
-pub fn check_design_sidecar(design_path: Option<&str>, sidecar_candidates: &[String], project_root: &str) -> Vec<Finding> {
+pub fn check_design_sidecar(
+    design_path: Option<&str>,
+    design_source: Option<&[u8]>,
+    sidecar_candidates: &[String],
+    project_root: &str,
+) -> Vec<Finding> {
     let mut out = Vec::new();
     let canonical = sidecar_candidates.first();
     let Some(present) = sidecar_candidates.iter().find(|c| exists(c)) else { return out };
@@ -283,21 +412,46 @@ pub fn check_design_sidecar(design_path: Option<&str>, sidecar_candidates: &[Str
         }
     }
     if let Some(dp) = design_path {
-        let dm = mtime_ms(dp);
-        let sm = mtime_ms(present);
-        if let (Some(d), Some(s)) = (dm, sm) {
-            if d > s {
-                out.push(finding(
-                    "design-sidecar-stale",
-                    "design.json",
-                    Some(rel_present.clone()),
-                    "mention",
-                    format!(
-                        "DESIGN.md was edited after {} was generated, so the sidecar's ramps, shadows, motion tokens, and component snippets may contradict it.",
-                        rel_present
-                    ),
-                    "Offer `document` to refresh the sidecar, preserving DESIGN.md.".to_string(),
-                ));
+        // Reuse the DESIGN.md bytes already loaded by boot/doctor without
+        // reopening the file, and avoid hashing for legacy unstamped sidecars.
+        let verified = sidecar
+            .as_ref()
+            .and_then(|s| s.get("designMdFingerprint"))
+            .and_then(|stamp| {
+                design_source
+                    .and_then(|bytes| crate::design_sidecar::matches_source(Some(stamp), bytes))
+            });
+        match verified {
+            Some(true) => {}
+            Some(false) => out.push(finding(
+                "design-sidecar-stale",
+                "design.json",
+                Some(rel_present.clone()),
+                "mention",
+                format!(
+                    "DESIGN.md content differs from the fingerprint recorded in {}, so the sidecar's ramps, shadows, motion tokens, and component snippets may contradict it.",
+                    rel_present
+                ),
+                "Offer `document` to refresh the sidecar, preserving DESIGN.md.".to_string(),
+            )),
+            None => {
+                let dm = mtime_ms(dp);
+                let sm = mtime_ms(present);
+                if let (Some(d), Some(s)) = (dm, sm) {
+                    if d > s {
+                        out.push(finding(
+                            "design-sidecar-stale",
+                            "design.json",
+                            Some(rel_present.clone()),
+                            "mention",
+                            format!(
+                                "DESIGN.md was edited after {} was generated, so the sidecar's ramps, shadows, motion tokens, and component snippets may contradict it.",
+                                rel_present
+                            ),
+                            "Offer `document` to refresh the sidecar, preserving DESIGN.md.".to_string(),
+                        ));
+                    }
+                }
             }
         }
     }
@@ -515,7 +669,12 @@ pub fn collect_boot_finding_groups(ctx: &Ctx, cwd: &str, extras: &BootExtras) ->
         } else {
             Vec::new()
         },
-        design_sidecar: check_design_sidecar(extras.abs_design_path.as_deref(), &extras.sidecar_candidates, &project_root),
+        design_sidecar: check_design_sidecar(
+            extras.abs_design_path.as_deref(),
+            ctx.design_bytes.as_deref(),
+            &extras.sidecar_candidates,
+            &project_root,
+        ),
         design_drift: crate::staleness_deep::check_design_dead_paths(ctx.design.as_deref(), extras.abs_design_path.as_deref(), &project_root, Some(&ctx.repo_root)),
         config: check_config(&project_root, Some(&ctx.repo_root)),
         build_path: check_build_path_unset(&project_root, Some(&ctx.repo_root), ctx.product.as_deref()),
@@ -543,3 +702,43 @@ pub fn collect_boot_findings(ctx: &Ctx, cwd: &str, extras: &BootExtras) -> Vec<F
 }
 
 pub static _UNUSED: Lazy<()> = Lazy::new(|| ());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_config_recognizes_fingerprint_scope_and_still_flags_unknown_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "impeccable-staleness-cfg-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg_dir = dir.join(".impeccable");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("config.json"),
+            r#"{"fingerprintScope":"site"}"#,
+        )
+        .unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let ok = check_config(&root, None);
+        assert!(
+            ok.is_empty(),
+            "fingerprintScope must not trigger config-unknown-keys: {ok:?}"
+        );
+
+        std::fs::write(
+            cfg_dir.join("config.json"),
+            r#"{"fingerprintScope":"site","notARealKey":true}"#,
+        )
+        .unwrap();
+        let bad = check_config(&root, None);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert_eq!(bad[0].id, "config-unknown-keys");
+        assert!(bad[0].summary.contains("`notARealKey`"), "{}", bad[0].summary);
+        assert!(bad[0].summary.contains("`fingerprintScope`"), "{}", bad[0].summary);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

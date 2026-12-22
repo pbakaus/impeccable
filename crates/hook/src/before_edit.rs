@@ -758,7 +758,7 @@ fn main_flow(rt: &Runtime, stdin: &str) -> Out {
         return skip(&audit, "generated");
     }
 
-    let config = read_config(&cwd);
+    let (cfg_root, config) = resolve_file_config(rt, &file_path, &cwd);
     let ext_name = js::to_lower_case(&jsp::extname(&file_path));
     let configured = match_configured_extension(&file_path, &config.extensions);
     audit.insert(
@@ -772,7 +772,7 @@ fn main_flow(rt: &Runtime, stdin: &str) -> Out {
     if !ALLOWED_EXTS.contains(&ext_name.as_str()) && configured.is_none() {
         return skip(&audit, "extension");
     }
-    if plain_script_out_of_scope(&ext_name, configured.is_some(), &cwd, &rt.env) {
+    if plain_script_out_of_scope(&ext_name, configured.is_some(), &cfg_root, &rt.env) {
         return skip(&audit, "plain-script");
     }
 
@@ -814,13 +814,14 @@ fn main_flow(rt: &Runtime, stdin: &str) -> Out {
             vec![],
         );
     }
-    let rel = relative_path(rt, &file_path, &cwd);
+    let rel = relative_path(rt, &file_path, &cfg_root);
     if matches_any_glob_list(&rel, &config.ignore_files)
         || matches_any_glob_list(&file_path, &config.ignore_files)
     {
         return skip(&audit, "config-ignore-file");
     }
-    let scan = design_system_options_for_file_content(rt, &config, &cwd, &file_path, Some(&content));
+    let scan =
+        design_system_options_for_file_content(rt, &config, &cfg_root, &file_path, Some(&content));
     let use_html_engine = uses_html_engine(&file_path, &config.extensions);
     let findings = if use_html_engine {
         match detect_proposed_html(rt, &content, &file_path, &scan) {

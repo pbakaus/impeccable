@@ -52,9 +52,12 @@ fn find_harness_dirs(project_root: &str) -> Vec<String> {
 }
 
 fn command_prefix_for(skills_dir: &str) -> &'static str {
-    let harness = jsp::basename(&jsp::dirname(skills_dir));
+    let parent = jsp::dirname(skills_dir);
+    let harness = jsp::basename(&parent);
     if CODEX_HARNESSES.contains(&harness.as_str()) {
         "$"
+    } else if harness == ".pi" || (harness == "agent" && jsp::basename(&jsp::dirname(&parent)) == ".pi") {
+        "/skill:"
     } else {
         "/"
     }
@@ -340,5 +343,13 @@ mod tests {
         assert_eq!(at(home.join("repo/src")), want(home.join("repo")));
         assert_eq!(at(home.clone()), want(home.clone()));
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn pi_skills_dirs_use_skill_prefix() {
+        assert_eq!(command_prefix_for("/project/.pi/skills"), "/skill:");
+        assert_eq!(command_prefix_for("/home/u/.pi/agent/skills"), "/skill:");
+        assert_eq!(command_prefix_for("/project/.codex/skills"), "$");
+        assert_eq!(command_prefix_for("/project/.claude/skills"), "/");
     }
 }

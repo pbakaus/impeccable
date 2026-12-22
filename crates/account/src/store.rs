@@ -59,6 +59,11 @@ pub struct State {
     /// sign-out moves it.
     #[serde(default)]
     pub login: u64,
+    /// Immutable account subject (`sub`) returned by the account service at
+    /// sign-in (and refresh), used to bind local upload consent to one account
+    /// across same-person re-logins while clearing on account switches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     /// The generation of the latest logout, carried through every later
     /// sign-in and refresh, so a sign-in that started before it can tell.
     #[serde(default)]
@@ -987,6 +992,7 @@ impl Store {
                 .unwrap_or_default(),
             revocation_endpoint: previous.and_then(|s| s.revocation_endpoint.clone()),
             login: 0,
+            subject: None,
             file_until_signed: false,
             pending_file_cleanup: false,
             keychain_migration_attempted: false,
@@ -1274,7 +1280,10 @@ pub fn write_private_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), St
 /// and a sign-in remembers its store, so setting it once for `login` is enough.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn keychain_error(action: &str, code: i32) -> String {
-    const FILE: &str = "To keep the sign-in in ~/.impeccable instead, run: IMPECCABLE_CREDENTIAL_STORE=file npx impeccable login";
+    let file = format!(
+        "To keep the sign-in in ~/.impeccable instead, run: IMPECCABLE_CREDENTIAL_STORE=file {}",
+        crate::next_step::login_command_here()
+    );
     // Sign-out advice must finish signing out, never sign back in.
     if action == "delete" {
         return match code {
@@ -1291,18 +1300,19 @@ pub(crate) fn keychain_error(action: &str, code: i32) -> String {
         // errSecNoDefaultKeychain; errSecNoSuchKeychain; errAuthorizationCanceled,
         // which is what a write returns when HOME has no keychain (measured on macOS 27)
         -25307 | -25294 | -60006 => format!(
-            "macOS wouldn't let the CLI {action} its keychain here (no keychain in this session, as over SSH or with a changed HOME, or its prompt was declined). {FILE}"
+            "macOS wouldn't let the CLI {action} its keychain here (no keychain in this session, as over SSH or with a changed HOME, or its prompt was declined). {file}"
         ),
         // errSecInteractionNotAllowed, errSecAuthFailed: locked, and no way to ask
         -25308 | -25293 => format!(
             "the macOS keychain is locked and can't ask to unlock here. Unlock it and try again, or {}",
-            FILE.replacen("To keep", "to keep", 1)
+            file.replacen("To keep", "to keep", 1)
         ),
         // errSecUserCanceled
         -128 => format!(
-            "the keychain prompt was declined. Run npx impeccable login again and choose Allow. {FILE}"
+            "the keychain prompt was declined. Run {} again and choose Allow. {file}",
+            crate::next_step::login_command_here()
         ),
-        code => format!("keychain {action} failed ({code}). {FILE}"),
+        code => format!("keychain {action} failed ({code}). {file}"),
     }
 }
 
@@ -1852,7 +1862,7 @@ mod keychain_error_tests {
         ));
         assert_eq!(missing, keychain_error("write", -25307));
         assert_eq!(missing, keychain_error("write", -25294));
-        assert!(missing.ends_with("IMPECCABLE_CREDENTIAL_STORE=file npx impeccable login"));
+        assert!(missing.ends_with(&format!("IMPECCABLE_CREDENTIAL_STORE=file {}", crate::next_step::login_command_here())));
         assert!(keychain_error("read", -25308).starts_with("the macOS keychain is locked"));
         assert!(keychain_error("read", -25308).contains("or to keep the sign-in in ~/.impeccable"));
         assert!(keychain_error("write", -128).starts_with("the keychain prompt was declined"));
@@ -2059,6 +2069,7 @@ mod release_gate_tests {
             token_endpoint: "https://api.example.test/oauth/token".into(),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -2174,6 +2185,7 @@ mod release_gate_tests {
             token_endpoint: String::new(),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: true,
@@ -2379,6 +2391,7 @@ mod release_gate_tests {
             token_endpoint: String::new(),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -2412,6 +2425,7 @@ mod release_gate_tests {
             token_endpoint: String::new(),
             revocation_endpoint: None,
             login: 3,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,

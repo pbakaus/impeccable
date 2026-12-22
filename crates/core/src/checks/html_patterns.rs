@@ -387,7 +387,7 @@ static PURPLE_TEXT_RE: Lazy<Regex> = Lazy::new(|| {
         color = ci("color"),
         gradient = ci("gradient"),
         a = ci_alt("7c3aed|8b5cf6|a855f7|9333ea|7e22ce|6d28d9"),
-        b = ci_alt("7c3aed|8b5cf6|a855f7|764ba2|667eea")
+        b = ci_alt("7c3aed|8b5cf6|a855f7|9333ea|7e22ce|6d28d9|764ba2|667eea")
     ))
     .expect("PURPLE_TEXT_RE")
 });
@@ -2057,5 +2057,22 @@ mod tests {
         // A property whose name only starts like the defined one does not
         // read it.
         assert!(bounce(&format!("{defined} .pop{{transition: transform .3s var(--ease-bounce-soft)}}")).is_empty());
+    }
+
+    #[test]
+    fn purple_gradient_stops_cover_violet_700_and_purple_600_700() {
+        let purple_hits = |gradient: &str| -> usize {
+            let html = format!(
+                "<style>body{{ background: {gradient}; color: #fff }}</style><h1>Hello</h1>"
+            );
+            check_html_patterns(&html, None)
+                .into_iter()
+                .filter(|f| f.id == "ai-color-palette")
+                .count()
+        };
+        assert_eq!(purple_hits("linear-gradient(135deg, #6d28d9, #4f46e5)"), 1);
+        assert_eq!(purple_hits("linear-gradient(135deg, #9333ea, #2563eb)"), 1);
+        assert_eq!(purple_hits("linear-gradient(135deg, #7e22ce, #1e293b)"), 1);
+        assert_eq!(purple_hits("linear-gradient(135deg, #2563eb, #1d4ed8)"), 0);
     }
 }

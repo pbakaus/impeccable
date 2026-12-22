@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "--wake-codex requires --codex-thread <id> or a CODEX_THREAD_ID environment variable.\n",
+  "exit": 1,
+  "signal": null,
+  "files": {}
+}

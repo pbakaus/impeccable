@@ -6,6 +6,19 @@ without review.
 
 Format: `- \`<case-id>\`: <what differs> (<why>)`
 
+## Logical block spacing in static scans (#1746)
+
+`cramped-padding-block-spacing.html` adds six flush cases and seven inset
+cases. The static cascade now maps `padding-block` and `margin-block`,
+including their start/end longhands, to the horizontal writing mode's
+top/bottom sides. The new JSON/text fixture goldens report only the six
+flush cases; single values, pairs, longhands and contained child margins
+clear all seven inset cases; variable pairs select their side only after
+substitution. No pre-existing antipattern fixture uses these
+block spacing properties, so their findings are unchanged.
+
+- `detect-dir-json-all-fixtures`, `detect-dir-text-all-fixtures`, `detect-dir-quiet-all-fixtures`, `detect-scope-layout-text`, `detect-scope-both`, `detect-no-advisory-json`, `detect-no-advisory-text`: six new cramped-padding findings from the new fixture. Existing aggregate goldens already carry accepted deltas and are intentionally not re-recorded. The type-only scope does not include this rule.
+
 ## Recorded 2026-08-17: the engine names its own commands
 
 The JS scripts printed their own file names in usage lines, directives, and
@@ -7734,3 +7747,42 @@ Removed `AUTONOMY_DIRECTIVE_CHECK` and `SUBAGENT_AUTHORIZATION` completely from 
 ## Recorded 2026-12-13: `world` existing-design notice adds unattended backup guidance
 
 When `impeccable world <id>` finds an existing `DESIGN.md`, its non-destructive stdout message now appends unattended replacement guidance (`If running unattended with no question tool to confirm replacing <file>, copy the previous file to DESIGN.md.before-world first and disclose it in the final report.`). Re-recorded `world-refuses-docs-design` from the binary and reviewed line by line (`<IMPECCABLE>` normalization matches `next_step::command`); stderr, exit code, and `docs/DESIGN.md` are unchanged.
+
+## Recorded 2026-12-14: `loop listen` adds `--wait-one`, `--item`, `--session`, and `--timeout` (#2161)
+
+Added four new oracle cases (`loop-listen-help`, `loop-listen-once-wait-one`, `loop-listen-bad-timeout`, `loop-listen-bad-item`) in `tests/oracle/cases/loop-listen.mjs` pinning the `impeccable loop listen` usage output and flag validation for `--item`, `--session`, `--wait-one`, and `--timeout` with no network. Recorded from the binary and reviewed by hand; no existing goldens changed.
+
+## Recorded 2026-12-14: opencode joins offered Loop harnesses; blocking-only MCP clients re-gated
+
+opencode's `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`) passed live non-blocking wake verification, so `opencode` is now in `FULL_LIFECYCLE` alongside Claude Code, Codex, Antigravity, and Grok Build, and `impeccable mcp` re-gates Loop tools to harnesses with proven non-blocking wake (or explicit `IMPECCABLE_LOOP_WAKE=1` alongside `impeccable loop listen`). Re-recorded `harnesses-catalog` from the binary and reviewed by hand: only `opencode.loop.offered` changed from `false` to `true`; nothing else moved.
+
+## Recorded 2026-12-14: `loop listen` adds `--wake-codex` and `--codex-thread`
+
+Added `--wake-codex` and `--codex-thread <id>` to `impeccable loop listen` so remote or off-Mac Codex CLI sessions can be woken non-blocking via `codex queue --thread <id> --message ...`. Re-recorded `loop-listen-help` (adds the two options to usage output) and added two new oracle cases (`loop-listen-wake-codex-missing-thread`, `loop-listen-bad-codex-thread`); all goldens were reviewed by hand and no other goldens changed.
+
+## Recorded 2026-12-11: per-harness Loop lines keep `designer --wait` in Claude Code and Antigravity only
+
+`agent_block` now supports per-harness switch lines (`HARNESS_LINES`), so the background `npx impeccable designer --wait` sentence is emitted only for Claude Code (its session hook) and Antigravity (`~/.gemini/GEMINI.md`), while Codex, opencode, Grok Build, and the base `CATALOG` entry carry the plain Loop line. The earlier shared `"In Claude Code or Antigravity, ..."` wording moves to `ALIASES` so existing blocks are rewritten per harness on connect/refresh and removed cleanly on disconnect. `switches-catalog` was re-recorded from the binary and reviewed by hand; only the `"loop"` switch's `"line"` moved back to the base Loop sentence.
+
+## Recorded 2026-12-15: `detect --element` single-element measurement
+
+Added `impeccable detect --element <selector>` to measure one rendered element's target size (root box and visible interactive children), WCAG 2.1 text contrast runs (with ancestor opacity group compositing), and `:focus-visible` / `:focus` indicator changes via CDP `CSS.forcePseudoState` in one command (for URL / local HTML file targets or `--cdp`). Re-recorded `detect-help` (gains the `--element` option and example line only) and added four flag-surface oracle cases (`detect-element-missing-value`, `detect-element-no-target`, `detect-element-conflict`, `detect-element-fix-conflict`); every golden was reviewed by hand and no other goldens changed.
+
+## Recorded 2026-12-15: `DESIGN.md` sidecar content fingerprints and `design-sidecar stamp` (#846)
+
+Sidecar freshness now checks a recorded SHA-256 content fingerprint (`designMdFingerprint`, `lf-v1` CRLF-to-LF normalization) in `.impeccable/design.json` stamped by `impeccable design-sidecar stamp [--target <path>]`, falling back to legacy mtime comparison in both boot and doctor when no supported fingerprint is present so existing unstamped projects stay quiet and doctor and boot agree. Added 8 new oracle cases (`design-sidecar-help`, `design-sidecar-no-source`, `design-sidecar-missing-target`, `design-sidecar-stamp`, `design-sidecar-target-short-workspace`, `design-sidecar-target-unknown`, `design-sidecar-checkout`, `design-sidecar-source-edited`) recorded from the binary and reviewed by hand. Re-recorded `hook-design-system-skips-non-ui` from the binary and reviewed by hand: only the stale sidecar notice sentence on step 3 moved from `DESIGN.md is newer than .impeccable/design.json.` to `The design-system sidecar may be out of date with DESIGN.md.`; no other existing golden changed.
+
+## Recorded 2026-12-01: detect --gitlab writes a GitLab Code Quality report
+
+`impeccable detect --gitlab` prints one GitLab Code Quality report on stdout (`docs/CLI-CONTRACT.md`): a JSON array, one object per finding. `description` is `<antipattern>: <description> (<snippet>)`, `check_name` is the antipattern id, `severity` is `major` for a primary finding (`info` for an advisory; a catalog severity of `warning` would be `minor`), `location.path` is relative to `CI_PROJECT_DIR` when set, else cwd, and `location.lines.begin` is the line or `1`. `fingerprint` is the first 32 hex characters of SHA-256 over the length-prefixed rule, that path and the whitespace-collapsed snippet, the same identity design health uses, so a moved line is not a new finding. A clean scan writes `[]`, which is what lets a merge request resolve findings that were fixed; a scan that did not run and found nothing writes nothing, as `--json` does (#1713), so it cannot resolve them. `--json`, `--github`, `--sarif` and `--list-rules` with it are exit 1. `--help` still wins. Exit codes match a normal scan. `detect-help` gains the flag, an Output streams line, and one example. New cases: `detect-gitlab` (a rounded side-tab card), `detect-gitlab-clean` (a CSS file with no findings, stdout `[]`), `detect-gitlab-json` (the conflict). Recorded from the binary and reviewed by hand; no golden other than `detect-help` moved.
+
+## Recorded 2026-12-16: direction rounds name the sketch when there is no picture tool
+
+A direction round with no image generation (no OPENAI_API_KEY and no built-in image tool, as in Claude Code) printed a comps line that spoke only to image generation, and new-work-world.md called a page of palette chips and facts complete, while new-work.md and the serve-question schema already said image-less rounds use HTML sketches. Agents reached sketches only by finding those other lines. The PRESENTATION block's direction comps line now goes on: without image generation, every card but the declined challengers, canon included, carries an HTML sketch of the requested surface as the person's real page, in that card's own palette, type and material, written after serving in the same reading order. The sketch shape is one shared string now, filled into every comps line, so the four lines that name it cannot drift. new-work-world.md and the contract say the same. Re-recorded from the binary and reviewed by hand, 13 goldens, each gaining that one sentence and nothing else: seed-degraded-safer, seed-direction-env-key, seed-direction-local-reroll, -reroll-bolder, -reroll-safer, -unscoped, seed-direction-replace-world, seed-direction-settled-reroll-bolder, seed-mode-rules-persuade, -experience, seed-presentation-openai-key, plus seed-direction-local and seed-roll-record-worlds, which sat behind earlier entries here and now match the binary again (they also pick up the earlier ask-first line). Code-led, surface and single-card degraded rounds are unchanged.
+## Recorded 2026-12-19: `polishAlign` defaults on for web projects
+
+`polish_align_enabled` now defaults to `true` on web projects. Native `ios`/`android`/`adaptive` projects stay silent, and `"polishAlign": false` (in `.impeccable/config.json`, `config.local.json` or `~/.impeccable/config.json`) or `IMPECCABLE_POLISH_ALIGN=0` turns it off. `polishAlign` joins `KNOWN_CONFIG_KEYS`, so setting it never raises `config-unknown-keys`. Re-recorded from the binary and checked decoded: 88 web `context-*` goldens gain only `\n\n---\n\nINSTRUMENTS: measure align available; polish runs it.`, and 7 `doctor-*` goldens gain only `` `polishAlign`, `` in the recognized key list. The native cases, `context-polish-align-off`, `context-polish-align-on` and the accepted-delta cases are unchanged.
+
+## Recorded 2026-12-21: `--version` prints one line on every path
+
+`npx impeccable --version` printed the npm version, the binary run inside a project printed the installed skill's version, and anywhere else it printed `<engine>+engine`, so one install answered three ways. Every path now prints `impeccable <release> (engine <engine>)`: the shim from its own `package.json` and the engine it pins, the binary from the shim's `IMPECCABLE_CLI_VERSION`, else the installed skill, and its own engine version. With no release to name the binary prints `impeccable (engine <engine>)`. The `cli-version` case keeps its 9.9.9 fixture skill and masks the engine version (`(engine <ENGINE>)`), so the golden still does not move with a release. Re-recorded from the binary and reviewed by hand: `9.9.9` became `impeccable 9.9.9 (engine <ENGINE>)`, nothing else.

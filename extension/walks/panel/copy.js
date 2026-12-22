@@ -1,7 +1,14 @@
 // Every word a person reads from journeys, in one place: the side panel and the badge on the journey's tab. The
-// person sees a "workflow" and a "journey"; no internal name appears here.
+// person sees a "workflow" and a "journey"; no internal name appears here. A refusal or an early ending the service
+// names by a code says what the terminal and the person's agent say: its words are in walks/journey-lines.js.
 //
 // Voice: short and plain, a little human where nothing failed, never cute about a failure, said once.
+
+import LINES from '../journey-lines.js';
+
+/** The side panel's line for a refusal or an early ending, from the table every door reads (walks/journey-lines.js). */
+const told = (section, code, vars = {}) => LINES[section][code].panel
+  .replace(/\{([^}|]+)(?:\|([^}]*))?\}/g, (_, name, fallback) => vars[name] || LINES.facts[name] || fallback || '');
 
 const issues = (n) => (n === 1 ? '1 issue' : `${n} issues`);
 const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; } };
@@ -18,17 +25,6 @@ export const COPY = {
 
   /** Signed in, and the server says the account has no Impeccable Pro. */
   notPro: { line: 'This account doesn’t have Pro.', getPro: 'Get Pro', other: 'Use another account' },
-  /** Chrome's notice when an agent asks for a journey (account/waiting.js): who, where and what, in one line. */
-  agent: {
-    title: 'Your agent wants to start a journey',
-    line: ({ persona, site, task }) => [`${persona || 'A persona'}${site ? ` on ${site}` : ''}`, task].filter(Boolean).join(': '),
-    start: 'Start',
-    /** On a site not always allowed yet (REN-3189): the press allows it, and journeys there start on their own after. */
-    allowStart: (host) => `Always allow ${host} and start`,
-    /** What that press also does, said on the notice (the floor read): the site joins the list the person's own agent uses too. */
-    allowNote: (host) => `${host} joins the sites your agent may always use. Remove it in Options.`,
-    later: 'Not now',
-  },
   /** A copy loaded from the app's download, which Chrome doesn't update: a newer one is out. */
   update: { line: 'A newer Impeccable is out.', get: 'Get it' },
   signedOut: { line: 'You’re signed out.', pro: 'Sign in with Pro', more: 'your agent works in this browser, Live redesigns what you point at, personas try your app, and all of it learns your taste.', failed: 'Sign-in didn’t finish. Try again.', copy: 'This copy of Impeccable can’t sign in. Install Impeccable from the Chrome Web Store.', signingIn: 'Finish in the window Chrome opened.' },
@@ -38,29 +34,41 @@ export const COPY = {
     look: 'The look',
     feel: 'The feel',
     slop: ['Slop check', 'See what looks vibe coded'],
-    focus: ['Focus check', 'See what stands out'],
+    squint: ['Squint test', 'See what stands out'],
+    notan: ['Notan test', 'Find your main button'],
     align: ['Align check', 'See what’s off'],
     heat: ['Heat map', 'Where eyes go'],
     journeys: ['Journeys', 'How your users find their way'],
     pro: 'PRO',
+    /**
+     * The Journeys tile's picture (tiles.js, locked 18 December 2026): Maya walks four pages, her cursor says the one
+     * problem she hits on each, and the line under the pages follows her: "Maya is on Pricing", "Maya found 2 issues".
+     */
+    walk: {
+      name: 'Maya',
+      pages: ['Home', 'Pricing', 'Sign up', 'Checkout'],
+      says: ['Where’s pricing?', 'Which plan is mine?', 'What’s this field for?'],
+      buy: 'Buy',
+      on: (page) => `is on ${page}`,
+      found: (n) => `found ${n} issue${n === 1 ? '' : 's'}`,
+    },
     /** The Journeys tile's foot, signed in. */
     start: 'Start a journey',
-    /** Under the picture of a page being read, while a check works (panel.js `read`). Focus check opens at once and has none. */
+    /** Under the picture of a page being read, while a check works (panel.js `read`). Squint and Notan test open at once and have none. */
     scanning: { slop: 'Scanning', align: 'Checking edges, icons and corners', heat: 'Finding what stands out' },
     /** The findings' first group: the shared list says "AI tells", and the panel never says AI. A stand-in until picked. */
     slopGroup: 'Vibe coded',
   },
   /**
-   * Focus check: each look's one question (picked 8 December 2026), its tile and the look's own name, then the box under
-   * them: what to click on the page, and once it is, what to ask of the agent. `why`, between the two (locked 8 December
-   * 2026): the fact, who says it (the link, then the rest of the credit), and what it means for their page, in our words.
+   * Squint test and Notan test, each its own page (18 December 2026): the look's one question, a Yes that ends there and
+   * a No that leads to the `step` (its `stepMarked` part marked), the box that asks for a click on the page and, once
+   * there is one, what to ask of the agent. `why`, under them in Did you know? (locked 8 December 2026): the fact, who
+   * says it (the link, then the rest of the credit), and what it means for their page, in our words.
    */
   focus: {
     squint: {
       question: 'Can you spot your main message\u00a0at\u00a0a\u00a0glance?', marked: 'main message',
-      tile: 'First look', name: 'Squint',
-      ask: 'What should people notice first?',
-      how: 'Click it on your page. Your agent can help it stand out.',
+      step: 'Select what people should notice first.', stepMarked: 'notice first',
       next: 'Ask your agent to make this the first thing people notice.',
       request: 'Make this the first thing people notice on the page. Make it bigger or bolder, or tone down what competes with it.',
       proof: 'To check, blur a screenshot of the page: it should be what stands out first.',
@@ -72,9 +80,7 @@ export const COPY = {
     },
     notan: {
       question: 'Can you spot your main button without color?', marked: 'main button',
-      tile: 'Main button', name: 'Notan',
-      ask: 'Which one is your main button?',
-      how: 'Click it on your page. Your agent can make it easier to spot.',
+      step: 'Select your main button.', stepMarked: 'main button',
       next: 'Ask your agent to make this easy to spot, even without color.',
       request: 'This is the main button. Make it easy to spot without relying on color: clearly darker or lighter than what’s around it.',
       proof: 'To check, turn a screenshot of the page gray: the button should still be easy to find.',
@@ -87,8 +93,13 @@ export const COPY = {
     /** Under the two small pages of each look's picture. */
     stands: 'Stands out',
     lost: 'Gets lost',
-    /** With neither on, and nothing picked: in place of how. */
+    yes: 'Yes',
+    good: 'You’re good.',
+    no: 'No',
+    /** The box, before anything is picked; with the look off, `off` under it. */
+    click: 'Click on your page.',
     off: 'Turn the check back on to pick something.',
+    know: 'Did you know?',
     hide: 'Show original page',
     show: 'Turn check back on',
     clear: 'Clear',
@@ -102,9 +113,10 @@ export const COPY = {
       COPY.focus[kind].request, 'Keep the wording and the rest of the design as they are.', COPY.focus[kind].proof,
     ].join('\n'),
   },
-  /** Heat map, signed out: what stands out on screen, in colors over the page. Its picked box is Focus check's, and its words for copying. */
+  /** Heat map, signed out: what stands out on screen, in colors over the page. Its picked box is the looks', and their words for copying. */
   heat: {
-    question: ['Does your best part', 'blend in or ', 'stand\u00a0out?'],
+    question: 'Does your best part stand\u00a0out?', marked: 'stand\u00a0out',
+    step: 'Select what people should notice.', stepMarked: 'notice',
     from: 'Blends in',
     to: 'Stands out',
     bar: 'Colors from blends in to stands out',
@@ -114,9 +126,8 @@ export const COPY = {
     why: {
       fact: 'People notice what looks different from what’s around it',
       by: 'Jeremy Wolfe', link: 'https://search.bwh.harvard.edu/new/pubs/FiveFactors_Wolfe-Horowitz_2017.pdf', role: ', vision researcher',
+      ours: 'Let only your best part look different.',
     },
-    ask: 'What matters most here?',
-    click: 'Click it on your page to see how much it stands out.',
     off: 'Turn the heat map back on to pick something.',
     hide: 'Show original page',
     show: 'Turn heat map back on',
@@ -185,7 +196,7 @@ export const COPY = {
     forAgent: (url, rows) => [`Page: ${url}`, '', 'Small fixes to make things line up:', ...rows.map(({ miss, detail }, i) => `${i + 1}. ${miss.name} (${miss.say}). ${detail.replace('optical text centre', 'visual text center')}`), '',
       'Keep the wording and the rest of the design as they are.'].join('\n'),
   },
-  /** Focus check, when it couldn't open. */
+  /** Squint test or Notan test, when it couldn’t open. */
   views: { failed: 'Couldn’t draw this page.' },
   /**
    * The cog's popover: who is signed in, Report an issue, and Sign out. `noAccount` is the cog's name where there is no
@@ -207,6 +218,15 @@ export const COPY = {
 
   home: {
     ask: (name) => `What should ${name} try?`,
+    /** The question over the home in three parts, the middle one marked (kept apart so a name such as Dmitry can't move
+     *  the mark), and an example task under it, drawn as something typed. */
+    goal: (name) => [`What should ${name} `, 'try', ' on your site?'],
+    example: 'For example',
+    exampleTask: 'Find a pair of wireless headphones and check its return policy.',
+    /** Over the picked persona's two lines and the faces; See more opens the rest of their profile. */
+    pick: 'Pick a persona',
+    more: 'See more',
+    less: 'See less',
     who: 'Personas',
     send: 'Start',
     failed: 'Couldn’t load your personas.',
@@ -238,7 +258,7 @@ export const COPY = {
   make: {
     describe: 'Who are you, and what do you love or hate in apps?',
     action: 'Create',
-    /** The persona's own device (`home.widths` names each), and one disability: each choice and its line. */
+    /** The persona's own device (`home.widths` names each), and one disability: each choice and its line, one for each in ../persona-options.json. */
     device: 'Preferred device',
     disability: 'Disability',
     disabilities: {
@@ -246,6 +266,10 @@ export const COPY = {
       'low-vision': ['Low vision', 'blurry, low contrast'],
       blind: ['Blind', 'uses a screen reader'],
       'colour-blind': ['Colour-blind', 'red and green look alike'],
+      motor: ['Unsteady hands', 'slow and imprecise with a mouse or touch'],
+      hearing: ['Hard of hearing', 'needs captions'],
+      cognitive: ['Focus and memory', 'needs one step at a time'],
+      dyslexia: ['Dyslexia', 'skims, reads slowly'],
     },
     /** On the + once the person has as many of their own as the server allows. */
     full: (max) => `You can make up to ${max || 3} personas for now`,
@@ -292,23 +316,25 @@ export const COPY = {
     tab: 'A journey can’t start on this tab. Open a web page first.',
     unavailable: 'Journeys from the extension aren’t available yet.',
     scope: 'Sign in again to start journeys.',
-    'not-pro': 'This account doesn’t have Impeccable Pro.',
-    plan: 'That plan ran out. Send the task again.',
-    'too-many': 'That’s a lot of journeys for now. Try again later.',
-    'no-plan': 'Couldn’t make a plan. Try again.',
-    'not-team': 'Journeys in this workspace need Impeccable Team.',
-    'not-enabled': 'Journeys aren’t on for this workspace yet.',
-    'no-persona': 'This persona isn’t in an app you can reach. Pick another.',
-    busy: 'A journey is already running. Wait for it to finish.',
-    'not-started': 'Couldn’t start it on our side. Try again in a minute.',
-    'bad-url': 'A journey can’t open this page. Try a public web page.',
-    'no-repo': 'This persona’s repository isn’t connected any more. Pick another.',
+    'not-pro': told('refused', 'not-pro'),
+    plan: told('refused', 'bad-plan'),
+    'too-many': told('refused', 'too-many'),
+    'no-plan': told('refused', 'no-plan'),
+    'not-team': told('refused', 'not-team'),
+    'not-enabled': told('refused', 'not-enabled'),
+    'no-persona': told('refused', 'no-persona'),
+    busy: told('refused', 'busy'),
+    'not-started': told('refused', 'not-started'),
+    'bad-url': told('refused', 'bad-url'),
+    'no-repo': told('refused', 'no-repo'),
     failed: 'Couldn’t do that. Try again.',
   },
   plan: {
     reading: (name) => `${name} is reading the task…`,
     title: (name) => `${name}’s plan`,
     risky: 'Some steps can’t be undone. Go ahead?',
+    /** What a step that can't be undone does (delete, pay, send), said the same on the plan and when asked mid-journey. */
+    undone: (kind) => `Can’t be undone${{ delete: ': it deletes something', pay: ': it pays', send: ': it sends something' }[kind] ?? ''}`,
     edit: 'Edit the task',
     start: 'Start journey',
     at: { tablet: 'At tablet width, 820 × 1180', phone: 'At phone width, 390 × 844' },
@@ -347,6 +373,8 @@ export const COPY = {
     go: (name, host) => `Let ${name || 'your persona'} go to ${host}?`,
     yes: 'Yes',
     no: 'No',
+    /** The time left to answer, in ms, from the deadline the server sent with the question; nothing without one. */
+    left: (ms) => (ms < 60_000 ? 'Less than a minute left' : `About ${Math.round(ms / 60_000)} min left`),
     /** The person's own agent asks for a site (agent.js). */
     site: (name, host) => `Let ${name || 'your agent'} use ${host}?`,
     once: 'Allow once',
@@ -357,9 +385,6 @@ export const COPY = {
   yourAgent: {
     line: (name) => `${name || 'Your agent'} is using your browser`,
     wants: (name) => `${name || 'Your agent'} wants to use your browser`,
-    /** Chrome's notice while a site question waits: the panel is where it's answered. */
-    notice: (name, host) => `Let ${name || 'your agent'} use ${host}?`,
-    noticeHow: 'Open the Impeccable side panel to answer.',
     first: (name) => `${name || 'Your agent'} is looking at the page.`,
     opened: (where) => `Opened ${where}`,
     back: 'Went back',
@@ -386,13 +411,18 @@ export const COPY = {
     failed: 'The journey ended.',
     found: (name, n) => `${name || 'Your persona'} found ${issues(n)}`,
     beforeStop: 'before you stopped the journey',
-    saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} didn’t get it done.`,
+    saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} got partway.`,
     /** What the persona typed in, said when it ended: it's the person's tab now, and the page may still save that text. */
     /** `more`: it may have typed in other fields too, so the list is never said as if it were whole. */
     leftTyped: (name, fields, more = false) => {
       const named = fields.map((field, i) => (field ? `“${field}”` : i ? 'another field' : 'a field'));
       const list = more ? `${named.join(', ')} and maybe other fields` : named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
       return `${name || 'Your persona'} typed in ${list}. The page may still save that text.`;
+    },
+    /** The journey's own tab, left open because the person had it: every other tab it opened closes as it ends. */
+    kept: {
+      takeover: (name) => `You took over ${name ? `${name}’s` : 'the'} tab, so it stays open for you.`,
+      'sign-in': (name) => `${name ? `${name}’s` : 'The'} tab paused for your sign-in, so it stays open for you.`,
     },
     home: 'Done',
     /** The list of what a persona ran into, shown in the panel where the account has no app page to open (the store reviewer). */
@@ -409,6 +439,8 @@ export const COPY = {
     recent: 'Last 24 hours',
     earlier: 'Earlier',
     failed: 'Couldn’t load your journeys.',
+    /** Its review didn't finish, so its count is the walk's own: as the terminal and agents say it. */
+    reviewIncomplete: 'Review didn’t finish',
     /** How a journey ended, as its end screen says it. */
     ended: {
       issues: (name, n) => `${name} found ${issues(n)}`,
@@ -416,6 +448,17 @@ export const COPY = {
       stopped: (name) => `You stopped ${name}`,
       failed: (name) => `${name} didn’t finish`,
       running: (name) => `${name} is on the way`,
+    },
+    /** How a journey ended by the server's one list (`ending`), when it sends one: in the end screen's words. */
+    ending: {
+      through: (name) => `${name} got through`,
+      friction: (name, n) => (n ? `${name} got through, with ${issues(n)}` : `${name} got through, with friction`),
+      partway: (name) => `${name} got partway`,
+      'out-of-time': (name) => `${name} ran out of time`,
+      'said-no': (name) => `You said No, so ${name} got partway`,
+      stopped: (name) => `${name}’s journey stopped`,
+      'not-started': (name) => `${name} didn’t start`,
+      failed: (name) => `${name} stopped early`,
     },
     when: (at, now = Date.now()) => {
       const minutes = Math.floor((now - at) / 60_000);
@@ -431,17 +474,20 @@ export const COPY = {
   },
 
   failed: {
-    'tab-closed': 'The tab was closed.',
+    'tab-closed': told('ended', 'tab-closed'),
     connection: 'The connection dropped.',
-    'switched-off': 'Journeys were switched off, so this one stopped.',
-    'left-site': (site) => `The page left ${hostOf(site) || 'the allowed address'}.`,
+    'switched-off': told('ended', 'switched-off'),
+    'left-site': (site) => told('ended', 'left-site', { host: hostOf(site) }),
     unguarded: 'Chrome wouldn’t let the journey guard this page, so it stopped. Try again.',
-    unanswered: (site, name) => `${name || 'Your persona'} waited for your answer and stopped.`,
+    unanswered: (site, name) => told('ended', 'unanswered', { persona: name }),
+    'held-too-long': told('ended', 'held-too-long'),
   },
 
   badge: {
     here: (name) => `${name || 'Your persona'} is here`,
     paused: (name) => `${name || 'Your persona'} is paused`,
+    signIn: (name) => `${name || 'Your persona'} paused for sign-in`,
+    signInSub: 'Sign in on this page, then click I’ve signed in',
     yours: 'Your turn',
     step: (n) => (n > 0 ? `Step ${n}` : 'Starting'),
     stop: 'Stop',

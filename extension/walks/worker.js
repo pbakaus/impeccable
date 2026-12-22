@@ -11,9 +11,10 @@ const PART_CHARS = 256 * 1024;
 /**
  * What this extension can do beyond the protocol: walk the person's own tab, ask the person before a deed, go to
  * another site on their Yes, attach a plain picture, hold every write the tab sends until the server opens them
- * (driver.js `holding`), and read and act on the page with its own helpers only, named by the server (page-helpers.js).
+ * (driver.js `holding`), read and act on the page with its own helpers only, named by the server (page-helpers.js), and
+ * take an answer given elsewhere only for the question it was given to (`q`, control.js `consent`).
  */
-const CAN = ['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover'];
+const CAN = ['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover', 'q'];
 /** Made once each time this worker starts: a different one mid-outing tells the other end the worker was restarted. */
 const BOOT = crypto.randomUUID();
 
@@ -46,7 +47,7 @@ function say(message) {
   for (const piece of pieces(JSON.stringify(message))) socket.send(piece);
 }
 
-import { fail, hushed, ops, speak, walk } from './driver.js';
+import { fail, hushed, ops, redactWalkReply, redactWalkText, redactWalkUrl, speak, walk } from './driver.js';
 import { needsNoTab } from './control.js';
 import { dial, linked, unlinked, whereTo } from './link.js';
 import { isStartPage } from './handoff.js';
@@ -73,12 +74,12 @@ async function handle(data, from) {
     if (req.op !== 'open' && req.op !== 'close' && !needsNoTab(req.op) && !walk) throw fail('OutingClosed', 'no tab is open');
     // The person's own agent has the browser (agent.js): nothing on the socket reaches its tab.
     if (walk?.agent) throw fail('NotSupported', 'the browser is in use');
-    reply = { id: req.id, ok: true, ...(await run(req)) };
+    reply = { id: req.id, ok: true, ...redactWalkReply(req, await run(req)) };
   } catch (err) {
-    reply = { id: req.id, ok: false, error: { name: err?.name || 'Error', message: String(err?.message ?? err).slice(0, 500) } };
+    reply = { id: req.id, ok: false, error: { name: err?.name || 'Error', message: redactWalkText(String(err?.message ?? err)).slice(0, 500) } };
   }
   if (socket !== from) return;
-  say({ ...reply, ...(walk && !hushed() ? { url: walk.url } : {}), ms: Math.round((performance.now() - started) * 10) / 10, boot: BOOT });
+  say({ ...reply, ...(walk && !hushed() ? { url: redactWalkUrl(walk.url) } : {}), ms: Math.round((performance.now() - started) * 10) / 10, boot: BOOT });
 }
 
 async function connect() {

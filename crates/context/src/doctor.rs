@@ -436,4 +436,34 @@ mod tests {
         assert!(finding.summary.contains(".impeccable/design-full.md"));
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn crlf_product_md_stamp_is_recognized_and_fix_preserves_crlf() {
+        let root = std::env::temp_dir().join(format!("impeccable-doctor-crlf-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let stamped_crlf = "# Title\r\n\r\n<!-- impeccable:product-schema 1 -->\r\n\r\nbody\r\n";
+        std::fs::write(root.join("PRODUCT.md"), stamped_crlf).unwrap();
+        let cwd = root.to_string_lossy();
+        let target = crate::target_args::parse_target_options(&[], true).unwrap();
+        let env = Env::new();
+        let provider = crate::provider::detect(&env, &cwd);
+        let report = collect(&cwd, &target, &env, &provider);
+        assert!(
+            !report.findings.iter().any(|f| f.id == "product-schema-legacy"),
+            "CRLF PRODUCT.md with stamp must not report product-schema-legacy: {:?}",
+            report.findings.iter().map(|f| &f.id).collect::<Vec<_>>()
+        );
+
+        // Unstamped CRLF PRODUCT.md with v4 sections is auto-stamped by doctor --fix without introducing bare LF.
+        let unstamped_crlf = "# Title\r\n\r\n## Positioning\r\n\r\nClear.\r\n";
+        std::fs::write(root.join("PRODUCT.md"), unstamped_crlf).unwrap();
+        let (mut io, cap) = Io::captured("", root.clone(), env.clone());
+        let args = vec!["--fix".into(), "--json".into()];
+        assert_eq!(run(&args, &mut io), 0, "{}", String::from_utf8_lossy(&cap.stderr.borrow()));
+        let fixed = std::fs::read_to_string(root.join("PRODUCT.md")).unwrap();
+        assert!(fixed.contains("<!-- impeccable:product-schema 1 -->\r\n"), "{fixed:?}");
+        assert!(!fixed.replace("\r\n", "").contains('\n'), "doctor --fix must preserve pure CRLF: {fixed:?}");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

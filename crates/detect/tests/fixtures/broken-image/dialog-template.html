@@ -1,0 +1,31 @@
+<dialog id="view">
+  <img id="view-img" alt="">
+  <img src="" alt="">
+  <img src="#" alt="">
+  <button id="close">close</button>
+</dialog>
+<dialog open>
+  <img alt="open-bare">
+</dialog>
+<dialog open="false">
+  <img alt="open-false">
+</dialog>
+<template id="card-tpl">
+  <img alt="tpl-missing">
+  <img src="" alt="tpl-empty">
+  <img src="#" alt="tpl-hash">
+</template>
+<dialog id="outer">
+  <dialog open>
+    <img alt="nested-outer-closed">
+  </dialog>
+</dialog>
+<dialog open>
+  <dialog id="inner">
+    <img alt="nested-inner-closed">
+  </dialog>
+</dialog>
+<dialog id="open" class="open">
+  <img alt="attr-value-open">
+</dialog>
+<img alt="visible">

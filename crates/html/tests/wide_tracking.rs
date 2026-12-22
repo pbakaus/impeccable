@@ -129,7 +129,7 @@ fn fixture_flag_and_pass_cases() {
         .filter(|f| f.antipattern == "wide-tracking")
         .count();
     assert_eq!(
-        tracked, 3,
-        "expected the three flag-column runs and no pass-column label, got {findings:?}"
+        tracked, 5,
+        "expected the five flag-column runs (three Latin + two Arabic) and no pass-column label, got {findings:?}"
     );
 }

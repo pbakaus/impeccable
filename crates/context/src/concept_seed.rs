@@ -80,13 +80,16 @@ pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degr
     // A degraded roll is one text-only card, except the safer register,
     // whose lineup of grounded candidates plus canon is a full hand.
     let single_card = degraded && register != Some("safer");
-    let comps = match (scope, single_card, code_led) {
-        ("direction", true, _) => t::COMPS_DIRECTION_DEGRADED,
-        ("direction", false, true) => t::COMPS_DIRECTION_CODE,
-        ("direction", false, false) => t::COMPS_DIRECTION,
-        (_, _, true) => t::COMPS_SURFACE_CODE,
-        _ => t::COMPS_SURFACE,
-    };
+    let comps = fill(
+        match (scope, single_card, code_led) {
+            ("direction", true, _) => t::COMPS_DIRECTION_DEGRADED,
+            ("direction", false, true) => t::COMPS_DIRECTION_CODE,
+            ("direction", false, false) => t::COMPS_DIRECTION,
+            (_, _, true) => t::COMPS_SURFACE_CODE,
+            _ => t::COMPS_SURFACE,
+        },
+        &[("SKETCH", t::HTML_SKETCH)],
+    );
     let build = match (mode_code, build_path) {
         (Some(m), recorded) => {
             let recorded = match recorded {
@@ -105,7 +108,7 @@ pub fn presentation_block(env: &Env, cwd: &str, scope: &str, reroll: usize, degr
     let wait = fill(t::PRESENT_WAIT, &[("SQ", &sq), ("WHEN", when)]);
     // The ask step leads a first roll only: a re-roll follows answers already given.
     let ask = if reroll == 0 { vec![t::PRESENT_ASK_FIRST] } else { vec![] };
-    let mut out = [&[t::PRESENTATION_HEADER][..], &ask, &[present.as_str(), comps, &wait, &build, t::PRESENT_FALLBACK]].concat().join("\n") + "\n";
+    let mut out = [&[t::PRESENTATION_HEADER][..], &ask, &[present.as_str(), &comps, &wait, &build, t::PRESENT_FALLBACK]].concat().join("\n") + "\n";
     if !(scope == "direction" && single_card) && env.get("OPENAI_API_KEY").is_some_and(|v| !v.is_empty()) {
         let gen = provider.verb_cmd("generate-image");
         out.push_str(&fill(t::PRESENT_IMAGE_GEN, &[("GEN", &gen), ("MODEL", crate::generate_image::DEFAULT_MODEL)]));
@@ -150,7 +153,52 @@ fn form_encode(s: &str) -> String {
     out
 }
 
-fn fetch_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, scope: &str, key: &str, mode: Option<&str>, grain: Option<&str>, platform: Option<&str>, reroll: usize, settled: bool) -> Option<Value> {
+/// Optional authenticated roll fetcher injected by the CLI router so signed-in
+/// Pro users hit `<account-issuer>/v1/worlds/roll` with their OAuth Bearer token
+/// without coupling `impeccable-context` to `impeccable-account`.
+/// Arguments: `(query_string, client_header, telemetry_off, timeout)`.
+pub type AuthRoll<'a> = &'a mut dyn FnMut(&str, &str, bool, Duration) -> Option<Value>;
+
+fn valid_challenger(v: &Value) -> bool {
+    let non_empty = |k: &str| v.get(k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    v.is_object()
+        && non_empty("id")
+        && non_empty("form")
+        && non_empty("spark")
+        && non_empty("webLeverage")
+        && v.get("system")
+            .and_then(Value::as_array)
+            .is_some_and(|rules| rules.iter().all(|r| r.as_str().is_some()))
+}
+
+fn valid_roll_payload(roll: &Value, settled: bool) -> bool {
+    if !roll.is_object() {
+        return false;
+    }
+    if settled {
+        return roll
+            .get("challengers")
+            .and_then(Value::as_array)
+            .map_or(true, |a| a.iter().all(valid_challenger));
+    }
+    roll.get("challengers")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty() && a.iter().all(valid_challenger))
+}
+
+fn fetch_roll(
+    env: &Env,
+    cwd: &str,
+    budget: &mut ApiBudget,
+    auth_roll: Option<AuthRoll<'_>>,
+    scope: &str,
+    key: &str,
+    mode: Option<&str>,
+    grain: Option<&str>,
+    platform: Option<&str>,
+    reroll: usize,
+    settled: bool,
+) -> Option<Value> {
     let mut params = vec![("scope", scope.to_string()), ("key", key.to_string()), ("reroll", reroll.to_string())];
     if let Some(m) = mode {
         params.push(("mode", m.to_string()));
@@ -162,19 +210,40 @@ fn fetch_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, scope: &str, key: &s
         params.push(("platform", p.to_string()));
     }
     let qs: Vec<String> = params.iter().map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v))).collect();
-    let url = format!("{}/roll?{}", api_base(env), qs.join("&"));
+    let qs_str = qs.join("&");
     let remaining = budget.remaining();
     // An opt-out still rolls (it costs nothing); only IMPECCABLE_OFFLINE skips the request.
     if remaining.is_zero() || telemetry::offline(env) {
         return None;
     }
-    let res = telemetry::agent(&url, remaining).get(&url).set(telemetry::CLIENT_HEADER, &telemetry::client_header(env, cwd)).call().ok()?;
+    let client_hdr = telemetry::client_header(env, cwd);
+    if let Some(try_auth) = auth_roll {
+        let telemetry_off = !telemetry::may_send(env, cwd, Some(key));
+        // Reserve a fallback window when the total budget allows it so an unreachable
+        // or slow account host still degrades cleanly to the anonymous roll endpoint.
+        let auth_timeout = if remaining >= Duration::from_millis(400) {
+            remaining.saturating_mul(3) / 4
+        } else {
+            remaining
+        };
+        if let Some(roll) = try_auth(&qs_str, &client_hdr, telemetry_off, auth_timeout) {
+            if valid_roll_payload(&roll, settled) {
+                return Some(roll);
+            }
+        }
+    }
+    let remaining = budget.remaining();
+    if remaining.is_zero() {
+        return None;
+    }
+    let url = format!("{}/roll?{}", api_base(env), qs_str);
+    let res = telemetry::agent(&url, remaining).get(&url).set(telemetry::CLIENT_HEADER, &client_hdr).call().ok()?;
     if res.status() < 200 || res.status() >= 300 {
         return None;
     }
     let text = res.into_string().ok()?;
     let roll: Value = serde_json::from_str(&text).ok()?;
-    if !settled && roll.get("challengers")?.as_array()?.is_empty() {
+    if !valid_roll_payload(&roll, settled) {
         return None;
     }
     Some(roll)
@@ -447,8 +516,8 @@ impl From<&str> for RollStop {
 
 /// JS: renderConceptSeed
 /// Returns the text plus the roll's `RollMeta`, for the roll record.
-fn render_concept_seed(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Result<(String, RollMeta), RollStop> {
-    let (scope, reroll, roll, degraded, meta) = render_roll(env, cwd, budget, a)?;
+fn render_concept_seed(env: &Env, cwd: &str, budget: &mut ApiBudget, auth_roll: Option<AuthRoll<'_>>, a: &SeedArgs) -> Result<(String, RollMeta), RollStop> {
+    let (scope, reroll, roll, degraded, meta) = render_roll(env, cwd, budget, auth_roll, a)?;
     // PRESENTATION closes every roll, where a middle-truncated read still
     // reaches it, like the restated lines above it.
     let register = a.register.clone().flatten();
@@ -461,7 +530,7 @@ fn render_concept_seed(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArg
 
 /// The roll itself: (scope, re-roll round, text, degraded, records).
 #[allow(clippy::type_complexity)]
-fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Result<(&'static str, usize, String, bool, RollMeta), RollStop> {
+fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, auth_roll: Option<AuthRoll<'_>>, a: &SeedArgs) -> Result<(&'static str, usize, String, bool, RollMeta), RollStop> {
     let scope = match a.scope.as_deref() {
         Some("surface") => "surface",
         Some("direction") => "direction",
@@ -579,7 +648,7 @@ fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Re
         if telemetry::must_ask(env, off) {
             return Err(RollStop::AskPerson);
         }
-        fetch_roll(env, cwd, budget, scope, key, mode, grain, platform, reroll, settled_world.is_some()).map(|roll| RollData {
+        fetch_roll(env, cwd, budget, auth_roll, scope, key, mode, grain, platform, reroll, settled_world.is_some()).map(|roll| RollData {
             source: "api".into(),
             pool_revision: vs(&roll, "poolRevision"),
             hand_id: roll.get("handId").and_then(Value::as_str).map(str::to_string),
@@ -762,9 +831,29 @@ fn render_roll(env: &Env, cwd: &str, budget: &mut ApiBudget, a: &SeedArgs) -> Re
 }
 
 
+fn usage() -> &'static str {
+    concat!(
+        "Usage: impeccable concept-seed [--scope surface|direction] [--mode persuade|operate|read|experience]\n",
+        "           [--grain product|flow|view|region] [--platform web|ios|android] [--candidate-count 5..7]\n",
+        "           [--from <key|seed reference>] [--reroll <n> [--register safer|bolder]] [--replace-world]\n",
+        "       impeccable concept-seed --chosen <id> --kind <kind> --from <key> --scope <scope>\n",
+        "       impeccable concept-seed --check-seed <seed reference|none>\n",
+        "\n",
+        "Roll the concept seed for a new-work round: the dealt indices and challengers the\n",
+        "round builds on. Without --from each roll draws a new key; pass --from with the key\n",
+        "or seed reference a roll printed to repeat it. --chosen and --kind record the card\n",
+        "the user picked; --check-seed says whether this machine rolled a seed reference.",
+    )
+}
+
 pub fn run(args: &[String], io: &mut Io) -> i32 {
+    run_with_roll(args, io, None)
+}
+
+pub fn run_with_roll(args: &[String], io: &mut Io, auth_roll: Option<AuthRoll<'_>>) -> i32 {
+    // Help rolls nothing: no key drawn, no record or ledger written, no request (#1887).
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        io.out("Usage: impeccable concept-seed [--scope surface|direction] [--mode <mode>] [--register safer|bolder] [--from <seed>] [--reroll <n>] [--replace-world]\nRolls the visual worlds a new design starts from. The skill's new-work reference says when to run it and how to read what it prints.\n");
+        io.out(&format!("{}\n", usage()));
         return 0;
     }
     let cwd = io.cwd.to_string_lossy().into_owned();
@@ -824,6 +913,12 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         });
         return 0;
     }
+    // Below World Builder's minimum version no roll is made: the agent asks to
+    // update instead (the boot says so first; this catches an agent that skimmed).
+    if let Some(refusal) = crate::context_cli::world_builder_refusal(&env, &cwd) {
+        io.out(&refusal);
+        return 1;
+    }
     let ctx = load_context(&cwd, &TargetOptions::default(), &env);
     if !ctx.has_product {
         io.out("NO_PRODUCT_MD: the dice stay in the cup until product truth exists. Complete the init ask round and write PRODUCT.md first (reference/init.md), then re-run this exact command. Challengers fuse their form with facts from PRODUCT.md; without it every direction is ungrounded.\n");
@@ -863,7 +958,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         fresh_key,
         replace_world: idx("--replace-world").is_some(),
     };
-    match render_concept_seed(&env, &cwd, &mut budget, &seed) {
+    match render_concept_seed(&env, &cwd, &mut budget, auth_roll, &seed) {
         Ok((text, meta)) => {
             // A valid roll: the scope and re-roll round passed validation.
             // serve-question reads the record to know a surface round when
@@ -960,6 +1055,25 @@ mod tests {
         let code = run(&argv, &mut io);
         let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
         (code, out.replace('\\', "/"))
+    }
+
+    /// Catches help running a roll: a fresh key drawn, the roll record and seed
+    /// ledger written, and a deal the next real roll would not repeat (#1887).
+    #[test]
+    fn help_prints_usage_and_rolls_nothing() {
+        let (proj, skill) = fixture("help", &[]);
+        for args in [
+            &["--help"][..],
+            &["-h"][..],
+            &["--scope", "direction", "--mode", "persuade", "--help"][..],
+            &["--chosen", "x", "--kind", "pick", "--from", "k1", "-h"][..],
+            &["--check-seed", "none", "--help"][..],
+        ] {
+            let (code, out) = seed(&proj, &skill, true, args);
+            assert_eq!(code, 0, "{args:?}: {out}");
+            assert!(out.starts_with("Usage: impeccable concept-seed "), "{args:?}: {out}");
+            assert!(!proj.join(".impeccable").exists(), "{args:?} wrote state");
+        }
     }
 
     #[test]
@@ -1165,6 +1279,9 @@ mod tests {
         assert_eq!(lines[1], PRESENT_FIRST_LINE);
         assert!(lines[2].starts_with("- With image generation, every card declares a comp under .impeccable/mocks/decision/, canon included, declined challengers excepted. Serve first"), "{block}");
         assert!(lines[2].contains("(a.png gets a.png.json)"), "{block}");
+        // With no picture tool, every drawn card still shows the person's page, in its own world.
+        assert!(lines[2].contains("Without image generation, every card but the declined challengers carries an HTML sketch instead, canon included: the requested surface as the person's real page, drawn in that card's own world"), "{block}");
+        assert!(lines[2].contains("Each is one self-contained file of the first viewport only") && !lines[2].contains("@@"), "{block}");
         // The wait follows comp generation, never precedes it.
         assert!(lines[3].starts_with("- After the last comp or sketch lands (at once when this round makes none), hold `impeccable serve-question --wait --key <key>`. If your shell hands back a session before --wait exits, keep polling that session until it exits; rerun --wait only after it exits 3"), "{block}");
         assert!(lines[4].starts_with("- Build path: none recorded"), "{block}");
@@ -1188,6 +1305,8 @@ mod tests {
         assert!(block.contains(ASK_FIRST_LINE), "a surface round asks too: {block}");
         assert!(block.contains("- With image generation, each dealt card declares a comp under .impeccable/mocks/decision/; serve first"), "{block}");
         assert!(block.contains("Without image generation, each card carries an HTML sketch: one self-contained file of the first viewport only"), "{block}");
+        assert!(block.contains("any pictures must be inline data: URLs or inline SVG"), "{block}");
+        assert!(out.contains("declare each card's html path and write\n  its HTML sketch after serving, lead first"), "{out}");
         assert!(!block.contains("canon included"), "{block}");
     }
 
@@ -1970,5 +2089,150 @@ mod tests {
         // Degraded surface rounds still declare comps, so they keep the image-gen fallback line.
         let degraded_surface = super::presentation_block(&env, ".", "surface", 0, true, None, Some("persuade"), None);
         assert!(degraded_surface.contains("- IMAGE_GEN_AVAILABLE: Prefer a harness-native image tool whenever one exists."), "{degraded_surface}");
+    }
+
+    #[test]
+    fn auth_roll_wins_when_available_and_falls_back_anonymously_on_refusal() {
+        let (proj, skill) = fixture("auth-roll-fallback", &[("mode-persuade", MODE_FILE)]);
+        let home = proj.parent().unwrap().join("home");
+        std::fs::create_dir_all(home.join(".impeccable")).unwrap();
+        std::fs::write(home.join(".impeccable/config.json"), "{\"telemetry\":false}\n").unwrap();
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let base = format!("http://{addr}/api");
+        let saw_auth = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let saw_auth_srv = saw_auth.clone();
+        let hits_srv = hits.clone();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if req.headers().iter().any(|h| h.field.equiv("authorization")) {
+                    saw_auth_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                let body = serde_json::json!({
+                    "poolRevision": "111111111111",
+                    "approvedCount": 306,
+                    "catalogCount": 564,
+                    "challengers": [{
+                        "id": "public-fallback-world",
+                        "form": "Public Fallback World",
+                        "spark": "Public spark",
+                        "system": ["Public rule"],
+                        "webLeverage": "Public web",
+                    }],
+                    "compositions": [],
+                })
+                .to_string();
+                let _ = req.respond(tiny_http::Response::from_string(body));
+            }
+        });
+
+        let make_env = || {
+            let h = home.to_string_lossy().into_owned();
+            Env::from([
+                ("IMPECCABLE_SKILL_DIR".into(), skill.to_string_lossy().into_owned()),
+                ("IMPECCABLE_CATALOG_DIR".into(), proj.join("no-such-catalog").to_string_lossy().into_owned()),
+                ("IMPECCABLE_API_URL".into(), base.clone()),
+                ("IMPECCABLE_API_TIMEOUT".into(), "3000".into()),
+                ("IMPECCABLE_NO_STALENESS_CHECK".into(), "1".into()),
+                ("IMPECCABLE_SELF".into(), "impeccable".into()),
+                ("HOME".into(), h.clone()),
+                ("USERPROFILE".into(), h),
+            ])
+        };
+
+        // 1. Authenticated roll returns Pro world with -sm.webp URLs; anonymous server receives 0 hits.
+        let (mut io, cap) = Io::captured("", proj.clone(), make_env());
+        let args: Vec<String> = ["--scope", "direction", "--from", "k-pro"].iter().map(|s| s.to_string()).collect();
+        let code = run_with_roll(
+            &args,
+            &mut io,
+            Some(&mut |_qs, _client, telemetry_off, _timeout| {
+                assert!(telemetry_off, "opted-out user must signal X-Impeccable-Telemetry: off");
+                Some(serde_json::json!({
+                    "poolRevision": "222222222222",
+                    "approvedCount": 370,
+                    "catalogCount": 628,
+                    "challengers": [{
+                        "id": "pro-world-test",
+                        "form": "Pro World Test",
+                        "spark": "Pro spark",
+                        "system": ["Pro rule"],
+                        "webLeverage": "Pro web",
+                        "cardBoard": "https://impeccable.style/worlds/cards/pro-world-test-sm.webp",
+                        "cardHero": "https://impeccable.style/worlds/cards/pro-world-test-hero-sm.webp",
+                    }],
+                    "compositions": [],
+                }))
+            }),
+        );
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: pro-world-test"), "{out}");
+        assert!(out.contains("pro-world-test-sm.webp"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // 2. When authenticated roll refuses (None), falls back cleanly to anonymous /roll with NO Authorization header.
+        let (mut io, cap) = Io::captured("", proj.clone(), make_env());
+        let code = run_with_roll(&args, &mut io, Some(&mut |_, _, _, _| None));
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: public-fallback-world"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!saw_auth.load(std::sync::atomic::Ordering::SeqCst), "anonymous fallback must never send Authorization");
+
+        // 3. Malformed authenticated challenger entries (e.g. [null] or missing fields) fall back to anonymous /roll.
+        let (mut io, cap) = Io::captured("", proj.clone(), make_env());
+        let code = run_with_roll(
+            &args,
+            &mut io,
+            Some(&mut |_, _, _, _| Some(serde_json::json!({ "challengers": [null] }))),
+        );
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: public-fallback-world"), "{out}");
+        assert!(!out.contains("undefined"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (mut io, cap) = Io::captured("", proj.clone(), make_env());
+        let code = run_with_roll(
+            &args,
+            &mut io,
+            Some(&mut |_, _, _, _| Some(serde_json::json!({ "challengers": [{ "id": "broken-only-id" }] }))),
+        );
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: public-fallback-world"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        // 4. An auth call that consumes its full auth window still leaves budget for anonymous fallback.
+        let mut short_env = make_env();
+        short_env.insert("IMPECCABLE_API_TIMEOUT".into(), "600".into());
+        let (mut io, cap) = Io::captured("", proj.clone(), short_env);
+        let code = run_with_roll(
+            &args,
+            &mut io,
+            Some(&mut |_, _, _, timeout| {
+                assert!(timeout <= Duration::from_millis(450), "must reserve fallback window, got {timeout:?}");
+                std::thread::sleep(timeout.min(Duration::from_millis(120)));
+                None
+            }),
+        );
+        assert_eq!(code, 0);
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.contains("SOURCE ID: public-fallback-world"), "{out}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
+
+        // 5. IMPECCABLE_OFFLINE=1 calls neither auth_roll nor anonymous server.
+        let mut offline_env = make_env();
+        offline_env.insert("IMPECCABLE_OFFLINE".into(), "1".into());
+        let mut auth_called = false;
+        let (mut io, _) = Io::captured("", proj.clone(), offline_env);
+        let code = run_with_roll(&args, &mut io, Some(&mut |_, _, _, _| { auth_called = true; None }));
+        assert_eq!(code, 0);
+        assert!(!auth_called);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
     }
 }

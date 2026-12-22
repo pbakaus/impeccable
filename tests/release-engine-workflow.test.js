@@ -14,7 +14,7 @@ describe('engine release signing boundary', () => {
     expect(workflow.permissions).toEqual({ contents: 'read' });
     const sign = workflow.jobs['sign-windows'];
     expect(sign.environment).toBe('windows-signing');
-    expect(sign.needs).toBe('build');
+    expect(sign.needs).toEqual(['build', 'loop-fallback-matrix']);
     expect(sign.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
     expect(workflow.jobs.build.permissions?.['id-token']).toBeUndefined();
     expect(workflow.jobs.publish.permissions).toEqual({ contents: 'write' });
@@ -41,14 +41,14 @@ describe('engine release signing boundary', () => {
     const sign = workflow.jobs['sign-windows'];
     expect(action(sign, 'actions/download-artifact').with.name).toBe(unsignedName);
     expect(action(sign, 'actions/upload-artifact').with.name).toBe('impeccable-windows-x64');
-    expect(workflow.jobs.publish.needs).toEqual(['build', 'sign-windows']);
+    expect(workflow.jobs.publish.needs).toEqual(['build', 'loop-fallback-matrix', 'sign-windows']);
     expect(action(workflow.jobs.publish, 'actions/download-artifact').with.pattern).toBe('impeccable-*');
     expect(unsignedName.startsWith('impeccable-')).toBe(false);
     expect(workflow.jobs.publish.steps.find(step => step.name === 'Lay out release assets with checksums').run).toContain('sha256sum');
   });
 
   test('artifact downloads stay on the same-run runtime-token path', () => {
-    for (const name of ['sign-windows', 'publish']) {
+    for (const name of ['loop-fallback-matrix', 'sign-windows', 'publish']) {
       const download = action(workflow.jobs[name], 'actions/download-artifact');
       // Supplying github-token opts into the public API path, which requires
       // separate Actions permissions and can read other workflow runs.

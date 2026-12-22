@@ -3,7 +3,7 @@
 #[path = "../../account/tests/support/mod.rs"]
 mod support;
 use impeccable_account::login;
-use impeccable_mcp::{serve, service, service_in, Upstream, NO_BROWSER};
+use impeccable_mcp::{serve, service, service_in, Upstream, NO_BROWSER, NOT_SIGNED_IN, SIGN_IN_TOOL};
 use serde_json::{json, Value};
 use std::time::Duration;
 use support::fake::{browser, Fake};
@@ -59,13 +59,65 @@ fn opens_the_browser_only_for_a_missing_scope() {
     }
 }
 
-// Catches a browser that fails to open (DISPLAY set, no working opener) holding the agent's call for five minutes.
+// Catches a machine that is not signed in opening the browser for a call nobody asked to sign in for, a tool the
+// signed-out list hides included: the answer is at once, and no sign-in starts.
+#[test]
+fn a_signed_out_machine_opens_nothing_for_a_call() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-signed-out-call");
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = opened.clone();
+    let up = std::sync::Arc::new(service(env.clone(), true, Box::new(move |_: &str| { seen.store(true, std::sync::atomic::Ordering::SeqCst); true })));
+    for tool in ["setup.status", "journey.start"] {
+        let call = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": tool, "arguments": {} } });
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let started = std::time::Instant::now();
+        serve(call.to_string().as_bytes(), &mut out, &mut err, up.clone());
+        let said: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
+        assert_eq!((said["result"]["content"][0]["text"].as_str(), said["result"]["isError"].as_bool()), (Some(NOT_SIGNED_IN), Some(true)), "{tool}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{tool}: {:?}", started.elapsed());
+    }
+    assert!(!opened.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(fake.hits("/oauth/token"), 0);
+    let dir = impeccable_account::config::Account::from_env(&env).unwrap().dir();
+    assert!(!dir.join("mcp-sign-in.lock").exists());
+}
+
+// Pins a grant that ended before the session began: the start's own list meets the refused refresh, which signs the
+// machine out, so the session's calls answer as signed out rather than opening the browser.
+#[test]
+fn a_grant_ended_before_the_start_answers_as_signed_out() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-ended-before-start");
+    fake.route("POST", "/mcp", 200, vec![("content-type", "application/json".into())], json!({ "jsonrpc": "2.0", "id": 3, "result": { "tools": [] } }).to_string());
+    fake.knobs.lock().unwrap().access_ttl = 0;
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    let ended = fake.record.lock().unwrap().live_refresh_tokens();
+    for t in ended { fake.record.lock().unwrap().end_grant_of(&t); }
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = opened.clone();
+    let up = std::sync::Arc::new(service(env.clone(), true, Box::new(move |_: &str| { seen.store(true, std::sync::atomic::Ordering::SeqCst); true })));
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "setup.status", "arguments": {} } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    serve(input.as_bytes(), &mut out, &mut err, up);
+    let frames: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let call = frames.iter().find(|f| f["id"] == 3).expect("the call is answered");
+    assert_eq!(call["result"]["content"][0]["text"], NOT_SIGNED_IN, "{frames:?}");
+    assert!(!opened.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+// Catches a browser that fails to open (DISPLAY set, no working opener) holding the agent's sign-in for five minutes.
 #[test]
 fn answers_at_once_when_the_browser_does_not_open() {
     let fake = Fake::start();
     let env = fake.env("mcp-no-opener");
     let up = std::sync::Arc::new(service(env.clone(), true, Box::new(|_: &str| false)));
-    let call = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } });
+    let call = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": SIGN_IN_TOOL, "arguments": {} } });
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let started = std::time::Instant::now();
     serve(call.to_string().as_bytes(), &mut out, &mut err, up.clone());
@@ -119,9 +171,11 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
     assert_eq!(args(4)["from"], "codex-mcp-client");
     assert_eq!(args(5)["from"], "tab 3");
 
-    // Every client reaches Loop, and its clientInfo.name is sanitized to a plain ASCII <=40-char `from`
-    // label (omitted when nothing ASCII remains).
+    // Unlisted clients are refused before reaching upstream unless IMPECCABLE_LOOP_WAKE=1 is set;
+    // with the opt-in override, clientInfo.name is sanitized to a plain ASCII <=40-char `from` label.
     let long_expected = format!("{}bc", "a".repeat(38));
+    let wake_env = std::collections::HashMap::from([("IMPECCABLE_LOOP_WAKE".to_string(), "1".to_string())]);
+    let cwd = std::env::temp_dir();
     for (name, from) in [
         ("Claude\u{200B} Code\n✨", Some("Claude Code")),
         ("\u{2800}\u{200B}", None),
@@ -132,9 +186,21 @@ fn names_needs_you_calls_for_the_agent_that_made_them() {
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "needs_you.list", "arguments": {} } }),
         ];
         let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        let seen = std::sync::Arc::new(Seen::default());
-        serve(input.as_bytes(), &mut Vec::new(), &mut Vec::new(), seen.clone());
-        assert_eq!(seen.by_id(2)["params"]["arguments"]["from"].as_str(), from);
+        let blocked = std::sync::Arc::new(Seen::default());
+        serve(input.as_bytes(), &mut Vec::new(), &mut Vec::new(), blocked.clone());
+        assert!(blocked.by_id(2).is_null(), "unlisted client {name:?} should be refused without IMPECCABLE_LOOP_WAKE=1");
+
+        let allowed = std::sync::Arc::new(Seen::default());
+        impeccable_mcp::serve_limited(
+            input.as_bytes(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            allowed.clone(),
+            None,
+            Some((&wake_env, cwd.as_path())),
+            impeccable_mcp::Limits::default(),
+        );
+        assert_eq!(allowed.by_id(2)["params"]["arguments"]["from"].as_str(), from);
     }
 }
 
@@ -209,7 +275,7 @@ fn session_as(client: &str, calls: &[&str]) -> (Vec<String>, Vec<Value>) {
 fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted() {
     for client in ["antigravity-client", "Google Antigravity", "agy"] {
         let (names, seen) = session_as(client, &["loop_post", "taste_get", "loop.post", "apps_list"]);
-        assert_eq!(names, ["loop_post", "taste_get", "apps_list", "inbox_read"], "{client}");
+        assert_eq!(names, ["loop_post", "taste_get", "apps_list", "inbox_read", "loop_attach"], "{client}");
         assert_eq!(seen[0]["name"], "loop.post");
         assert_eq!(seen[0]["arguments"]["from"], client, "an underscore Loop call is still named for its agent");
         assert_eq!(seen[1]["name"], "taste.get");
@@ -218,15 +284,19 @@ fn antigravity_lists_underscore_names_and_either_form_reaches_the_service_dotted
     }
 }
 
-// Catches every MCP client (including cloud harnesses, custom agents, and unnamed clients) receiving
-// Loop's tools (`loop.*`, `inbox.*`) and calling them through the proxy for `loop.answer` long-poll,
-// without a client-name allowlist hiding them.
+// Catches blocking-only or unknown clients being listed Loop's tools (`loop.*`, `inbox.*`) while every harness
+// with proven non-blocking wake (Claude Code, Codex, Antigravity, Grok Build / Cursor, opencode) gets them, and
+// any custom host setting `IMPECCABLE_LOOP_WAKE=1` alongside `impeccable loop listen` opts in cleanly.
 #[test]
-fn every_client_is_listed_and_can_call_loops_tools() {
+fn only_nonblocking_clients_or_wake_override_get_loops_tools() {
     for client in [
-        "claude-code", "codex-mcp-client", "claude-ai", "Codex Desktop", "",
-        "cursor-vscode", "Cursor", "github-copilot-developer", "opencode", "antigravity-client", "gemini-cli-mcp-client",
-        "t3-cloud-agent",
+        "claude-code",
+        "codex-mcp-client",
+        "antigravity-client",
+        "cursor-vscode",
+        "Cursor",
+        "grok-shell-impeccable",
+        "opencode",
     ] {
         let (names, seen) = session_as(client, &["loop.post"]);
         let has = |n: &str| names.iter().any(|x| x == n || x == &n.replace('.', "_"));
@@ -236,6 +306,46 @@ fn every_client_is_listed_and_can_call_loops_tools() {
         assert_eq!(seen.len(), 1, "{client} loop.post call should reach upstream");
         assert_eq!(seen[0]["name"], "loop.post", "{client}");
     }
+
+    for client in [
+        "claude-ai",
+        "Codex Desktop",
+        "",
+        "github-copilot-developer",
+        "gemini-cli-mcp-client",
+        "t3-cloud-agent",
+    ] {
+        let (names, seen) = session_as(client, &["loop.post", "taste.get"]);
+        assert!(!names.iter().any(|x| x.starts_with("loop") || x.starts_with("inbox")), "{client} leaked Loop tools: {names:?}");
+        assert!(names.iter().any(|x| x == "taste.get") && names.iter().any(|x| x == "apps_list"), "{client} lost other tools: {names:?}");
+        assert!(seen[0].is_null(), "{client} loop.post should be refused locally before upstream");
+        assert_eq!(seen[1]["name"], "taste.get", "{client} other tools stay callable");
+    }
+
+    // Explicit opt-in for hosts running `impeccable loop listen`: IMPECCABLE_LOOP_WAKE=1 exposes Loop tools.
+    let lines = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "t3-cloud-agent" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "loop.post", "arguments": { "title": "t" } } }),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let up = std::sync::Arc::new(Listing::default());
+    let mut out = Vec::new();
+    let env = std::collections::HashMap::from([("IMPECCABLE_LOOP_WAKE".to_string(), "1".to_string())]);
+    let cwd = std::env::temp_dir();
+    impeccable_mcp::serve_limited(
+        input.as_bytes(),
+        &mut out,
+        &mut Vec::new(),
+        up.clone(),
+        None,
+        Some((&env, cwd.as_path())),
+        impeccable_mcp::Limits::default(),
+    );
+    let listed: Value = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|r| r["id"] == 2).unwrap();
+    let names: Vec<String> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    assert!(names.iter().any(|x| x == "loop.post"), "wake override should list loop.post: {names:?}");
+    assert_eq!(up.by_id(10)["params"]["name"], "loop.post");
 }
 
 // Catches Claude Code and Codex losing the dotted names their Loop line says (`loop.post`), while a call in the
@@ -244,7 +354,7 @@ fn every_client_is_listed_and_can_call_loops_tools() {
 fn claude_and_codex_keep_dotted_names_and_take_either_form() {
     for client in ["claude-code", "codex-mcp-client"] {
         let (names, seen) = session_as(client, &["loop.post", "loop_post", "needs_you_post"]);
-        assert_eq!(names, ["loop.post", "taste.get", "apps_list", "inbox.read"], "{client}");
+        assert_eq!(names, ["loop.post", "taste.get", "apps_list", "inbox.read", "loop.attach"], "{client}");
         for (i, call) in seen.iter().enumerate() {
             assert_eq!(call["arguments"]["from"], client, "{client} call {i}");
         }
@@ -414,4 +524,279 @@ fn artifact_update_omitted_optional_arrays_are_not_synthesized() {
             "{client}: {forwarded}"
         );
     }
+}
+
+#[test]
+fn taste_403_insufficient_scope_under_taste_beta_never_opens_browser() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.cli_mcp = true;
+        k.taste = true;
+        k.taste_beta = true;
+        k.taste_beta_joined = false;
+    }
+    let env = fake.env("mcp-taste-beta-no-loop");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    fake.route(
+        "POST",
+        "/mcp",
+        403,
+        vec![("content-type", "application/json".into())],
+        json!({ "error": "insufficient_scope" }).to_string(),
+    );
+
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opens_seen = opens.clone();
+    let up = Arc::new(service(
+        env.clone(),
+        true,
+        Box::new(move |url: &str| {
+            opens_seen.fetch_add(1, Ordering::SeqCst);
+            browser(url);
+            true
+        }),
+    ));
+    let tokens_before = fake.hits("/oauth/token");
+    let session = format!(
+        "{}\n{}\n{}\n",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "taste.note", "arguments": { "rule": "quiet borders" } } }),
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    serve(session.as_bytes(), &mut out, &mut err, up);
+    let replies: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    for r in &replies {
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            text.contains("Taste is not enabled on this sign-in yet"),
+            "expected plain fallback message, got: {r}"
+        );
+    }
+    assert_eq!(opens.load(Ordering::SeqCst), 0, "must never pop browser under taste beta");
+    assert_eq!(fake.hits("/oauth/token"), tokens_before, "must not re-run oauth token exchange");
+}
+
+#[test]
+fn taste_403_insufficient_scope_after_reauth_still_ungranted_never_loops() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.cli_mcp = true;
+        k.taste = true;
+        k.taste_beta = false;
+        k.taste_denied = true;
+    }
+    let env = fake.env("mcp-taste-ga-no-loop");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    fake.route(
+        "POST",
+        "/mcp",
+        403,
+        vec![("content-type", "application/json".into())],
+        json!({ "error": "insufficient_scope" }).to_string(),
+    );
+
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opens_seen = opens.clone();
+    let up = Arc::new(service(
+        env.clone(),
+        true,
+        Box::new(move |url: &str| {
+            opens_seen.fetch_add(1, Ordering::SeqCst);
+            browser(url);
+            true
+        }),
+    ));
+    let call1 = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } });
+    let (mut out1, mut err1) = (Vec::new(), Vec::new());
+    serve(format!("{call1}\n").as_bytes(), &mut out1, &mut err1, up.clone());
+    let r1: Value = serde_json::from_str(String::from_utf8(out1).unwrap().lines().last().unwrap()).unwrap();
+    assert!(
+        r1["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Taste is not enabled on this sign-in yet")),
+        "{r1}"
+    );
+    assert_eq!(opens.load(Ordering::SeqCst), 1, "should try re-auth once when GA offers taste:read");
+
+    // Second call on the same sign-in must NOT open the browser again.
+    let call2 = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } });
+    let (mut out2, mut err2) = (Vec::new(), Vec::new());
+    serve(format!("{call2}\n").as_bytes(), &mut out2, &mut err2, up);
+    let r2: Value = serde_json::from_str(String::from_utf8(out2).unwrap().lines().last().unwrap()).unwrap();
+    assert!(
+        r2["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Taste is not enabled on this sign-in yet")),
+        "{r2}"
+    );
+    assert_eq!(opens.load(Ordering::SeqCst), 1, "must not open browser a second time after ungranted re-auth");
+}
+
+#[test]
+fn taste_alternating_read_and_write_refusals_never_reopen_browser_forever() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.cli_mcp = true;
+        k.taste = true;
+        k.taste_beta = false;
+        k.taste_denied = true;
+    }
+    let env = fake.env("mcp-taste-alt-no-loop");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    fake.route(
+        "POST",
+        "/mcp",
+        403,
+        vec![("content-type", "application/json".into())],
+        json!({ "error": "insufficient_scope" }).to_string(),
+    );
+
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opens_seen = opens.clone();
+    let up = Arc::new(service(
+        env.clone(),
+        true,
+        Box::new(move |url: &str| {
+            opens_seen.fetch_add(1, Ordering::SeqCst);
+            browser(url);
+            true
+        }),
+    ));
+    let invoke = |id: u64, name: &str| {
+        let req = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": {} } });
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        serve(format!("{req}\n").as_bytes(), &mut out, &mut err, up.clone());
+        let reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
+        assert!(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Taste is not enabled on this sign-in yet")),
+            "{name} -> {reply}"
+        );
+    };
+
+    // First denied read + first denied write each try re-auth once; after that, alternating
+    // reads and writes must never reset each other or reopen the browser.
+    invoke(1, "taste.get");
+    invoke(2, "taste.note");
+    let after_both = opens.load(Ordering::SeqCst);
+    assert_eq!(after_both, 2, "at most one re-auth per distinct Taste scope");
+    invoke(3, "taste.get");
+    invoke(4, "taste.note");
+    invoke(5, "taste.get");
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        after_both,
+        "alternating taste.get and taste.note must not keep reopening the browser"
+    );
+}
+
+#[test]
+fn taste_transient_metadata_failure_does_not_cache_unoffered() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let fake = Fake::start();
+    {
+        let mut k = fake.knobs.lock().unwrap();
+        k.cli_mcp = true;
+        k.taste = true;
+        k.taste_beta = false;
+        k.taste_denied = true;
+    }
+    let env = fake.env("mcp-taste-meta-recover");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+
+    // First call: metadata returns 500 while /mcp returns 403 insufficient_scope.
+    // Must not open browser blindly AND must not cache the failure.
+    fake.route("GET", "/.well-known/oauth-authorization-server", 500, vec![], "{}");
+    fake.route(
+        "POST",
+        "/mcp",
+        403,
+        vec![("content-type", "application/json".into())],
+        json!({ "error": "insufficient_scope" }).to_string(),
+    );
+
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opens_seen = opens.clone();
+    let up = Arc::new(service(
+        env.clone(),
+        true,
+        Box::new(move |url: &str| {
+            opens_seen.fetch_add(1, Ordering::SeqCst);
+            browser(url);
+            true
+        }),
+    ));
+    let req1 = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } });
+    let (mut out1, mut err1) = (Vec::new(), Vec::new());
+    serve(format!("{req1}\n").as_bytes(), &mut out1, &mut err1, up.clone());
+    assert_eq!(opens.load(Ordering::SeqCst), 0, "failed metadata read must not pop browser");
+
+    // Metadata recovers (advertises taste:read with impeccable_taste_beta: false).
+    let recovered_meta = json!({
+        "issuer": fake.url,
+        "authorization_endpoint": format!("{}/app/oauth/authorize", fake.url),
+        "token_endpoint": format!("{}/oauth/token", fake.url),
+        "code_challenge_methods_supported": ["S256"],
+        "authorization_response_iss_parameter_supported": true,
+        "impeccable_cli_mcp": true,
+        "impeccable_taste_beta": false,
+        "scopes_supported": ["account:read", "rules:read", "taste:read", "taste:write"]
+    });
+    fake.route(
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        200,
+        vec![("content-type", "application/json".into())],
+        recovered_meta.to_string(),
+    );
+    fake.knobs.lock().unwrap().taste_denied = false;
+    let req2 = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "taste.get", "arguments": {} } });
+    let (mut out2, mut err2) = (Vec::new(), Vec::new());
+    serve(format!("{req2}\n").as_bytes(), &mut out2, &mut err2, up);
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        1,
+        "after metadata recovers, the next taste.get must re-auth rather than stay permanently suppressed"
+    );
+}
+
+// Catches an answer past the 1 MB this client reads (a journey's stills, five large ones) said as "can't be reached",
+// which sends the agent to wait and retry the same call.
+#[test]
+fn an_answer_too_large_to_read_says_so() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-too-large");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    let big = json!({ "jsonrpc": "2.0", "id": 5, "result": { "content": [{ "type": "image", "data": "A".repeat(1_100_000) }] } });
+    fake.route("POST", "/mcp", 200, vec![("content-type", "application/json".into())], big.to_string());
+    let call = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "journey.status", "arguments": { "id": "j", "stills": [1, 2, 3, 4, 5] } } });
+    assert_eq!(
+        talk(&env, true, &call)["error"],
+        json!({ "code": -32603, "message": "Impeccable's answer was too large to read here (over 1 MB). Ask for less at once, such as fewer stills." })
+    );
 }

@@ -4,6 +4,8 @@
 
 **Unreleased features sit behind a flag, not on a branch.** Anything that would reveal accounts, sign-in or Pro before launch is off unless the account server says sign-in is open: `impeccable_sign_in_offered` in its `/.well-known/oauth-authorization-server` document. A missing field, no network, or any error counts as off. Skill text cannot read a flag, so a skill line about a gated feature keys on a line the engine prints only when the flag is on (for example `PLAN: pro` or `PLAN: team` from `context`), never on a check the agent runs itself.
 
+**Features can require a minimum version.** The server sets the oldest version each gated feature still runs on (`minVersions` on `/api/version`, from impeccable-site's `min-versions.json`); the engine caches it with the daily update check and, below it, the feature refuses and the agent asks to update. World Builder (`world-builder`) is the first: `context` leads with `UPDATE_REQUIRED_FOR_WORLD_BUILDER` and `concept-seed` refuses to roll. To gate another feature, follow "Feature minimum versions" in `CLAUDE.md`.
+
 ## Project Structure & Module Organization
 
 `skill/` is the source of truth for the Impeccable skill: `SKILL.src.md`, `reference/`, `scripts/`, and `agents/`. `skill/scripts/` holds the launcher (`impeccable`, `impeccable.cmd`), the pinned engine `VERSION`, `command-metadata.json`, and the in-page live-mode JS. Every skill verb (`{{scripts_path}}/impeccable <verb>`) runs in the engine binary, built from this repo's Cargo workspace under `crates/`; the root `ENGINE_VERSION` pins the released binary used by installs. Read `docs/ENGINE.md` before changing runtime code. Build logic lives in `scripts/`, with provider configs in `scripts/lib/transformers/`. `cli/` is the npm shim that runs the same binary, the browser extension lives in `extension/`, and regression coverage lives in the Rust crates and `tests/`, including fixtures under `tests/fixtures/` and behavior goldens under `tests/oracle/`. The website and service live in the separate private `impeccable-site` repo. `dist/` and `build/` are generated and gitignored. The root harness folders (`.agents/`, `.claude/`, `.cursor/`, etc.) and `plugin/` are generated distribution artifacts that are tracked for direct repo installs, not hand-authored source.
@@ -75,6 +77,14 @@ Recent history favors short, imperative subjects such as `Fix: ...`, `Add ...`, 
 
 **Do not bump manifest versions or add changelog entries in a feature PR.** Bumping is a release step: a version in a feature branch conflicts with every other open branch, and a changelog entry describes a release that has not happened yet. Land the code; the maintainer bumps `package.json` / `.claude-plugin/plugin.json` / `extension/manifest.json` and writes `site/pages/changelog.astro` when cutting the release (see **Releases**). The only PR that touches a manifest version is one whose purpose is the release itself.
 
+### Maintainer Workflow & PR Hygiene
+
+- **Merges are maintainer-only:** never run `gh pr merge` from an agent session. Wait until every CI check and review bot finishes on the exact head commit and all review threads are resolved before requesting a merge. `crates/` merges into `main` freeze while an engine tag is pending.
+- **Rebasing your own PR branch:** when asked to rebase a conflicting PR, `git push --force-with-lease origin <branch>` is fine on your own PR branch; never force-push `main` or another contributor's branch.
+- **Open-PR cap limits new starts only:** keep at most two open PRs per active area so open work keeps moving; park extra work on branches until an older PR lands. Never close finished or near-finished work to make room — close a PR only when the work is deliberately abandoned.
+- **User-facing PRs are tried first:** any user-facing change (new verb or flag, skill behavior, extension UI, or user-visible copy) waits for the maintainer to try it before merge. Provide a short walkthrough recording (up to 2 min) and one clean local try command using `IMPECCABLE_CREDENTIAL_STORE=file` with a scratch `IMPECCABLE_HOME` so source builds never touch the Keychain (and never `git pull` in a shared `main` checkout).
+- **Daily issue and PR triage:** incoming issues and PRs are triaged daily by severity — S1 (security, privacy, data loss, broken install, or runaway process) gets a same-day fix and patch release; S2 (broken feature); S3 (polish or feature request). Review outside contributor PRs within two days and close issues once their fix lands on `main`.
+
 ## Reviewing a PR
 
 The in-page bundle, the oracle goldens and the call vectors are marked `-diff` in `.gitattributes`: one bundle line is the whole wasm module, and each golden's output is one escaped JSON string, so their raw diffs run to megabytes. Read the PR's files from a checkout instead of `git show <ref>:<path>` slices, and read the generated files on purpose:
@@ -109,6 +119,8 @@ This contribution was prepared by an AI agent that tried to ship unchecked vibes
 ```
 
 ## Releases
+
+Releases are deliberate and batched: every promoted CLI or skill release notifies a large installed audience, so summarize what is included and who benefits before cutting one.
 
 Tags are per-component because the three components ship independently: `skill-v` (`.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json`), `cli-v` (`package.json`), `ext-v` (`extension/manifest.json`). Flow: bump the relevant manifest, add a changelog entry to `site/pages/changelog.astro` (skill = bare `vX.Y.Z`; CLI = `CLI vX.Y.Z`; extension = `Extension vX.Y.Z` — the prefix is how `scripts/release.mjs` finds the right block, and also how the page groups entries by component). Add the entry at the top of that component's group, move the `cf-entry--current` badge onto the new skill entry, and keep it concise: a short lead plus a few tight items, user-facing changes only (no internal tooling, deps, or generated-output syncs), commit, push, then `bun run release:<skill|cli|ext>` (or `--dry-run` first). The script refuses on a dirty tree, an unpushed HEAD, a missing changelog entry, or stale build outputs; skill and extension reruns of `bun run build:release` / `bun run build:extension` must produce zero diff. Skill releases attach `dist/universal.zip`; extension releases attach `dist/extension.zip`. CLI ships to npm via a separate `npm publish`, and the extension zip uploads to the Chrome Web Store manually — both reminded at the end of the script. Fix already-shipped notes with `gh release edit <tag> --notes-file <md>`.
 

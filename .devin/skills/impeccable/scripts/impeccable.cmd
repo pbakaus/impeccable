@@ -39,10 +39,15 @@ if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "arch=arm64"
 if not defined IMPECCABLE_BIN goto no_env_bin
 if not exist "%IMPECCABLE_BIN%" goto bad_env_bin
 if exist "%IMPECCABLE_BIN%\" goto bad_env_bin
+if /I "%IMPECCABLE_BIN_LAUNCHER_GUARD%"=="%~f0" goto recursive_env_bin
+set "IMPECCABLE_BIN_LAUNCHER_GUARD=%~f0"
 set "env_bin_ok=1"
 goto no_env_bin
 :bad_env_bin
 echo impeccable: IMPECCABLE_BIN is set to "%IMPECCABLE_BIN%" but it is not a runnable file; refusing to fall back 1>&2
+exit /b 127
+:recursive_env_bin
+echo impeccable: IMPECCABLE_BIN is set to "%IMPECCABLE_BIN%", which recursed back into this skill launcher; unset IMPECCABLE_BIN or point it to a native engine binary (refusing to fall back) 1>&2
 exit /b 127
 :no_env_bin
 set "openai_plugin_root="
@@ -356,8 +361,10 @@ exit /b 0
 rem Sets actual to the sha256 of %~1, empty when certutil fails. %~2 is the
 rem scratch file for its output. Check certutil's status before parsing: its
 rem error text on stdout is not a digest.
+rem certutil is called by its full path: MSYS2 puts NSS's unrelated certutil
+rem ahead of System32 on PATH, which hashes nothing (#2236).
 set "actual="
-certutil -hashfile "%~1" SHA256 >"%~2" 2>nul
+"%SystemRoot%\System32\certutil.exe" -hashfile "%~1" SHA256 >"%~2" 2>nul
 if errorlevel 1 goto sha256_done
 for /f "usebackq skip=1 delims=" %%h in ("%~2") do if not defined actual set "actual=%%h"
 if not defined actual goto sha256_done

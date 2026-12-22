@@ -55,3 +55,31 @@ fn empty_or_unrelated_bindings_are_still_reported() {
         assert_eq!(count(line), 1, "{line}");
     }
 }
+
+#[test]
+fn closed_dialog_and_template_exempt_runtime_fill_images() {
+    for body in [
+        r#"<dialog id="view"><img id="view-img" alt=""><button id="close">close</button></dialog>"#,
+        r#"<dialog id="view"><img id="view-img" src="" alt=""></dialog>"#,
+        r#"<dialog id="view"><img id="view-img" srcset="" alt=""></dialog>"#,
+        r#"<template id="row"><img alt=""></template>"#,
+        r#"<template><figure><img src="" alt=""></figure></template>"#,
+        r#"<dialog id="outer"><dialog open><img alt=""></dialog></dialog>"#,
+        r#"<dialog open><dialog id="inner"><img alt=""></dialog></dialog>"#,
+    ] {
+        assert_eq!(count(body), 0, "{body}");
+    }
+}
+
+#[test]
+fn open_dialog_and_placeholder_src_are_still_reported() {
+    for body in [
+        r#"<dialog open><img alt=""></dialog>"#,
+        r#"<dialog open=""><img alt=""></dialog>"#,
+        r#"<dialog open="false"><img alt=""></dialog>"#,
+        r##"<dialog id="view"><img src="#" alt=""></dialog>"##,
+        r#"<dialog id="view"><img alt=""></dialog><img alt="">"#,
+    ] {
+        assert_eq!(count(body), 1, "{body}");
+    }
+}

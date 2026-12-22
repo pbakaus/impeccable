@@ -1,0 +1,41 @@
+name: Docs walk
+# Report-only. The impeccable.style docs name what each page covers. This
+# walks the pages that a change here touches, so a renamed control shows up
+# on the pull request that caused it. Nothing walks unless a page covers a
+# changed path.
+#
+# Only data is fetched: the coverage map and pages, published as
+# https://impeccable.style/docs-walk.json. The walker is scripts/docs-walk.mjs
+# in this repository; it validates that data, runs label walks only (they
+# read files in this checkout and run nothing), and never fails this check.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-walk-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Walk the docs pages this change touches
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          data="$RUNNER_TEMP/docs-walk.json"
+          if ! curl -fsS --proto '=https' --tlsv1.2 --max-time 30 https://impeccable.style/docs-walk.json -o "$data"; then
+            echo "::notice::The docs coverage data is not reachable; skipping."
+            exit 0
+          fi
+          node scripts/docs-walk.mjs --data "$data" --repo impeccable --base "origin/$BASE_REF" --source impeccable=. --ref HEAD --report-only

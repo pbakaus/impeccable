@@ -332,9 +332,10 @@ impl Session {
             ) {
                 Ok(session) => Ok(session),
                 Err(SessionError::NotSignedIn) if state.backend == Backend::Keychain => {
-                    Err(SessionError::CredentialStore(
-                        "Sign-in stored in macOS Keychain could not be read without prompting (IMPECCABLE_NO_KEYCHAIN_PROMPT is set). Run `npx impeccable login` to sign in again.".into(),
-                    ))
+                    Err(SessionError::CredentialStore(format!(
+                        "Sign-in stored in macOS Keychain could not be read without prompting (IMPECCABLE_NO_KEYCHAIN_PROMPT is set). Run `{}` to sign in again.",
+                        crate::next_step::login_command_here()
+                    )))
                 }
                 Err(e) => Err(e),
             };
@@ -396,9 +397,10 @@ impl Session {
             // once to move this Keychain sign-in, never trigger another
             // interactive Keychain dialog.
             if state.keychain_migration_attempted {
-                return Err(SessionError::KeychainMigrationRefused(
-                    "Couldn't move your Impeccable sign-in out of the macOS Keychain on an earlier run, so Impeccable won't ask again. Run `npx impeccable login` to sign in again.".into(),
-                ));
+                return Err(SessionError::KeychainMigrationRefused(format!(
+                    "Couldn't move your Impeccable sign-in out of the macOS Keychain on an earlier run, so Impeccable won't ask again. Run `{}` to sign in again.",
+                    crate::next_step::login_command_here()
+                )));
             }
             // Persist the durable marker under the lifecycle lock BEFORE
             // emitting the notice or calling interactive Keychain so a deny,
@@ -416,7 +418,8 @@ impl Session {
                 Ok(None) => return Err(SessionError::NotSignedIn),
                 Err(e) => {
                     return Err(SessionError::KeychainMigrationRefused(format!(
-                        "Couldn't move your Impeccable sign-in out of the macOS Keychain ({e}). Run `npx impeccable login` to sign in again."
+                        "Couldn't move your Impeccable sign-in out of the macOS Keychain ({e}). Run `{}` to sign in again.",
+                        crate::next_step::login_command_here()
                     )));
                 }
             };
@@ -700,6 +703,7 @@ impl Session {
             && original.signed_in
             && self.state.issuer == original.issuer
             && self.state.login == original.login
+            && self.state.subject == original.subject
             && self.state.signed_out_at == original.signed_out_at
             && self.state.generation >= original.generation
             && self.secret.generation == self.state.generation
@@ -993,9 +997,10 @@ impl Session {
             && crate::store::macos_unsigned_release()
             && crate::store::env_credential_store_override() != Some(Backend::Keychain)
         {
-            return Err(SessionError::CredentialStore(
-                "macOS keychain sign-in cannot be refreshed on an unsigned release build; run `npx impeccable login`".into(),
-            ));
+            return Err(SessionError::CredentialStore(format!(
+                "macOS keychain sign-in cannot be refreshed on an unsigned release build; run `{}`",
+                crate::next_step::login_command_here()
+            )));
         }
         let secret = if noninteractive {
             self.store
@@ -1032,16 +1037,26 @@ impl Session {
             &state.scopes,
         ) {
             Ok(tokens) => {
+                if let (Some(prev), Some(next)) = (state.subject.as_deref(), tokens.subject.as_deref()) {
+                    if prev != next {
+                        return Err(SessionError::Api(ApiError::Network(
+                            "the account service sent a different account subject on refresh".into(),
+                        )));
+                    }
+                }
                 // A renewal that drops `taste:read` takes the cached rules with
                 // it, under this lock and before the grant is saved: a crash in
                 // between costs a refetch, never rules nothing would refresh.
                 if !tokens.taste {
                     self.store.clear_taste(lock);
                 }
+                let had_subject = state.subject.is_some();
                 let generation = state.generation + 1;
+                let subject = state.subject.clone().or(tokens.subject);
                 let next_state = State {
                     taste: tokens.taste,
                     scopes: tokens.scopes.unwrap_or_else(|| state.scopes.clone()),
+                    subject,
                     generation,
                     ..state
                 };
@@ -1061,11 +1076,16 @@ impl Session {
                     Backend::Keychain if noninteractive => SessionError::CredentialStore(e),
                     _ => SessionError::Local(e),
                 })?;
+                if !had_subject {
+                    if let Some(sub) = next_state.subject.as_deref() {
+                        crate::uploads::clear_unless_same_subject(self.account(), None, Some(sub));
+                    }
+                }
                 self.state = next_state;
                 self.secret = next_secret;
                 Ok(())
             }
-            Err(ApiError::Status { status: 400, code })
+            Err(ApiError::Status { status: 400, code, .. })
                 if code.as_deref() == Some("invalid_grant") =>
             {
                 // The service already ended this grant; write the tombstone and
@@ -1129,17 +1149,42 @@ impl Session {
         path: &str,
         by: std::time::Instant,
     ) -> Result<serde_json::Value, SessionError> {
+        self.get_by_with(path, by, &[])
+    }
+
+    /// [`Session::get_by`] with extra request headers. Refuses paths outside
+    /// the session's issuer origin before attaching a bearer token.
+    pub fn get_by_with(
+        &mut self,
+        path: &str,
+        by: std::time::Instant,
+        headers: &[(&str, &str)],
+    ) -> Result<serde_json::Value, SessionError> {
+        if !path.starts_with('/') || path.starts_with("//") || self.state.issuer != self.account().issuer {
+            return Err(SessionError::Local(
+                "refused a request outside the account service".into(),
+            ));
+        }
         let url = format!("{}{path}", self.account().issuer);
         let fresh = self.secret.access_expires_at > now() + SKEW_SECS;
         if !fresh {
             self.renew_by(by)?;
         }
         let read = |s: &Session, renewed: bool| {
+            if s.state.issuer != s.account().issuer {
+                return Err(ApiError::Network(
+                    "refused a request outside the account service".into(),
+                ));
+            }
             let token = Some(s.secret.access_token.as_str());
             if renewed {
-                Client::with_deadline(s.account(), left(by)).get_json(&url, token)
+                let rem = left(by);
+                if rem.is_zero() {
+                    return Err(ApiError::Network("the account service took too long to answer".into()));
+                }
+                Client::with_deadline(s.account(), rem).get_json_with(&url, token, headers)
             } else {
-                s.client.get_json(&url, token)
+                s.client.get_json_with(&url, token, headers)
             }
         };
         match read(self, !fresh) {
@@ -1253,6 +1298,7 @@ mod upload_refresh_tests {
             token_endpoint: format!("{}/oauth/token", account.issuer),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -1304,12 +1350,23 @@ pub(crate) fn renew_for_upload(
     budget: std::time::Duration,
     verb: &str,
 ) -> Option<Session> {
+    renew_for_upload_env(&io.env, account, started, budget, verb)
+}
+
+/// [`renew_for_upload`] for callers that hold only the process environment.
+pub(crate) fn renew_for_upload_env(
+    env: &std::collections::HashMap<String, String>,
+    account: &Account,
+    started: std::time::Instant,
+    budget: std::time::Duration,
+    verb: &str,
+) -> Option<Session> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(std::env::current_exe().ok()?);
     command
         .arg(verb)
         .env_clear()
-        .envs(&io.env)
+        .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -1399,6 +1456,7 @@ mod review_regressions {
             token_endpoint: format!("{}/oauth/token", account.issuer),
             revocation_endpoint: None,
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed: false,
             pending_file_cleanup: false,
@@ -1730,6 +1788,7 @@ mod migration_tests {
             token_endpoint: "https://api.example.test/oauth/token".into(),
             revocation_endpoint: Some("https://api.example.test/oauth/revoke".into()),
             login: 1,
+            subject: None,
             signed_out_at: 0,
             file_until_signed,
             pending_file_cleanup: false,
@@ -1854,7 +1913,7 @@ mod migration_tests {
 
     #[test]
     fn interactive_move_fails_fast_on_keychain_error_and_mismatched_generation() {
-        // 1. Keychain read error (denied/locked/missing) fails fast and names `npx impeccable login`.
+        // 1. Keychain read error (denied/locked/missing) fails fast and names the login command.
         let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 2);
         let mut ops = FakeOps::new(Some(secret));
         ops.keychain_read_err = Some("the keychain prompt was declined".into());
@@ -1868,7 +1927,7 @@ mod migration_tests {
         .err()
         .unwrap();
         assert!(
-            matches!(&err, SessionError::KeychainMigrationRefused(msg) if msg.contains("npx impeccable login")),
+            matches!(&err, SessionError::KeychainMigrationRefused(msg) if msg.contains(&crate::next_step::login_command_here())),
             "{err:?}"
         );
         assert_eq!(ops.stderr, vec![MOVE_TO_FILE_NOTICE]);
@@ -2301,7 +2360,7 @@ mod migration_tests {
                 .err()
                 .unwrap();
                 assert!(
-                    matches!(&err, SessionError::KeychainMigrationRefused(msg) if msg.contains("npx impeccable login")),
+                    matches!(&err, SessionError::KeychainMigrationRefused(msg) if msg.contains(&crate::next_step::login_command_here())),
                     "{label} attempt {attempt}: unexpected error {err:?}"
                 );
             }
@@ -2442,7 +2501,7 @@ mod migration_tests {
             &mut ops,
         )
         .unwrap_err();
-        assert!(err.contains("npx impeccable login"), "{err}");
+        assert!(err.contains(&crate::next_step::login_command_here()), "{err}");
         assert_eq!(ops.interactive_reads, 1);
         assert!(store.recorded_state().unwrap().keychain_migration_attempted);
         assert_eq!(

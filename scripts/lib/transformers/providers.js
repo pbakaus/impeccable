@@ -8,6 +8,8 @@
  *   (default 'skills'; Muse uses 'custom-skills')
  * - hooksManifestDir: optional dot-directory the hook manifest is written
  *   under when the harness reads it from outside configDir (Antigravity)
+ * - agentsDir: optional dot-directory native agent files are written under
+ *   when the harness reads them from outside configDir (Codex: `.codex/agents/`)
  * - displayName: human-readable name for log output (e.g. 'Claude Code')
  * - providerTags: markdown block tags kept for this target (e.g. <codex>...</codex>)
  * - frontmatterFields: which optional fields to emit beyond name + description
@@ -64,11 +66,15 @@ export const PROVIDERS = {
     // DeepSeek Harness reads the Agent Skills spec subset (`name`,
     // `description`, `license`, `compatibility`, `metadata`) plus
     // `user-invocable` and `disable-model-invocation`; unknown keys are
-    // silently ignored. No hook surface (hooks are in-process plugins, not
-    // on-disk manifests) and no native subagent file format, so no
-    // emitHooks / agentFormat. Global skills live at ~/.dsh/skills
-    // ($DSH_HOME/skills when set), matching the engine's home override.
+    // silently ignored. Hooks are in-process plugins, not on-disk manifests,
+    // so there is no emitHooks: the design hook ships as a DSH plugin bundle
+    // (skill/dsh-plugin/) inside the skill payload instead. The user installs
+    // it once from Plugins → Add plugin; the README in that folder
+    // names the path. No native subagent file format, so no agentFormat.
+    // Global skills live at ~/.dsh/skills ($DSH_HOME/skills when set),
+    // matching the engine's home override.
     frontmatterFields: ['user-invocable', 'license', 'compatibility', 'metadata'],
+    pluginPayload: { source: 'dsh-plugin', dest: 'skills/impeccable/dsh-plugin' },
   },
   codex: {
     provider: 'codex',
@@ -80,9 +86,9 @@ export const PROVIDERS = {
     // available to Impeccable's updater under the spec-defined metadata map.
     versionInMetadata: true,
     writeOpenAIMetadata: true,
-    // No agentFormat: the Codex subagent ships nested inside the skill's own
-    // agents/ folder (see CODEX_SKILL_PROVIDERS in factory.js), which Codex
-    // auto-discovers on install. No top-level .codex/agents/ sidecar is emitted.
+    // Standalone Codex roles (`.codex/agents/*.toml`) are emitted by the
+    // `agents` provider below so their `{{scripts_path}}` and `{{reference_path}}`
+    // point at `.agents/skills/impeccable/`, where Codex installs skills.
     emitHooks: 'codex',
     // Codex discovers project-local hooks at `.codex/hooks.json`.
     hooksManifestRel: 'hooks.json',
@@ -96,6 +102,12 @@ export const PROVIDERS = {
     frontmatterFields: [],
     versionInMetadata: true,
     writeOpenAIMetadata: true,
+    // Codex loads skills from `.agents/skills/` but only discovers subagent
+    // roles from `.codex/agents/*.toml` (project) or `$CODEX_HOME/agents/*.toml`
+    // (user, default `~/.codex/agents/`). Emit them under `.codex/agents/`
+    // while keeping skill paths anchored to `.agents/skills/`.
+    agentFormat: 'codex-toml',
+    agentsDir: '.codex',
   },
   github: {
     provider: 'github',
@@ -132,7 +144,10 @@ export const PROVIDERS = {
     providerTags: ['pi'],
     configDir: '.pi',
     displayName: 'Pi',
+    // The design hook ships as an extension (skill/pi-extension/) under
+    // .pi/extensions/, since Pi hooks are in-process extension handlers.
     frontmatterFields: ['license', 'compatibility', 'metadata', 'allowed-tools'],
+    pluginPayload: { source: 'pi-extension', dest: 'extensions/impeccable-design-hook' },
   },
   omp: {
     provider: 'omp',

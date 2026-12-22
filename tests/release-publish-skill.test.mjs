@@ -10,7 +10,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkRecorded, patchArchives, signWithKey, verifyEnvelope } from '../scripts/release-publish-skill.mjs';
+import {
+  NPM_NOT_PUBLISHED,
+  checkRecorded,
+  npmVersionPublished,
+  patchArchives,
+  signWithKey,
+  verifyEnvelope,
+  waitForNpmBetaTag,
+} from '../scripts/release-publish-skill.mjs';
 import { createProviderZip } from '../scripts/lib/zip.js';
 import { readZipEntry } from '../scripts/lib/archive-patch.mjs';
 import { publicKeyHex } from '../scripts/sign-bundle.mjs';
@@ -69,5 +77,101 @@ describe('release publish-skill steps', () => {
     const zip = path.join(tmp, 'other.zip');
     fs.writeFileSync(zip, 'x');
     assert.throws(() => signWithKey(zip, '4.14.0', privateKey.export({ format: 'pem', type: 'pkcs8' }), {}), /not in the trusted bundle keyring/);
+  });
+
+  it('probes impeccable@<version> on the dynamic per-version route without following redirects', async () => {
+    assert.equal(NPM_NOT_PUBLISHED, 2);
+    const seen = [];
+    const okFetch = async (url, init) => {
+      seen.push({ url, init });
+      return { ok: true, status: 200, json: async () => ({ name: 'impeccable', version: '4.14.0' }) };
+    };
+    assert.equal(await npmVersionPublished('4.14.0', { fetchImpl: okFetch }), true);
+    assert.equal(seen[0].url, 'https://registry.npmjs.org/impeccable/4.14.0');
+    assert.equal(seen[0].init.redirect, 'error');
+
+    const missFetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
+    assert.equal(await npmVersionPublished('4.14.0', { fetchImpl: missFetch }), false);
+
+    const wrongFetch = async () => ({ ok: true, status: 200, json: async () => ({ name: 'other', version: '4.14.0' }) });
+    await assert.rejects(() => npmVersionPublished('4.14.0', { fetchImpl: wrongFetch }), /unexpected registry payload/);
+
+    const errFetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
+    await assert.rejects(() => npmVersionPublished('4.14.0', { fetchImpl: errFetch }), /HTTP 503/);
+  });
+
+  it('polls cache-busted dist-tags until beta and versions[version] match, and fails closed on bad tags or stalled responses', async () => {
+    let nowMs = 1_000;
+    const urls = [];
+    const responses = [
+      { ok: true, status: 200, json: async () => ({ name: 'impeccable', 'dist-tags': { latest: '4.13.9', beta: '4.13.9' }, versions: {} }) },
+      { ok: true, status: 200, json: async () => ({ name: 'impeccable', 'dist-tags': { latest: '4.13.9', beta: '4.14.0' }, versions: {} }) },
+      { ok: true, status: 200, json: async () => ({ name: 'impeccable', 'dist-tags': { latest: '4.13.9', beta: '4.14.0' }, versions: { '4.14.0': { version: '4.14.0' } } }) },
+    ];
+    const r = await waitForNpmBetaTag('4.14.0', {
+      fetchImpl: async (url, init) => {
+        urls.push(url);
+        assert.equal(init.redirect, 'error');
+        assert.ok(init.signal instanceof AbortSignal);
+        return responses.shift();
+      },
+      now: () => nowMs,
+      sleep: async (ms) => { nowMs += ms; },
+      intervalMs: 5_000,
+      timeoutMs: 30_000,
+      log: () => {},
+    });
+    assert.deepEqual(r, { beta: '4.14.0', latest: '4.13.9' });
+    assert.equal(urls.length, 3);
+    assert.notEqual(urls[0], urls[1]);
+    assert.match(urls[0], /^https:\/\/registry\.npmjs\.org\/impeccable\?t=/);
+
+    await assert.rejects(
+      () => waitForNpmBetaTag('4.14.0', {
+        fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ name: 'impeccable', 'dist-tags': { latest: '4.14.0', beta: '4.14.0' }, versions: { '4.14.0': { version: '4.14.0' } } }) }),
+        now: () => 0,
+        sleep: async () => {},
+        log: () => {},
+      }),
+      /npm latest moved to 4\.14\.0/,
+    );
+
+    await assert.rejects(
+      () => waitForNpmBetaTag('4.14.0', {
+        fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ name: 'impeccable', 'dist-tags': { beta: ['4.14.0'], latest: '4.13.9' }, versions: {} }) }),
+        now: () => 0,
+        sleep: async () => {},
+        log: () => {},
+      }),
+      /invalid beta/,
+    );
+
+    await assert.rejects(
+      () => waitForNpmBetaTag('4.14.0', {
+        fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ name: 'impeccable', 'dist-tags': { beta: '4.14.0' }, versions: {} }) }),
+        now: () => 0,
+        sleep: async () => {},
+        log: () => {},
+      }),
+      /invalid latest/,
+    );
+
+    // Stalled response body aborts within the remaining deadline.
+    const start = Date.now();
+    await assert.rejects(
+      () => waitForNpmBetaTag('4.14.0', {
+        fetchImpl: async (_url, init) => ({
+          ok: true,
+          status: 200,
+          json: () => new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+          }),
+        }),
+        timeoutMs: 40,
+        intervalMs: 10,
+        log: () => {},
+      }),
+    );
+    assert.ok(Date.now() - start < 1_000, 'stalled body read should abort promptly on deadline');
   });
 });

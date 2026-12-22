@@ -87,6 +87,9 @@ pub struct Ctx {
     pub product_path: Option<String>,
     pub has_design: bool,
     pub design: Option<String>,
+    /// Original raw bytes from the local `DESIGN.md` read so sidecar
+    /// fingerprints reuse the exact same read (and preserve non-UTF-8 bytes).
+    pub design_bytes: Option<Vec<u8>>,
     pub design_path: Option<String>,
     /// True when `design` came from the signed-in Impeccable account rather than
     /// a local repository file (`design_path` stays `None`).
@@ -105,6 +108,10 @@ pub struct Ctx {
     pub platform: Option<String>,
     /// PRODUCT.md's `## Platform` as declared.
     pub declared_platform: Option<String>,
+    /// With no declared platform, the native platform the project's markers
+    /// (an iOS Xcode project, an Android app manifest, Flutter, React Native)
+    /// point to, and those markers. `platform` follows it.
+    pub inferred_platform: Option<(String, Vec<&'static str>)>,
     pub project_root: String,
     pub repo_root: String,
     pub is_monorepo: bool,
@@ -170,7 +177,10 @@ pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
     let resolved = resolve_context(cwd, options, env);
     let abs_cwd = jsp::resolve(cwd, &[]);
     let product = resolved.product_path.as_deref().and_then(safe_read);
-    let local_design = resolved.design_path.as_deref().and_then(safe_read);
+    let design_bytes = resolved.design_path.as_deref().and_then(|p| std::fs::read(p).ok());
+    let local_design = design_bytes
+        .as_deref()
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
     let mut design_from_account = false;
     let design = match local_design {
         Some(d) => Some(d),
@@ -194,10 +204,16 @@ pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
         None => None,
     };
     let declared_platform = extract_platform(product.as_deref());
+    let native_evidence = crate::staleness::infer_native_platform(&resolved.project_root);
+    let inferred_platform = match (&declared_platform, &native_evidence) {
+        (None, Some((p, reasons))) => Some((p.to_string(), reasons.clone())),
+        _ => None,
+    };
+    let source_platform = declared_platform.clone().or_else(|| inferred_platform.as_ref().map(|(p, _)| p.clone()));
     let target = if has_target_option(options) { options.target_path.as_deref() } else { None };
-    let web_target = matches!(declared_platform.as_deref(), Some("ios" | "android" | "adaptive"))
+    let web_target = matches!(source_platform.as_deref(), Some("ios" | "android" | "adaptive"))
         && target.is_some_and(|t| is_web_target(&jsp::resolve(&abs_cwd, &[t]), &resolved.repo_root));
-    let platform = if web_target { Some("web".to_string()) } else { declared_platform.clone() };
+    let platform = if web_target { Some("web".to_string()) } else { source_platform };
     let sr = resolve_surface_brief(&resolved.project_root, target);
     let brief = sr.brief.clone();
     Ctx {
@@ -230,14 +246,18 @@ pub fn load_context(cwd: &str, options: &TargetOptions, env: &Env) -> Ctx {
                 related_targets: b.related_targets.clone(),
             })
             .collect(),
-        has_visual_implementation: has_visual_implementation(&resolved.project_root),
+        // A native app's screens are its visual implementation, even though
+        // none of it is HTML or CSS.
+        has_visual_implementation: native_evidence.is_some() || has_visual_implementation(&resolved.project_root),
         platform,
         declared_platform,
+        inferred_platform,
         project_root: resolved.project_root,
         repo_root: resolved.repo_root,
         is_monorepo: resolved.is_monorepo,
         product,
         design,
+        design_bytes,
     }
 }
 
@@ -717,12 +737,12 @@ static FLUTTER_PUBSPEC_RE: Lazy<Regex> =
 
 /// A pubspec that depends on the Flutter SDK or carries a `flutter:` section.
 /// A pure Dart package (models, CLI, API client) has neither.
-fn is_flutter_pubspec(body: &str) -> bool {
+pub(crate) fn is_flutter_pubspec(body: &str) -> bool {
     FLUTTER_PUBSPEC_RE.is_match(body)
 }
 
 /// Whether a package.json depends on a UI framework.
-fn has_ui_dependency(pkg: &Value) -> bool {
+pub(crate) fn has_ui_dependency(pkg: &Value) -> bool {
     ["dependencies", "devDependencies", "peerDependencies"]
         .iter()
         .filter_map(|f| pkg.get(*f).and_then(|v| v.as_object()))

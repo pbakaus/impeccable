@@ -92,7 +92,7 @@ resolution; those frozen vectors are not regenerated.
      Compatibility:
        impeccable skills <command>       Legacy namespace; still supported.
      ```
-  2. `--version` / `-v` → `console.log(pkg.version)` read from `<cli/bin>/../../package.json`; `exit 0`. The binary run directly (the skill launcher's path) prints the installed skill's `SKILL.md` frontmatter version instead (skill dir from `IMPECCABLE_SKILL_DIR`, else the binary's path), else `<engine version>+engine`.
+  2. `--version` / `-v` → one line, `impeccable <release> (engine <engine>)`, `exit 0`, the same on every path. The npm shim answers it without a binary: `<release>` is `version` from `<cli/bin>/../../package.json` and `<engine>` the engine it pins (its `optionalDependencies` range). The binary run directly (the skill launcher's path) prints its own engine version, and as `<release>` the `IMPECCABLE_CLI_VERSION` the shim exported, else the installed skill's `SKILL.md` frontmatter version (skill dir from `IMPECCABLE_SKILL_DIR`, else the binary's path). With neither it prints `impeccable (engine <engine>)`, never a guessed release. A script that wants the number takes the first `X.Y.Z` on the line: the release when there is one, the engine otherwise.
   3. `detect` → `process.argv = [argv0, argv1, ...args.slice(1)]`; dynamic-import `../engine/detect-antipatterns.mjs`, `await detectCli()`.
   4. `ignores` or `ignore` → `./commands/ignores.mjs` `run(args.slice(1))`.
   5. `skills` → `./commands/skills.mjs` `run(args.slice(1))` (legacy namespace).
@@ -125,11 +125,12 @@ resolution; those frozen vectors are not regenerated.
 |---|---|
 | `--json` | JSON output to **stdout** |
 | `--quiet` | text mode prints only summary line(s) to stderr |
-| `--changed` | Rust engine only. The targets are the UI files git reports as changed under cwd (see **Changed files** below), scanned exactly as if each had been passed as a file argument, `--json` and every other output flag included. Stdin is never read under `--changed`. With a positional target or `--cdp` (checked after `--help` and `--list-rules`) → `stderr> Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n`, `exit 1`; with `--list-rules` → the `--list-rules` scan error, `exit 1`. Outside a git work tree (or when git cannot run) → `stderr> Error: --changed reads the changed files from git, and this directory is not inside a git work tree. Pass the files or directories to scan instead.\n`, `exit 1` (an operational failure, so automation never reads it as findings), nothing scanned. No changed UI files → a clean scan: `--json` prints `[]`, text mode prints `stderr> No changed UI files to scan.\n` (nothing under `--quiet` / `--github`), `exit 0`. A `--changed` run never counts as a whole-directory scan for the uploads a full scan feeds. |
-| `--github` | GitHub Actions workflow commands to **stdout**, one per finding (`::warning` / `::notice` / `::error file=…,line=…,title=…::[id] snippet%0Adescription`). Paths are relative to `GITHUB_WORKSPACE` when set, else cwd. `line` is omitted when the finding has no line (`0` / NaN). Like `--json` it skips the text-mode notes (purple, scan and regex-only notes), the directory framework note and its port probe, and the >50-files prompt; an attached (`--cdp`) scan's capture notes go to stderr, as under `--json`. Combined with `--json` → `stderr> Error: --github cannot be used with --json\n`, `exit 1`. Combined with `--list-rules` (with or without `--json`) → `stderr> Error: --github annotates scan findings and cannot be used with --list-rules\n`, `exit 1`. Combined with `--sarif` is rejected on the `--sarif` row. Evaluated after `--help` (so `--github --help` prints usage). Exit codes are unchanged |
-| `--sarif` | One SARIF 2.1.0 log to **stdout** (`$schema`, `version`, one `runs[0]`). `tool.driver` is `{name: "impeccable", version: <engine version>, informationUri: "https://impeccable.style", rules}`. `rules` lists every rule that produced a result, in `--list-rules` catalog order (the same `--scope` / `--no-advisory` filter), each `{id, name, shortDescription: {text: name}, help: {text: description}, properties: {category}}`. One `results` entry per finding, in scan order: `ruleId` is the antipattern id, `ruleIndex` indexes that rule, `level` is `error` / `warning` / `note` (`advisory` → `note`, the same split as `--github`'s `::error` / `::warning` / `::notice`), `message.text` is the snippet and the description separated by a newline (either alone when the other is empty). `physicalLocation.artifactLocation.uri` is the finding path relative to `GITHUB_WORKSPACE` when that is a prefix, else cwd (the same path as `--github`); characters that are not legal in a URI path are percent-encoded. URL targets are copied as-is and omit `uriBaseId`. A path that is still absolute (outside both bases) becomes a `file://` URI and omits `uriBaseId`. Other paths set `uriBaseId` to `%SRCROOT%`. `region.startLine` is omitted when the line is `0`, non-finite, or below 1. `partialFingerprints.primaryLocationLineHash` is not computed; `github/codeql-action/upload-sarif` fills it. `runs[0].invocations` is one entry whose `executionSuccessful` is `false` when any target could not be scanned (exit 1), with one `toolExecutionNotifications` entry (`level: error`) saying the results are partial; otherwise `true` with no notifications. A clean scan still writes the log with `results: []` (and `rules: []`) so code scanning can close alerts. Like `--json` it skips the text-mode notes, the directory framework note and its port probe, and the >50-files prompt; an attached scan's capture notes go to stderr. Combined with `--json` → `stderr> Error: --sarif cannot be used with --json\n`, `exit 1`. Combined with `--github` → `stderr> Error: --sarif cannot be used with --github\n`, `exit 1`. Combined with `--list-rules` (with or without `--json`) → `stderr> Error: --sarif writes a SARIF log of scan findings and cannot be used with --list-rules\n`, `exit 1` (`--github` is reported first when both are set). Combined with `--before` or `--kept` it is rejected by the wiring check (see **Wiring check**). Evaluated after `--help` (so `--sarif --help` prints usage). Exit codes are unchanged |
+| `--changed` | Rust engine only. The targets are the UI files git reports as changed under cwd (see **Changed files** below), scanned exactly as if each had been passed as a file argument, `--json` and every other output flag included. Stdin is never read under `--changed`. With a positional target or `--cdp` (checked after `--help` and `--list-rules`) → `stderr> Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n`, `exit 1`; with `--list-rules` → the `--list-rules` scan error, `exit 1`. Outside a git work tree (or when git cannot run) → `stderr> Error: --changed reads the changed files from git, and this directory is not inside a git work tree. Pass the files or directories to scan instead.\n`, `exit 1` (an operational failure, so automation never reads it as findings), nothing scanned. No changed UI files → a clean scan: `--json` and `--gitlab` print `[]`, text mode prints `stderr> No changed UI files to scan.\n` (nothing under `--quiet` / `--github` / `--gitlab`), `exit 0`. A `--changed` run never counts as a whole-directory scan for the uploads a full scan feeds. |
+| `--github` | GitHub Actions workflow commands to **stdout**, one per finding (`::warning` / `::notice` / `::error file=…,line=…,title=…::[id] snippet%0Adescription`). Paths are relative to `GITHUB_WORKSPACE` when set, else cwd. `line` is omitted when the finding has no line (`0` / NaN). Like `--json` it skips the text-mode notes (purple, scan and regex-only notes), the directory framework note and its port probe, and the >50-files prompt; an attached (`--cdp`) scan's capture notes go to stderr, as under `--json`. Combined with `--json` → `stderr> Error: --github cannot be used with --json\n`, `exit 1`. Combined with `--list-rules` (with or without `--json`) → `stderr> Error: --github annotates scan findings and cannot be used with --list-rules\n`, `exit 1`. Combined with `--sarif` or `--gitlab` is rejected on those rows. Evaluated after `--help` (so `--github --help` prints usage). Exit codes are unchanged |
+| `--sarif` | One SARIF 2.1.0 log to **stdout** (`$schema`, `version`, one `runs[0]`). `tool.driver` is `{name: "impeccable", version: <engine version>, informationUri: "https://impeccable.style", rules}`. `rules` lists every rule that produced a result, in `--list-rules` catalog order (the same `--scope` / `--no-advisory` filter), each `{id, name, shortDescription: {text: name}, help: {text: description}, properties: {category}}`. One `results` entry per finding, in scan order: `ruleId` is the antipattern id, `ruleIndex` indexes that rule, `level` is `error` / `warning` / `note` (`advisory` → `note`, the same split as `--github`'s `::error` / `::warning` / `::notice`), `message.text` is the snippet and the description separated by a newline (either alone when the other is empty). `physicalLocation.artifactLocation.uri` is the finding path relative to `GITHUB_WORKSPACE` when that is a prefix, else cwd (the same path as `--github`); characters that are not legal in a URI path are percent-encoded. URL targets are copied as-is and omit `uriBaseId`. A path that is still absolute (outside both bases) becomes a `file://` URI and omits `uriBaseId`. Other paths set `uriBaseId` to `%SRCROOT%`. `region.startLine` is omitted when the line is `0`, non-finite, or below 1. `partialFingerprints.primaryLocationLineHash` is not computed; `github/codeql-action/upload-sarif` fills it. `runs[0].invocations` is one entry whose `executionSuccessful` is `false` when any target could not be scanned (exit 1), with one `toolExecutionNotifications` entry (`level: error`) saying the results are partial; otherwise `true` with no notifications. A clean scan still writes the log with `results: []` (and `rules: []`) so code scanning can close alerts. Like `--json` it skips the text-mode notes, the directory framework note and its port probe, and the >50-files prompt; an attached scan's capture notes go to stderr. Combined with `--json` → `stderr> Error: --sarif cannot be used with --json\n`, `exit 1`. Combined with `--github` → `stderr> Error: --sarif cannot be used with --github\n`, `exit 1`. Combined with `--gitlab` is rejected on the `--gitlab` row. Combined with `--list-rules` (with or without `--json`) → `stderr> Error: --sarif writes a SARIF log of scan findings and cannot be used with --list-rules\n`, `exit 1` (`--github` is reported first when both are set). Combined with `--before` or `--kept` it is rejected by the wiring check (see **Wiring check**). Evaluated after `--help` (so `--sarif --help` prints usage). Exit codes are unchanged |
+| `--gitlab` | One GitLab Code Quality report to **stdout**: a pretty-printed JSON array, one object per finding, in scan order. Each object is `{description, check_name, fingerprint, severity, location}`. `description` is `<antipattern>: <description> (<snippet>)`; a missing description or snippet is left out, and an empty rule id is `impeccable`, so the string is never empty. `check_name` is the antipattern id. `fingerprint` is the first 32 hex characters of SHA-256 over the length-prefixed rule id, the repo-relative path and the snippet with its whitespace collapsed (the same identity `crates/account/src/health.rs` uses, so a finding that only moves lines keeps its fingerprint and a different snippet does not). GitLab folds issues with one fingerprint into one, so when a report holds several copies of the same rule id, path and collapsed snippet, copy 2 and later (numbered in scan order) add the copy number as a fourth part; the first copy keeps the plain fingerprint. `severity` is `info` for an advisory; a primary finding is `major`, or the catalog severity when the rule carries one (`error` → `major`, `warning` → `minor`). A rule with no catalog severity stays `major` even though the finding's own severity defaults to `warning`. `location` is `{path, lines: {begin}}`. `path` is the finding's file relative to `CI_PROJECT_DIR` when that is a prefix, else cwd, with `/` separators (the same path `--github` writes, with `CI_PROJECT_DIR` in place of `GITHUB_WORKSPACE`); a URL or a `--cdp` page URL is copied as-is; an empty file is `.`. `lines.begin` is the finding's line, or `1` when the line is `0`, non-finite or below 1. A clean scan writes `[]`, which is what lets a merge request resolve findings that were fixed; a scan with an operational failure writes nothing, with or without findings, so a scan that did not run (#1713) or ran only in part cannot resolve them: GitLab collects `artifacts:reports` from a failed job too. Like `--json` it skips the text-mode notes, the directory framework note and its port probe, and the >50-files prompt; an attached scan's capture notes go to stderr. `--quiet` still writes the report and prints no summary. Combined with `--json` → `stderr> Error: --gitlab cannot be used with --json\n`, `exit 1`. Combined with `--github` → `stderr> Error: --gitlab cannot be used with --github\n`, `exit 1`. Combined with `--sarif` → `stderr> Error: --gitlab cannot be used with --sarif\n`, `exit 1`. Combined with `--list-rules` (with or without `--json`) → `stderr> Error: --gitlab writes a Code Quality report of scan findings and cannot be used with --list-rules\n`, `exit 1` (`--github` is reported first when it is also set, then `--sarif`). Combined with `--before` or `--kept` it is rejected by the wiring check (see **Wiring check**). Evaluated after `--help` (so `--gitlab --help` prints usage). Exit codes are unchanged |
 | `--quiet` | text mode prints only summary line(s) to stderr; under `--list-rules` it instead prints one rule id per line to **stdout** |
-| `--list-rules` | print every registered rule (`all_antipatterns()`: the built-ins plus any installed rule pack) and **exit 0** without scanning. Catalog goes to **stdout**. `--json` pretty-prints an array of `{id,name,category,severity,scopes,description}` (plus `advisory: true` on advisory rules). `--quiet` prints one rule id per line. `--scope` and `--no-advisory` filter the catalog the same way they filter a scan; config ignores (`ignoreRules`) are not applied, so the catalog lists rules a project has switched off. `--github` or `--sarif` with it is rejected (see those rows). A positional target or `--cdp` with it → `stderr> Error: --list-rules prints the rule catalog and takes no file, URL, or --cdp scan\n`, `exit 1`. Evaluated after `--help` (so `--list-rules --help` prints usage) |
+| `--list-rules` | print every registered rule (`all_antipatterns()`: the built-ins plus any installed rule pack) and **exit 0** without scanning. Catalog goes to **stdout**. `--json` pretty-prints an array of `{id,name,category,severity,scopes,description}` (plus `advisory: true` on advisory rules). `--quiet` prints one rule id per line. `--scope` and `--no-advisory` filter the catalog the same way they filter a scan; config ignores (`ignoreRules`) are not applied, so the catalog lists rules a project has switched off. `--github`, `--sarif` or `--gitlab` with it is rejected (see those rows). A positional target or `--cdp` with it → `stderr> Error: --list-rules prints the rule catalog and takes no file, URL, or --cdp scan\n`, `exit 1`. Evaluated after `--help` (so `--list-rules --help` prints usage) |
 | `--help` | print usage (stdout) and `exit 0` — evaluated *after* scope/viewport parsing (so a bad `--scope` still errors first) |
 | `--no-advisory` | drop findings with `advisory === true` before output/exit-code |
 | `--no-consent-hiding` | URL scans only (Rust engine): leave known consent managers' banners, and a site's own cookie notices, on the page instead of hiding them before the scan (see **Consent banners** under URL scans). No effect on file scans |
@@ -142,11 +143,12 @@ resolution; those frozen vectors are not regenerated.
 | `--no-design-system` | `designSystemEnabled = configEnabled && !flag && detectionConfig.designSystem?.enabled !== false` |
 | `--scope <v>` / `--scope=<v>` | comma-split, trimmed, filtered; repeated occurrences accumulate; the flag+value are spliced out of `args`. Value missing or starting with `--` → `stderr> Error: --scope requires a value. Valid scopes: ${[...RULE_SCOPES].join(', ')}\n`, `exit 1`. Unknown → `stderr> Error: unknown --scope value(s): ${unknown.join(', ')}. Valid scopes: ...\n`, `exit 1`. `RULE_SCOPES` = union of rules' `scopes` = `type`, `layout` (in insertion order: `type` first from `overused-font`, then `layout` from `nested-cards`). |
 | `--viewport <WxH>` / `--viewport=WxH` | regex `/^(\d{2,5})x(\d{2,5})$/i`; failure → `stderr> Error: --viewport requires a WxH value, e.g. --viewport 390x844\n`, `exit 1`. Sets `baseScanOptions.viewport = {width,height}` (browser scans only). Spliced out. |
+| `--element <sel>` / `--element=<sel>` | Rust engine only. Measure one rendered element on a single URL (or local HTML file) target or an attached `--cdp` page without running the full rule scan. Returns target size (root box in CSS pixels plus visible active interactive children with `24px`/`44px` pass flags), contrast (each visible text run's WCAG 2.1 ratio, foreground/background hex, font size/weight, and AA pass flag), and focus indicators (real `:focus-visible` and `:focus` computed style diffs via CDP `CSS.forcePseudoState`, restored cleanly afterward). Missing or blank selector → `stderr> Error: --element requires a CSS selector, e.g. --element ".hero button"\n`, `exit 1`. Combined with `--before`, `--kept`, `--list-rules`, `--github`, `--sarif`, `--gitlab`, `--changed`, `--fix`, `--write`, `--rule`, or `--report-unused-ignores` → `stderr> Error: --element cannot be combined with ...\n`, `exit 1`. Requires either `--cdp` (with no positional targets) or exactly one URL / local file target (`stderr> Error: --element requires exactly one URL (or local HTML file) target, or --cdp\n`, `exit 1`). Outputs formatted text or `--json` to **stdout**; exit `0` when measured, `1` on invalid arguments, missing selector match, or operational error. |
 | `--cdp <v>` / `--cdp=<v>` | Rust engine only. Scan a page of a running Chromium-based app through its DevTools endpoint instead of any target (see **Attached pages** below). Spliced out with its value (the last one given wins). Value missing (end of args, or the next arg starts with `--`) → `stderr> Error: --cdp requires a DevTools port or URL, e.g. --cdp 9222 or --cdp ws://127.0.0.1:9222/devtools/browser/<id>\n`, `exit 1`. Accepted values: a port (`9222`, host `127.0.0.1`), `host:port`, `[v6]:port`, `http://host:port[/]`, `ws://host:port[/]`, `ws://host:port/devtools/browser/<id>`, `ws://host:port/devtools/page/<id>` (that page is the target). A host that is not `localhost` or a loopback address → `stderr> Error: --cdp only attaches to a DevTools port on this machine (127.0.0.1, localhost or [::1]), not <host>\n`; a port outside 1 to 65535 → `stderr> Error: --cdp port must be between 1 and 65535; got <v>\n`; another scheme → `stderr> Error: --cdp takes a port, host:port, http:// or ws:// URL; got <v>\n`; another path → `stderr> Error: --cdp expects a DevTools port or a ws://.../devtools/browser/<id> or .../devtools/page/<id> URL; got <v>\n`; each `exit 1`. With `--viewport` → `stderr> Error: --viewport does not apply with --cdp: the attached window keeps its own size\n`, `exit 1`. With positional targets (checked after `--help`) → `stderr> Error: --cdp scans the page of a running app and takes no file or URL targets\n`, `exit 1`. Stdin is never read under `--cdp`. |
 | `--target <s>` / `--target=<s>` | With `--cdp`: picks the page (below). Spliced out with its value. Missing or blank value → `stderr> Error: --target requires a substring of the page's URL or title, e.g. --target localhost:5173\n`, `exit 1`. Without `--cdp` → `stderr> Error: --target picks a page of the app --cdp attaches to; pass --cdp <port> with it\n`, `exit 1`. |
 | `--before` | Rust engine only. Record each positional target's wiring inventory instead of scanning (see **Wiring check** below). Evaluated after `--help`. Exit 0, or 1 when any target could not be recorded |
 | `--kept` | Rust engine only. Compare each positional target with its `--before` inventory instead of scanning (see **Wiring check** below). Evaluated after `--help`. Exit 0 kept, 1 a wiring item is missing, 2 a target could not be compared |
-| `--fix` | Rust engine only. Deterministic mechanical-slop rewriter over local files/directories (defaults to cwd when no targets and no `--changed` are given). Rewrites only findings `detect` itself reports, on the same paths and with the same project config (`ignoreFiles`, `ignoreRules`, `ignoreValues`, `extensions`, `designSystem`), `--scope`, `--no-advisory`, `--changed`, `--no-config`, `--no-inline-ignores`, and `--no-design-system` rules. Defaults to dry-run: prints unified diffs to **stdout** and `CHANGED:` / `SKIPPED:` / `SUMMARY:` to **stderr** (only `SUMMARY:` under `--quiet`) without modifying files. `--json` prints `{dryRun, files: [{path, changed, edits, skipped, diff}], summary}` to **stdout** (each `skipped` item carries `rule`, `line`, `snippet`, `reason`). Default rules: `codex-grid-background`, `dark-glow`, `extreme-negative-tracking`, `gradient-text`, `radial-halo`, `radial-spotlight-glow`. Rejects URL targets (`http://`, `https://`, `file://`) and incompatible flags (`--github`, `--sarif`, `--list-rules`, `--cdp`, `--target`, `--viewport`, `--before`, `--kept`, `--report-unused-ignores`) with `stderr> Error: ...\n`, `exit 1`. Exit `0` on completion, `1` on invalid arguments or I/O error. |
+| `--fix` | Rust engine only. Deterministic mechanical-slop rewriter over local files/directories (defaults to cwd when no targets and no `--changed` are given). Rewrites only findings `detect` itself reports, on the same paths and with the same project config (`ignoreFiles`, `ignoreRules`, `ignoreValues`, `extensions`, `designSystem`), `--scope`, `--no-advisory`, `--changed`, `--no-config`, `--no-inline-ignores`, and `--no-design-system` rules. Defaults to dry-run: prints unified diffs to **stdout** and `CHANGED:` / `SKIPPED:` / `SUMMARY:` to **stderr** (only `SUMMARY:` under `--quiet`) without modifying files. `--json` prints `{dryRun, files: [{path, changed, edits, skipped, diff}], summary}` to **stdout** (each `skipped` item carries `rule`, `line`, `snippet`, `reason`). Default rules: `codex-grid-background`, `dark-glow`, `extreme-negative-tracking`, `gradient-text`, `radial-halo`, `radial-spotlight-glow`. Rejects URL targets (`http://`, `https://`, `file://`) and incompatible flags (`--github`, `--sarif`, `--gitlab`, `--list-rules`, `--cdp`, `--target`, `--viewport`, `--before`, `--kept`, `--report-unused-ignores`) with `stderr> Error: ...\n`, `exit 1`. Exit `0` on completion, `1` on invalid arguments or I/O error. |
 | `--write` | With `--fix`: apply rewrites to disk in place (`dryRun: false`). Without `--fix` (checked after `--help`) → `stderr> Error: --write requires --fix\n`, `exit 1`. |
 | `--rule <id>` / `--rule=<id>` | With `--fix`: restrict fixes to one or more rule ids (repeatable or comma-separated). Missing/blank value → `stderr> Error: --rule requires a rule id\n`, `exit 1`. Without `--fix` (checked after `--help`) → `stderr> Error: --rule requires --fix\n`, `exit 1`. |
 | positional | `targets = args.filter(a => !a.startsWith('--'))` (so a bare `-x` single-dash arg is a *target*, except `-json`/`-fast` which were rewritten) |
@@ -165,9 +167,11 @@ Options:
                       targets
   --quiet             In text mode, only print the final findings count
   --github            Write GitHub Actions annotations for each
-                      finding. Not with --json, --sarif or --list-rules
+                      finding. Not with --json, --sarif, --gitlab or --list-rules
   --sarif             Write a SARIF 2.1.0 log for code scanning.
-                      Not with --json, --github or --list-rules
+                      Not with --json, --github, --gitlab or --list-rules
+  --gitlab            Write a GitLab Code Quality report.
+                      Not with --json, --github, --sarif or --list-rules
   --list-rules        Print the detector rule catalog and exit. --json
                       for JSON, --quiet for ids only. Takes no targets
   --scope <name>      Only report rules in the given design domain
@@ -220,6 +224,8 @@ Output streams:
   --github writes Actions annotations to stdout (no human findings).
   --sarif writes a SARIF 2.1.0 log to stdout (no human findings). A clean
   scan still writes one, so code scanning can close alerts.
+  --gitlab writes a GitLab Code Quality report to stdout (no human findings).
+  A clean scan still writes [], so a merge request can resolve old findings.
   --list-rules writes the catalog to stdout (no scan).
   --fix writes unified diffs (or JSON with --json) to stdout and the fix
   summary to stderr.
@@ -275,6 +281,7 @@ Examples:
   impeccable detect --json --changed
   impeccable detect --github src/
   impeccable detect --sarif src/
+  impeccable detect --gitlab src/
   impeccable detect --list-rules
   impeccable detect --report-unused-ignores src/
   impeccable detect --no-config src/
@@ -289,25 +296,25 @@ Examples:
 
 **Design system per target**: `scanOptionsFor(localPath)`: if design system enabled and `localPath` given, `loadDesignSystemForTarget(localPath, {cache})` walks up from the target's own dir (never cwd): a dir with `DESIGN.md`/`Design.md`/`design.md` (directly, or under fallback dirs `.agents/context`, `docs`) is the design root; a dir with a project marker (`.git`, `package.json`, `.impeccable`) but no DESIGN.md is a boundary → no design system; reaching `os.homedir()` or fs root → none. Sidecar candidates: `<root>/.impeccable/design.json`, `<root>/DESIGN.json`, `<contextDir>/DESIGN.json`. Cache key `root:<dir>` or `\0none`. Options become `{...baseScanOptions, designSystem}` when found. `design-system.mjs` has **no CLI surface** (no main guard, no argv parsing); it only exports functions.
 
-**A DESIGN.md purple switches the purple AI-palette check off** (Rust engine, corpus decision r3-23-ai-color-palette-brand-hue). When a target's design system declares a purple or violet colour (a DESIGN.md frontmatter `colors` entry or a sidecar colour, chroma at least 30 and hue 250 to 320 degrees: `is_declared_purple` in `crates/core/src/checks/rules.rs`), every engine drops the purple/violet forms of `ai-color-palette` for that target: the static HTML engine (`Purple/violet text (#hex) on heading`, `text-purple-* on heading`, `Purple/violet gradient (Tailwind)`, `Purple/violet accent colors detected`), the regex engine (`text-(purple|violet|indigo)-* on heading`, `from-(purple|violet|indigo)-* gradient`) and the URL engine on a `file:` target (the same forms plus `Purple/violet gradient background` and `Purple/violet neon text on dark background`). A form is purple when its snippet names purple, violet or indigo (`is_purple_palette_finding`); the cyan forms (`Cyan gradient background`, `Cyan neon text on dark background`) keep reporting, and so does every other rule. The drop runs after the built-in passes and before a rule pack and inline ignores, so the design hook, which scans through the same engines with the project's design system, and the wasm `detect` exports get it too. `http(s)` targets never load a design system (above) and are unaffected. In text mode (not `--json`, `--quiet`, `--github` or `--sarif`) the CLI then prints, once per design system that applied to a scanned target and after the findings or alone when there are none: `stderr> \nNote: ai-color-palette's purple/violet check is off: ${source_path} declares ${label} (${hex}).\n` (no leading blank line when there are no findings; `${label}` is the first purple's declared name, `colors.primary` or `sidecar.<name>`). JSON output has no place for notes and is unchanged apart from the dropped findings.
+**A DESIGN.md purple switches the purple AI-palette check off** (Rust engine, corpus decision r3-23-ai-color-palette-brand-hue). When a target's design system declares a purple or violet colour (a DESIGN.md frontmatter `colors` entry or a sidecar colour, chroma at least 30 and hue 250 to 320 degrees: `is_declared_purple` in `crates/core/src/checks/rules.rs`), every engine drops the purple/violet forms of `ai-color-palette` for that target: the static HTML engine (`Purple/violet text (#hex) on heading`, `text-purple-* on heading`, `Purple/violet gradient (Tailwind)`, `Purple/violet accent colors detected`), the regex engine (`text-(purple|violet|indigo)-* on heading`, `from-(purple|violet|indigo)-* gradient`) and the URL engine on a `file:` target (the same forms plus `Purple/violet gradient background` and `Purple/violet neon text on dark background`). A form is purple when its snippet names purple, violet or indigo (`is_purple_palette_finding`); the cyan forms (`Cyan gradient background`, `Cyan neon text on dark background`) keep reporting, and so does every other rule. The drop runs after the built-in passes and before a rule pack and inline ignores, so the design hook, which scans through the same engines with the project's design system, and the wasm `detect` exports get it too. `http(s)` targets never load a design system (above) and are unaffected. In text mode (not `--json`, `--quiet`, `--github`, `--sarif` or `--gitlab`) the CLI then prints, once per design system that applied to a scanned target and after the findings or alone when there are none: `stderr> \nNote: ai-color-palette's purple/violet check is off: ${source_path} declares ${label} (${hex}).\n` (no leading blank line when there are no findings; `${label}` is the first purple's declared name, `colors.primary` or `sidecar.<name>`). JSON output has no place for notes and is unchanged apart from the dropped findings.
 
 **Changed files** (`--changed`, `crates/detect/src/changed.rs`): `git rev-parse --is-inside-work-tree --show-prefix` in cwd (failure, or not `true`, is the not-a-repo error above), then `git status --porcelain=v1 -z --untracked-files=all -- .` in cwd, both with `--no-optional-locks`. The `.` pathspec keeps the listing to cwd's subtree, so an app inside a monorepo scans its own changes; each porcelain path (repo-root-relative) has the `--show-prefix` stripped, so targets are cwd-relative and output paths read as if typed. That covers tracked files changed against HEAD, staged or unstaged, and untracked files git does not ignore; a rename or copy contributes its new path. A path is kept when a directory scan of cwd would walk it (no component in `SKIP_DIRS` or a hidden directory outside `HIDDEN_SOURCE_DIRS`, and a scannable extension or a `detector.extensions` match), it is not a generated path (`is_generated_path`, the design hook's filter, matched against `/<rel>`), and it is a regular file on disk (which drops deletions, submodules and nested repositories). The list is sorted by path and deduplicated; `detector.ignoreFiles` then applies per file as for any file target.
 
 **Input resolution**:
 1. If `!process.stdin.isTTY && targets.length === 0` → **stdin mode** (`handleStdin`): read all stdin; try `JSON.parse`; if `parsed.tool_input.file_path` exists on disk → `detectLocalFile(fp, scanOptionsFor(fp))` (hook payload dispatch); else `detectText(input, '<stdin>', scanOptionsFor(null))`.
-2. Else `paths = targets.length ? targets : [process.cwd()]`. `urlRe = /^(?:https?|file):\/\//i`. If more than one URL target, a shared browser is created once via `createBrowserDetector()` (defaults `waitUntil:'load'`, `settleMs:100`), closed in `finally`; a single URL uses `detectUrl` directly (`waitUntil:'networkidle0'`, `settleMs:0`).
+2. Else `paths = targets.length ? targets : [process.cwd()]`. `urlRe = /^(?:https?|file):\/\//i`. If more than one URL target, a shared browser is created once via `createBrowserDetector()` (defaults `waitUntil:'domcontentloaded'`, `settleMs:100`), closed in `finally`; a single URL uses `detectUrl` directly (`waitUntil:'domcontentloaded'`, `settleMs:0`). Detection starts as soon as the document has parsed (DOMContentLoaded; issue #1745), so findings can reflect the page before late assets finish loading; the settle delays stay apart (`0` and `100` ms) and a document that never becomes ready still ends at `goto`'s 30-second timeout.
 3. For each target, in order:
    - URL: `file:` URLs get `scanOptionsFor(fileURLToPath(url) or null)`; http(s) get `baseScanOptions` (never cwd's design system). Errors: `stderr> Error: ${e.message}\n`, continue.
    - Else `resolved = path.resolve(target)`; `fs.statSync` failure → `stderr> Warning: cannot access ${target}\n`, continue.
-   - **Directory**: unless `--json`/`--quiet`/`--github`/`--sarif`, `detectFrameworkConfig(resolved)` (see below) and if found probes the port, writing one of three stderr notices:
+   - **Directory**: unless `--json`/`--quiet`/`--github`/`--sarif`/`--gitlab`, `detectFrameworkConfig(resolved)` (see below) and if found probes the port, writing one of three stderr notices:
      - listening & matched: `\n${name} dev server detected on localhost:${port}.\nFor more accurate results, scan the running site:\n  npx impeccable detect http://localhost:${port}\n\n`
      - listening & !matched: `\n${name} project detected (${basename(configPath)}).\nPort ${port} is in use by another service. Start the ${name} dev server and scan via URL for best results.\n\n`
      - not listening: `\n${name} project detected (${basename(configPath)}).\nStart the dev server and scan via URL for best results:\n  npx impeccable detect http://localhost:${port}\n\n`
-     Then `files = walkDir(resolved, config.extensions).filter(f => !shouldIgnoreDetectionFile(f, cwd, config))`. The walk collects built-in scannable extensions plus any `detector.extensions` from cwd config (empty under `--no-config`). If `(files.length > 500 || htmlCount > 50) && stdin.isTTY && !json && !quiet && !github && !sarif`: `stderr> \nFound ${n} files (${htmlCount} HTML) in ${place}.` (`place` is `this folder` for a target of `.` or `./`, else the target)`\nScanning may take a while${htmlCount > 10 ? ' (static HTML/CSS processes each HTML file individually)' : ''}.\nTarget a specific subdirectory to narrow scope.\n` then readline prompt `Continue? [Y/n] ` on stderr; empty or `/^y(es)?$/i` continues; otherwise `stderr> Aborted.\n`, `exit 0`. Then `buildImportGraph(files)` → reverse map; each file scanned with its own options; findings from a file that is imported get `f.importedBy = [basename(importer), ...]` (Set iteration order). 
+     Then `files = walkDir(resolved, config.extensions).filter(f => !shouldIgnoreDetectionFile(f, cwd, config))`. The walk collects built-in scannable extensions plus any `detector.extensions` from cwd config (empty under `--no-config`). If `(files.length > 500 || htmlCount > 50) && stdin.isTTY && !json && !quiet && !github && !sarif && !gitlab`: `stderr> \nFound ${n} files (${htmlCount} HTML) in ${place}.` (`place` is `this folder` for a target of `.` or `./`, else the target)`\nScanning may take a while${htmlCount > 10 ? ' (static HTML/CSS processes each HTML file individually)' : ''}.\nTarget a specific subdirectory to narrow scope.\n` then readline prompt `Continue? [Y/n] ` on stderr; empty or `/^y(es)?$/i` continues; otherwise `stderr> Aborted.\n`, `exit 0`. Then `buildImportGraph(files)` → reverse map; each file scanned with its own options; findings from a file that is imported get `f.importedBy = [basename(importer), ...]` (Set iteration order).
    - **File**: skipped if `shouldIgnoreDetectionFile`; else `detectLocalFile`.
    - `detectLocalFile(fp, opts)`: a configured `detector.extensions` entry matching the file (longest suffix) picks the engine (`html` → `detectHtml(fp, opts)`, `text` → `detectText`); otherwise extension (lowercased) in `HTML_EXTENSIONS = {'.html','.htm'}` → `detectHtml(fp, opts)`; else `detectText(readFileSync(fp,'utf-8'), fp, opts)`. The design hook uses the same rule.
    - **Linked stylesheets (#1087)**: the static HTML engine reads every local `<link rel=stylesheet>` for the cascade, but a linked sheet that `detector.ignoreFiles` waives is left out of the page-level pattern scan, so a pattern found only in that sheet is no longer reported under the page at line 0. Element rules still apply its styles through the cascade, and sheets that are not waived join the pattern scan as before. The design hook waives linked sheets the same way, matching each one the way it matches the edited file.
-   - **Regex-only note (#884)**: after every target is scanned (never in stdin mode), unless `--json`/`--quiet`/`--github`/`--sarif`, if `n > 0` local files went to `detectText` (by the `detectLocalFile` routing above, so a configured `html`-engine extension is not counted): `stderr> \n${n} file${n === 1 ? '' : 's'} scanned with regex matching only${exts.length ? ` (${exts.join(', ')})` : ''}.\nRules that need a parsed page (tiny-text, low-contrast and other element rules) did not run on them; findings are an undercount, not a clean bill of health.\n` where `exts` is the sorted set of those files' lowercased extensions (`extFromFilePath`, empty ones dropped). Then the full scan: `ports` = the sorted, deduplicated `port` of every scanned directory that matched `FRAMEWORK_CONFIGS` (whether or not the dev-server nudge found it listening); when non-empty, `For the full check, scan ${ports.length === 1 ? 'the running app' : 'each running app'}:\n` followed by `  npx impeccable detect http://localhost:${port}\n` per port, else `For the full check, scan the running dev server (npx impeccable detect http://localhost:PORT) or a static site's built .html.\n`. Then, only when `exts` intersects `HTML_LIKE_TEMPLATE_EXTS = ['.astro', '.svelte', '.vue']` (in that order, `t` = the intersection): `${t.join('/')} files can take the HTML engine instead: add { "ext": "${t[0]}", "engine": "html" } under detector.extensions in .impeccable/config.json (trades the regex rules and line numbers for the element rules).\n`. JSX/TSX get no opt-in line because the HTML parser reads nothing useful from them. The note precedes the findings output and changes neither stdout nor the exit code.
+   - **Regex-only note (#884)**: after every target is scanned (never in stdin mode), unless `--json`/`--quiet`/`--github`/`--sarif`/`--gitlab`, if `n > 0` local files went to `detectText` (by the `detectLocalFile` routing above, so a configured `html`-engine extension is not counted): `stderr> \n${n} file${n === 1 ? '' : 's'} scanned with regex matching only${exts.length ? ` (${exts.join(', ')})` : ''}.\nRules that need a parsed page (tiny-text, low-contrast and other element rules) did not run on them; findings are an undercount, not a clean bill of health.\n` where `exts` is the sorted set of those files' lowercased extensions (`extFromFilePath`, empty ones dropped). Then the full scan: `ports` = the sorted, deduplicated `port` of every scanned directory that matched `FRAMEWORK_CONFIGS` (whether or not the dev-server nudge found it listening); when non-empty, `For the full check, scan ${ports.length === 1 ? 'the running app' : 'each running app'}:\n` followed by `  npx impeccable detect http://localhost:${port}\n` per port, else `For the full check, scan the running dev server (npx impeccable detect http://localhost:PORT) or a static site's built .html.\n`. Then, only when `exts` intersects `HTML_LIKE_TEMPLATE_EXTS = ['.astro', '.svelte', '.vue']` (in that order, `t` = the intersection): `${t.join('/')} files can take the HTML engine instead: add { "ext": "${t[0]}", "engine": "html" } under detector.extensions in .impeccable/config.json (trades the regex rules and line numbers for the element rules).\n`. JSX/TSX get no opt-in line because the HTML parser reads nothing useful from them. The note precedes the findings output and changes neither stdout nor the exit code.
 4. Post-filter: `filterDetectionFindings(all, config)` (ignoreRules/ignoreValues), then `filterByScopes(all, scopes)` (keeps findings whose rule declares any requested scope; empty scopes = no filter), then `--no-advisory` drop.
 5. Partition `{primary, advisory}` by `f.advisory === true || f.severity === 'advisory'`.
 
@@ -326,11 +333,12 @@ reports no findings and prints `stderr> Error: the page is ...`.
   - json: `stdout> JSON.stringify(allFindings, null, 2) + '\n'` (all findings, advisory ones flagged).
   - github: `stdout>` one workflow command per finding (see `--github`). Nothing when there are no findings.
   - sarif: `stdout>` one pretty-printed SARIF 2.1.0 log + `\n` (see `--sarif`), including when a scan has findings.
+  - gitlab: `stdout>` one pretty-printed Code Quality report + `\n` (see `--gitlab`), or nothing when `hadOperationalFailure` (a partial report would show the unscanned targets' findings as fixed).
   - quiet: `stderr> ${primary.length} anti-pattern${n===1?'':'s'} found.\n`; if advisory: `stderr> dim(`${adv} advisory note${adv===1?'':'s'} (not counted).`) + '\n'`.
   - text: `stderr> formatFindings(all,false) + '\n'`.
   - `exit(hadOperationalFailure ? 1 : (primary.length > 0 ? 2 : 0))`.
-- no findings: json → `stdout> []\n`, or nothing when `hadOperationalFailure` (a scan that did not run must not read as a clean one, #1713); sarif → the same log with `results: []`; github/text/quiet → nothing on stdout. `exit(hadOperationalFailure ? 1 : 0)`.
-- Text mode (not `--json`, `--quiet`, `--github` or `--sarif`) prints scan notes after the findings, or alone when there are none, one line each in first-seen order: the DESIGN.md purple note; for a URL scan that hid consent banners `Hid the <names> consent banner(s) on <url> before scanning. Pass --no-consent-hiding to scan it.` (`<names>` joined `A, B and C`); for one that hid tours or preloaders `Hid <items> on <url> before scanning. Pass --no-overlay-hiding to scan it.`, each item `the <library> tour`, `the <builder> badge`, `the preloader <name>`, `the intro <name>` or `the splash <name>`, joined the same way (a site's own cookie notice is named `cookie notice` among the consent banners); and for a URL scan whose capture held sliders that never started, the capture note under `content-hidden-at-rest` below.
+- no findings: json → `stdout> []\n`, or nothing when `hadOperationalFailure` (a scan that did not run must not read as a clean one, #1713); sarif → the same log with `results: []`; gitlab → `stdout> []\n`, or nothing when `hadOperationalFailure` (an empty report would resolve a merge request's findings); github/text/quiet → nothing on stdout. `exit(hadOperationalFailure ? 1 : 0)`.
+- Text mode (not `--json`, `--quiet`, `--github`, `--sarif` or `--gitlab`) prints scan notes after the findings, or alone when there are none, one line each in first-seen order: the DESIGN.md purple note; for a URL scan that hid consent banners `Hid the <names> consent banner(s) on <url> before scanning. Pass --no-consent-hiding to scan it.` (`<names>` joined `A, B and C`); for one that hid tours or preloaders `Hid <items> on <url> before scanning. Pass --no-overlay-hiding to scan it.`, each item `the <library> tour`, `the <builder> badge`, `the preloader <name>`, `the intro <name>` or `the splash <name>`, joined the same way (a site's own cookie notice is named `cookie notice` among the consent banners); and for a URL scan whose capture held sliders that never started, the capture note under `content-hidden-at-rest` below.
 - Exit 1 takes precedence over exit 2: findings from the targets that did scan
   do not turn a partial scan into a complete one (#711).
 - Any other exit: `1` for arg errors above; uncaught exceptions propagate to `cli.js` catch (`exit 1`).
@@ -383,7 +391,7 @@ Optional keys added later by engines (appended after the above): `ignoreValue` (
 
 A before/after comparison of a page's wiring, the markup a redesign can drop without changing a pixel (#1291). It runs only when asked, never in the design hook, and reads local static HTML only: a target must be an `.html` / `.htm` file (`detector.extensions` opt-ins are not read). A URL target (`http:`, `https:`, `file:`), a directory, or any other extension is a per-target error, checked before any inventory is looked up. Rendered or framework routes are not covered yet. Neither flag is a scan for Pro dispatch (`is_scan` in `crates/cli/src/router.rs`): the open binary always runs them, so a Pro build that predates the flags never turns `--kept` into a plain scan.
 
-**Usage errors** (exit 1, before any file is read): no positional target → `stderr> Error: --before needs one or more local .html files, e.g. detect --before index.html\n` (`--kept` likewise); `--before` with `--kept`, or either with `--cdp`, `--list-rules`, `--github`, `--sarif` or `--changed` → `stderr> Error: --before works on local HTML files and cannot be used with <flag>\n` (the first conflicting flag, in that order). Stdin is never read. `--scope` and `--viewport` are validated first, as on every detect run (a bad value exits 1 with its usual error), but change nothing in the inventory; `--quiet` and the config flags are ignored.
+**Usage errors** (exit 1, before any file is read): no positional target → `stderr> Error: --before needs one or more local .html files, e.g. detect --before index.html\n` (`--kept` likewise); `--before` with `--kept`, or either with `--cdp`, `--list-rules`, `--github`, `--sarif`, `--gitlab` or `--changed` → `stderr> Error: --before works on local HTML files and cannot be used with <flag>\n` (the first conflicting flag, in that order). Stdin is never read. `--scope` and `--viewport` are validated first, as on every detect run (a bad value exits 1 with its usual error), but change nothing in the inventory; `--quiet` and the config flags are ignored.
 
 **Inventory.** The static engine parses the page (the same `parse_html` the scan uses, so `<template>` content counts) and records one key string per item. Values are JSON-quoted; enumerated values are lowercased and HTML defaults applied, so spelling out a default is not a change. `id`, test-hook and `label[for]` values are kept exactly, untrimmed, since scripts and tests look them up exactly; `href`, `action` and `src` are trimmed, as URL parsing trims them.
 
@@ -482,7 +490,7 @@ A before/after comparison of a page's wiring, the markup a redesign can drop wit
 
 #### `cli/engine/engines/browser/detect-url.mjs` — URL scans
 
-- `detectUrl(url, options)`; options: `profile`, `waitUntil` (default `'networkidle0'`), `settleMs` (default 0), `viewport` (default `{width:1280,height:800}`), `browser` (external), `headless` (default true), `designSystem`, `scriptErrors` (default on), `contentHidden` (default on), `visualContrast`/`visualContrastBrowser`/`visualContrastPixel` (default on), `visualContrastMaxCandidates` (12), `visualContrastScrollOffscreen` (true).
+- `detectUrl(url, options)`; options: `profile`, `waitUntil` (default `'domcontentloaded'`; detection starts at DOMContentLoaded, before late assets finish loading), `settleMs` (default 0), `viewport` (default `{width:1280,height:800}`), `browser` (external), `headless` (default true), `designSystem`, `scriptErrors` (default on), `contentHidden` (default on), `visualContrast`/`visualContrastBrowser`/`visualContrastPixel` (default on), `visualContrastMaxCandidates` (12), `visualContrastScrollOffscreen` (true).
 - Puppeteer imported dynamically; missing → throw `puppeteer is required for URL scanning. Install: npm install puppeteer`. Browser script read from `<engine>/detect-antipatterns-browser.js`; missing → `Browser script not found at ${path}`.
 - Launch: `launchArgs = process.env.CI ? ['--no-sandbox','--disable-setuid-sandbox'] : []`. On `win32` first `puppeteer.launch({channel:'chrome', headless, args})`, on failure fall back to bundled `puppeteer.launch({headless, args})` with `err.cause = channelError`. Non-Windows: bundled only.
 - Flow: `newPage` → attach `pageerror` listener (message first line, trimmed, sliced to 160 chars, deduped) → `setViewport(viewport)` → `page.goto(url, {waitUntil, timeout: 30000})` → optional settle → `page.evaluate` sets `window.__IMPECCABLE_CONFIG__ = {...existing, autoScan:false, ...(designSystem ? {designSystem} : {})}` where designSystem serialized as `{present:true, hasFonts, allowedFonts:[...], hasColors, allowedColors:[{r,g,b}], hasRadii, allowedRadii:[px], hasPillRadius}` → `page.evaluate(browserScript)` (injects the bundle; defines `window.impeccableDetect/impeccableDetectAsync/impeccableScan/impeccableScanAsync/impeccableMeasureHiddenText/impeccableCollectVisualContrastCandidates/impeccableAnalyzeVisualContrast/impeccableGetLastVisualContrastAnalyses`) → `window.impeccableDetect({decorate:false, serialize:true})` returns groups `[{selector, tagName, rect, isPageLevel, isHidden, findings:[{type, category, severity, advisory, detail, ignoreValue, name, description}]}]`; flattened to `{id:type, snippet:detail, ignoreValue, severity}` → content-hidden sweep (`measureContentHiddenAfterReveal`: scroll in steps `max(200, floor(innerHeight*0.7))` with `behavior:'instant'`, 40ms rAF pauses, back to top, wait 700ms, then `impeccableMeasureHiddenText()`; `checkContentHiddenAtRest` fires when `totalChars>=200 && hiddenChars>=150 && share>0.3`, snippet `${pct}% of page text (${hidden} of ${total} chars) stays at opacity 0 / visibility hidden after reveal handlers ran (e.g. "sample")`) → up to 3 `script-error` findings `{id:'script-error', snippet:message}` → visual contrast fallback → `finally` close page (and browser if owned).
@@ -490,6 +498,7 @@ A before/after comparison of a page's wiring, the markup a redesign can drop wit
 - **Screenshot flow** (`screenshot-contrast.mjs`, as the JS ran it; the Rust engine's verdict and refusals replace the p10 rule below, see **What the visual pass refuses to read** under the Rust engine additions): clip sanitized (`x,y` floored ≥0; `width` ≤ viewport width (default 1600), `height` ≤ 320, both ≥1); `page.screenshot({encoding:'base64', clip, captureBeyondViewport:true})` before; inject `<style id="impeccable-visual-contrast-hide-style">[data-impeccable-visual-contrast-target]{color:transparent!important;-webkit-text-fill-color:transparent!important;text-shadow:none!important}[data-impeccable-visual-contrast-target][data-impeccable-bgclip-text="true"]{background-image:none!important}` and set attribute `data-impeccable-visual-contrast-target=impeccable-contrast-${Date.now()}-${rand}` (+ `data-impeccable-bgclip-text="true"` if `candidate.backgroundClipText`); screenshot after; remove attributes; in-page canvas diff: pixels with channel delta sum ≥10 are glyph pixels; ratio uses WCAG luminance of CSS text color (unless `preferRenderedForeground`) vs after-pixel; needs ≥8 ratios; p10 = `ratios[floor(0.10*n)]`; finding when `p10 < candidate.threshold`: `{id:'low-contrast', snippet:`pixel contrast ${p10.toFixed(1)}:1 median ${median.toFixed(1)}:1 (need ${threshold}:1) on ${reasons.slice(0,3).join(', ') || 'visual background'} "${text}"`}`. No screenshot files are written.
 - Results mapped via `finding(id, url, snippet)` (file = the URL, line 0); `ignoreValue` set if present; `severity` overridden if the browser supplied one.
 - **Rust engine additions (not in the JS):**
+  - **Detection starts at DOMContentLoaded (issue #1745).** Both URL scan entry points pass `waitUntil: 'domcontentloaded'` to `goto` — a single URL (which the JS pointed at `'networkidle0'`, the network going idle for 500 ms) and a shared-browser scan (which the JS pointed at `'load'`, every asset the page waits for having arrived) — so detection starts as soon as the document has parsed, and findings can reflect the page before late assets finish loading. A slow or hanging asset no longer holds the scan back: the capture reads the page as it stands, and an image that has not arrived yet reads as not loaded. The settle delays keep their places (a single URL still waits none, a shared-browser scan still waits 100 ms), and a document that never becomes ready still fails the scan at `goto`'s 30-second timeout (`Navigation timeout of 30000 ms exceeded`).
   - **Browser discovery and launch concurrency (REN-2190).** Browser discovery (`crates/browser/src/discovery.rs`) checks explicit env overrides first (`IMPECCABLE_BROWSER`, `PUPPETEER_EXECUTABLE_PATH`, `CHROME_PATH`), then Puppeteer's cached Chrome for Testing (`$PUPPETEER_CACHE_DIR/chrome` and `~/.cache/puppeteer/chrome`, sorted newest 4-part numeric version first: macOS `mac_arm-`/`mac-`, Linux `linux_arm-`/`linux-`, Windows `win64-`/`win32-`), then system browsers (`/Applications/Google Chrome.app` etc.), then Playwright's cached `chrome-headless-shell` (`$PLAYWRIGHT_BROWSERS_PATH` and OS `ms-playwright` cache, newest numeric `chromium_headless_shell-<rev>` first). When macOS `sandbox_check` reports the process is already inside a Seatbelt sandbox (`sandbox-exec`), Playwright's `chrome-headless-shell` is preferred ahead of Chrome for Testing and `.app` bundles (which abort on Crashpad/`ProcessSingleton`), and `--no-sandbox` is enabled automatically only for strictly local requested URLs (`file://` without a remote host, `http(s)://localhost`, `127.0.0.0/8`, or `[::1]`) so Chromium does not fail attempting a nested Seatbelt sandbox; remote targets and unsandboxed hosts fail closed, shared browser handles never reuse a `--no-sandbox` browser for a non-local URL, and any remote redirect or subresource loaded by a local page remains confined only by the host's outer Seatbelt profile. `Browser::launch` (`crates/browser/src/launch_gate.rs`) caps concurrently running launched browsers across threads and processes on the same host to `max(2, min(4, cores / 2))` by default (2 to 4 depending on host CPU cores; the repo's own test harness pins `IMPECCABLE_MAX_CONCURRENT_BROWSERS=2`), via an in-process semaphore plus kernel file locks (`flock`/`LockFileEx` under `~/.impeccable/browser-slots`, or `IMPECCABLE_BROWSER_SLOT_DIR`, automatically released by the kernel on exit or `SIGKILL`). Parallel `detect` jobs on the same host share that cap by default; waiting callers time out after 120 seconds (or the caller's deadline) with an error naming `IMPECCABLE_MAX_CONCURRENT_BROWSERS`. Set `IMPECCABLE_MAX_CONCURRENT_BROWSERS=0` to disable the cap or to a higher positive integer to raise it. `detect --cdp` (`Browser::connect`) attaches without taking a launch slot.
   - **Scan order.** The reveal sweep runs *before* anything is measured, and one post-reveal capture serves every pass: the rule pass, `content-hidden-at-rest`, and the visual-contrast pass all read that capture, so a hit test any of them answers is answered for all three. The JS ran the rule pass over a capture taken right after load, when a scroll-reveal section is still at opacity 0 and the element checks skip it; the rules now measure the page as a visitor who scrolls it sees it, which reports the faults inside revealed sections and no longer reports a fade-in as `buried-raster`. `content-hidden-at-rest` still measures what stays hidden after the reveal handlers ran. Phase names, profile events, and the order findings are emitted in are unchanged.
   - **Covered text and unread surfaces.** The element pass asks `elementsFromPoint` over a failing `low-contrast` run, at the points the `text-occlusion` grid asks for the same box, in the same hit-test rounds. Where every deciding point has an image, video, canvas, or opaque fill at full opacity above the text (not the element, a descendant or an ancestor), the text is covered at capture: no verdict, and the visual-contrast collector skips it too. Where every deciding point has paint beneath the text that is nobody's ancestor, lies above the surface the background walk used, and could change what the text sits on, no element-pass verdict is printed; a visual-contrast candidate is still measured. That paint is a picture (an image, video, canvas or SVG `image`, or a `url()` background drawn `no-repeat`, `cover`, `contain`, at a percentage or larger than 256px), a gradient or fill that moves the named colour by more than 24 summed over the channels once composited over it, or, where the walk named no single colour or only reached the page ground (`html`, `body`, the canvas), a gradient, fill or SVG shape it cannot compare. Texture is read past and the verdict stands: a gradient drawn in cells of at most 64px on both axes, a `repeating-*` gradient, a gradient whose stops are mostly transparent or that pairs a transparent stop with a stop within 3px, a `url()` repeated at a drawn size of at most 256px, anything with a `mask-image`, and a picture, gradient or shape at an effective opacity of 0.3 or less. Paint at alpha times opacity of 0.1 or less is a wash and is read past too. A layer that cannot be placed (a remote image tiled at its own size, an `image-set`) keeps the verdict. The snapshot records `maskImage` and `webkitMaskImage` for this. The run must lie wholly inside the viewport, every point must be answered, and at least half must find the text; otherwise, and for a run only partly under a layer, the verdict stands. The SAFE_TAGS path asks before the page claims a colour pair. `text-occlusion` counts a decorated box only where its captured rect holds the probe point, so an answer from a page that moved after the capture names no occluder.
@@ -546,13 +555,13 @@ A before/after comparison of a page's wiring, the markup a redesign can drop wit
   - **Round 14: mock frames by mechanical cues** (corpus run 1010, decision r14-t1; framed demos read by `crates/core/src/checks/text_context.rs`). Text in a recognised framed demo reports `undersized-ui-text`, `tiny-text`, `low-contrast` and `nested-cards` as advisory, as before (sentence-length copy, controls and the caption itself excepted). *Title bars* (both engines). Leading children that hold no text and are `aria-hidden="true"` or `position: absolute` or `fixed` are passed over before the title bar is read, and the bar may start as far below the box's top as the box's top border plus top padding plus 2px when that is more than 24px, up to 40px. *Code windows* (both engines; decision r14-t7). Title-bar dots stop being a mock cue when the window's text is mostly code: more than half of its shown non-space characters (`script`, `style`, `noscript` and `template` left out, a `display: none` subtree left out, and the own text of a box at `visibility: hidden` or `collapse` left out; at most 2,000 nodes walked) sit in a `pre`, `code`, `kbd` or `samp`, or in a box whose own computed `font-family` is monospace. Such a window is reading content, so `low-contrast`, `tiny-text`, `undersized-ui-text` and `nested-cards` report in it at full severity (the existing exemptions for `pre` and `code` still apply). A window recognised by a preview caption, a scale, a tilt or a sample caption keeps those cues. *Phones* (URL engine; every fact is measured, so the static engine never reads one). A box 120px to 500px wide, 1.6 to 2.4 times as tall as it is wide, with a first corner radius of 16px or more, and a shadow, a border on all four sides, a fill at 0.5 alpha or more or a background image is a demo frame when it holds a status bar: a text box with no element children that holds only an `h:mm` time (hours 0 to 23, one or two digits), whose top lies within 50px below the frame's top and whose box lies inside the frame across, and whose parent row is at most 36px tall, spans at least 70% of the frame's width, has the time as its first or last child, and holds another child whose text has no letters (a signal glyph, a battery, a notch). It is not one when it is 90% or more of the page's width or holds the page's `h1` or at least half its rendered text (the landmark test of Round 10). A duration badge or a start time alone on a portrait card is no status bar. *Captions* (both engines). A sample caption's label also ends at a comma (`,` or `，`) once it holds `illustrative` or `fictional`, so "Illustrative values, shown only to explain each workflow." names a mock while "Sample data, exports and reports are kept for 30 days" does not. `fictional` names a mock alone or followed by a data noun or `company` (and then optionally a data noun or `only`): "Fictional", "Fictional company data", not "Fictional worlds, real heartbreak.". *SVG text* (URL engine). `tiny-text` tests a `text`, `tspan` or `textPath` element's computed size times the scale of its nearest `svg`: the content box's width (padding and borders left out) over `viewBox` width or its height over `viewBox` height, the smaller of the two, the larger under `preserveAspectRatio` `slice`, the vertical one under `none`; times the even scale of a `transform` on the text or any element between it and the `svg` (the computed `transform`, else the attribute; a translation or a turn leaves the scale alone). The snippet keeps the computed size. Padding and borders come off only when the measured box matches the computed `width` and `height` (as a content box or a border box); a transformed `svg` with padding or borders leaves the computed size. An `svg` with no readable four-number `viewBox`, with no measured box, or a transform between that skews, tilts or scales the axes apart leaves the computed size.
   - **Line breaks** (Rust engine, `crates/core/src/browser/line_breaks.rs`; issue #1026). Two advisory rules read the rendered line boxes (`text_line_rects`), so the static engine never reports them; the URL engine and the in-page bundle (extension, live overlay) do, and both pass the Text paint gate. `straggler`: a `p`, `li`, `dd`, `blockquote` or `figcaption` of two or more lines whose last line holds one word and is at most 30% as wide as the widest line. The last word holds the line alone when the word before it ends on another row: both are measured with a DOM `Range` (the lowest client rect of each, so a word hyphenated across the break counts by its tail), captured only on those five tags, and a DOM that did not measure them reports nothing. The words are read from the rendered text nodes, so text under a descendant that renders none (`display: none`, an inline `script`) is never the last word; soft hyphens and zero-width spaces are dropped. Snippet `"<word>" alone on the last of <n> lines (<pct>% of the measure)`, double quotes in the word written as `'`. `unbalanced-heading`: an `h1` to `h6` of two or three lines whose last line is under 35% as wide as the line above it. Snippet `last of <n> lines is <pct>% as wide as the line above`. Both stand down on `text-wrap-style: balance` (`straggler` only up to six lines, the most Chromium balances, and also on `pretty`; the `text-wrap` longhand of an older Chrome counts), a `<br>` among the element's phrasing, a block child, `white-space: pre*` or `nowrap`, visually hidden text, text in a box whose computed `visibility` is `hidden` or `collapse` (it keeps its room on the line boxes, so the line widths would measure it), and fewer than three words. Where the browser does not apply `pretty` (`CSS.supports` false on both `text-wrap` and `text-wrap-style`, recorded per capture as `prettyWrap`; issue #1136), `straggler` also stands down when the raw text declares it: `text-wrap` or `text-wrap-style` set to `pretty` in the `style` attribute of the element or an ancestor, or in a `<style>` rule whose selector matches one of them. The nearest element up the chain that declares `text-wrap` at all decides, by the last declaration reaching it (an `!important` one first, the `style` attribute after the `<style>` rules, specificity not weighed), so an explicit reset keeps the finding, and an `inherit` or `unset` passes the decision to the ancestor. Comments are removed first; a rule under a grouping at-rule counts as applying and a rule nested in a style rule is not read; linked stylesheets, `@import`, `<style media>` conditions and shadow-tree styles are not read. A capture without the flag trusts the computed style. `straggler` also stands down on CJK text, a column that holds under 30 characters a line, and text with an atomic inline (a replaced element or an `inline-*` box) or a descendant in another font family or size. `unbalanced-heading` also stands down on a column that holds under 20 characters a line, measured only when the heading is set in one face.
   - **Round 14 counted repeats** (corpus run 1010, taste calls r14-t2 and r14-t5; both engines and the in-page bundle). *low-contrast.* A page reports each colour pair once on every path, the full `check_colors` pass as well as the SAFE_TAGS text path, and that finding's snippet ends ` (and N more)` when N other elements wear the pair; with no others the snippet is unchanged. In the URL engine and the in-page bundle the pair is the finding's snippet (ratio, bar, ink, ground, and any `(gradient on ...)` or `(layer on ...)` tail), its severity, whether the element pass hands the text to the pixels (`visual::routed_reason`), and the widget vendor whose markup holds it, so an advisory copy, a handed-over copy and a vendor's copy never speak for a counted page copy; the static engine keys on snippet and severity. The element that reports is the first in document order among those whose finding survived every waiver (inline `data-impeccable-ignore`, the paint gates, declared and labelled mockups, `ignoreValues` in extension mode); the SAFE_TAGS path keeps its own choice (the first copy wholly on screen, a copy cut by the page's edge only until one is). When that element's text holds fewer than three letters (an icon glyph such as `𝕏`, a price, a digit; mathematical alphanumerics do not count as letters), the first copy in document order whose text holds three, among the other findings and the counted SAFE_TAGS copies wholly within the page width, reports instead (URL engine and bundle). N counts those other findings plus the copies the SAFE_TAGS dedupe dropped, each counted only where the engine's own verdict on it would have let it report (the same checks the first copy passed: inline ignore, a picture or unread layer under the text, the paint gate, a colour caught mid-reveal, unread ink, a declared mockup), and in the URL engine also painted at capture. An advisory copy dropped where a failing copy reported the pair is not counted. The static engine keys on snippet and severity only, so a vendor's copy shares the page's pair there. The collapse runs before the visual-contrast pass, so the reporting element is the one handed to the pixels, and the elements it counts are treated as already reported there: the analytic and pixel passes neither report them again nor spend a candidate slot on them (text routed to the pixels stays readable by them, as before). The in-page bundle and the extension's offscreen reader get the same list as `collapsed` in the collect result and drop a visual-contrast result on those elements. A SAFE_TAGS copy is counted only where it sits on the owner's side of the hand-over and vendor boundaries, and a worded copy that takes the report joins the copy's existing finding group. Pixel-pass findings (`pixel contrast ...`, `browser contrast ...`) are not collapsed or counted here and keep their own once-per-pair rule for routed text; where the pixels replace a counted handed-over verdict, the count goes with it. *nested-cards.* An outer panel holding several inner cards reports once, on the first inner card in document order, ending ` (and N more)` for the other inner cards it holds that would have reported (the innermost of each flagged chain, after the same waivers); the panel is the card's nearest card-like ancestor, and an advisory mockup card and a counted card never share a finding. In the static engine the snippet is `Card inside card (<tag>) (and N more)`. The hook's per-session repeat cache keys a snippet without the count, so a reported pair or panel that gains a copy is not reported again.
-- `createBrowserDetector(options)`: shared browser, defaults `waitUntil:'load'`, `settleMs:100`, `viewport 1280x800`; `close()` closes only an owned browser.
+- `createBrowserDetector(options)`: shared browser, defaults `waitUntil:'domcontentloaded'`, `settleMs:100`, `viewport 1280x800`; like `detectUrl`, detection starts at DOMContentLoaded; `close()` closes only an owned browser.
 
 #### Attached pages: `impeccable detect --cdp` (Rust engine, `crates/browser/src/attach.rs`)
 
-Scans a page of an app that is already running (Electron, NW.js, CEF, WebView2, or a Chrome started with `--remote-debugging-port`) and prints exactly what a URL scan prints: the same findings array under `--json`, the same text format, notes and exit codes, with every finding's `file` the page's URL (`cdp-target:<id>` when it has none). One difference: under `--json`, `--github` and `--sarif` its capture notes (the hidden-window and stalled-screenshot lines below) go to stderr, one per line, since they say which contrast reads did not run; stdout stays the machine-readable log. Issue #951.
+Scans a page of an app that is already running (Electron, NW.js, CEF, WebView2, or a Chrome started with `--remote-debugging-port`) and prints exactly what a URL scan prints: the same findings array under `--json`, the same text format, notes and exit codes, with every finding's `file` the page's URL (`cdp-target:<id>` when it has none). One difference: under `--json`, `--github`, `--sarif` and `--gitlab` its capture notes (the hidden-window and stalled-screenshot lines below) go to stderr, one per line, since they say which contrast reads did not run; stdout stays the machine-readable log. Issue #951.
 
-- **Endpoint.** `GET http://<host>:<port>/json/version` (5 s timeouts) gives `webSocketDebuggerUrl`; its path is dialled at the host and port given, whatever host the endpoint writes into the URL. A `ws://.../devtools/browser/<id>` value skips that request. Before connecting, a host that resolves to any address that is not loopback is refused. Failures, each `stderr> Error: <message>\n` and `exit 1` (no findings; `[]` on stdout under `--json`, a SARIF log with empty `results` under `--sarif`):
+- **Endpoint.** `GET http://<host>:<port>/json/version` (5 s timeouts) gives `webSocketDebuggerUrl`; its path is dialled at the host and port given, whatever host the endpoint writes into the URL. A `ws://.../devtools/browser/<id>` value skips that request. Before connecting, a host that resolves to any address that is not loopback is refused. Failures, each `stderr> Error: <message>\n` and `exit 1` (no findings; nothing on stdout under `--json` or `--gitlab`, a SARIF log with empty `results` under `--sarif`):
   - unreachable: `could not reach a DevTools endpoint at <host:port> (<os error>). Start the app with --remote-debugging-port=<port> (Electron, NW.js, CEF; for WebView2 set WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>), then run this again.`
   - not DevTools: `<host:port> answered, but not as a DevTools endpoint (GET /json/version: HTTP <status>|no webSocketDebuggerUrl). <the same hint>`
 - **Picking the page.** Candidates are `Target.getTargets` entries of type `page` whose URL does not start with `devtools://`, in the browser's order. A `ws://.../devtools/page/<id>` value picks that id (`no page with id <id> is open on <host:port>. Open pages:<list>` otherwise). Else `--target` keeps the pages whose URL or title contains it, case-insensitively, or whose id it is; without `--target` every candidate is kept. Exactly one left is scanned. Otherwise:
@@ -636,6 +645,7 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
   Already installed (and not `--force`): `Impeccable skills are already installed (found in ${provider}/).`; a provider named by `--providers`, Customize, or the direct picker that has no install of its own is installed fresh in the same run, while Detected only and `-y` leave providers without an install alone; compares tree hashes (`sha256` of file content with `\.(claude|cursor|...)\/skills\/` normalized to `.PROVIDER/skills/`); if differs → refresh + `Updated ${n} skill(s) to v${v}.`; missing hooks repaired; else `Skills are up to date (v${v}).` + `Run with --force to reinstall.`; a bundle that cannot be fetched or unpacked (offline, connect error, HTTP status, stall, size cap, a failed save) → `Could not check for skill updates: Could not download skill bundle: ${msg}` (or `Could not unpack skill bundle: ${msg}`, without the retry advice but with the sandbox advice when `${msg}` is a refused write) + `Existing skills were left unchanged.`, skills untouched, exit 0, unless a selected provider or a hook manifest is missing and needs the bundle, which stays fatal; a bundle that fails verification stays fatal over an existing install too: `Install check failed: Could not verify skill bundle: ${msg}...` → exit 1 (#1138); ends `Done!` or the above; `exit 0`. Version read from `^version:\s*(.+)$` in installed `impeccable/SKILL.md`.
   Global copy (#1784): after a project-scope install, each installed provider whose user-level skills folder holds an `impeccable` skill at a different version from its project copy gets `\n<Tool> also has Impeccable ${global} installed for all projects and may use it instead of ${here}. Update it with: npx impeccable update --user --providers=<id>` (tool and id from the provider table, e.g. `Claude Code` and `claude`), before the closing `Done!` of a fresh install and last on a repeat one. A user-level copy in another provider's folder is not named: the harness being installed never reads it.
 - **Engine binary (binary only, #1175)**: after skill dirs are written, `install` and `update` make sure each pinned engine version is in the launchers' version cache, `<IMPECCABLE_HOME or ~/.impeccable>/bin/<version>/impeccable[.exe]`, never in the skill dir. Once per version, however many harness dirs pin it: the digest comes from that skill dir's `scripts/engine-checksums.txt` (no line → `Could not download the impeccable engine v<v> for <os>-<arch>: no checksum ...`, no request); a cached binary whose `.verified` stamp holds that digest and its size, and is not older than the binary, is kept with no request; otherwise the asset is downloaded, verified, staged beside the target and renamed, and stamped `<digest> <size>`, printing `Installed impeccable engine v<v> (<os>-<arch>) into: <cache path>`. A skill dir that already stages `scripts/bin/<os>-<arch>/` (an offline bundle) is left as it is. Download failures go to stderr and never fail the install; the launcher fetches on first run.
+- **A newer engine says so**: the launcher in `<IMPECCABLE_HOME>/bin/mcp` runs the newest verified engine in that cache, so an engine another command put there (a newer `npx impeccable`, `update`) takes over from the next call. On `context`, `detect`, `doctor`, `whoami`, `login`, `logout`, `status`, `taste`, `loop`, `skills`, `install`, `update`, `check`, `journeys`, `world` and `walkthrough`, a release engine newer than the one in `<IMPECCABLE_HOME>/bin/.engine-announced` prints once on stderr `Impeccable's engine is now <new> (was <old>). Agents already running keep <old> until they restart.` and records its version. An older engine prints nothing and records nothing; the first record, with no file yet, prints nothing, so the first update onto an engine that has this check is not announced. The MCP server, hooks, live mode's helpers and workers never read or write the file.
 - **update flags**: `-y|--yes`, `--force`, `--no-hooks`, `--channel` as install, `--providers=<list>` (install's names; only those providers' installs are resolved, migrated from a prefixed name and updated, the reported version is theirs, and a list without `.agents` prints none of the `.codex/skills` lines below; unknown → stderr `Unknown provider(s): ${names}`, exit 1), scope flags as above (unknown → `Unknown update scope: ${v}. Use --project or --user.`). Resolves project vs user installs holding an `impeccable`/`*-impeccable`/`teach-impeccable` skill; none → `No impeccable skill folders found in this project or at the user level.` + `Run \`npx impeccable install\` to install first.`, exit 1 (an Impeccable skill under `.codex/skills`, which is not an install target, gets a line between the two: `Found an Impeccable skill at .codex/skills/<name>, which update does not manage: Codex reads repository skills from .agents/skills, so that copy is never loaded. Run \`npx impeccable install --providers=codex\` to install it there, then delete .codex/skills/<name>.`; the home copy reads `~/.codex/skills/<name>`, names `~/.agents/skills/impeccable` as the maintained user install, `--scope=global` on the install, and ends `so Codex loads one copy.`; `--project` and `--user` check only their root); both → prompt `Update which? [project]/user: ` (non-TTY defaults project). Prints `Updating the ${label} install: ${root} (${providers})`, linked providers note, `Checking for updates...`; up to date → `Skills are up to date (vX).` [+hooks] + `Nothing else to do.`, exit 0; else `Found skills in: ...`, prompt `Update skills in N provider folder(s)? (Y/n) ` (n/no → `Aborted.` exit 0), refresh, `Updated N skill(s) to vX.`, `Done!`. Hook manifests follow install's placement: in user scope the Claude, Codex and Cursor hooks are the home manifests above, and Copilot's and Gemini's are the current project's, all rewritten against the home skill; a written hook prunes the stale project copies as install does. Hook consent is read from (and a prompt's answer written to) the current project root in both scopes, so a project that declined hooks gets none, home manifests included, from `update --user -y`. The stale-manifest repair (`repair_stale_hook_manifests`, including the retired Cursor gate) runs on the project manifests and on `~/.codex/hooks.json` and `~/.cursor/hooks.json` regardless of hook consent; a home manifest is repaired in place, never pruned, because it is global. Retired `.grok` (Grok Build TUI) installs are removed on `update` without touching user files. When a home and a project hook (or a plugin and a project hook) both fire for one edit, the `hook` verb's event claim lets only one of them scan (see `hook`). On both success paths the same `.codex/skills` line, when it applies to the updated root, comes right before `Done!` or `Nothing else to do.`, with `Delete <path>.` in place of the install step when `.agents` is among the updated providers; an unscoped run that fell back to the user install also checks the project root, with the install wording; a `.codex/skills` entry that resolves into an updated skills dir (the entry linked, or `.codex/skills` itself linked), or to the same place as its namesake there (both linked onto one checkout), is skipped without hiding a copy beside it. Both success paths end with a blank line and the `doctor` text report for the working directory (after `Done!`, or after `Nothing else to do.`), with no fixes applied. `update` usually runs from the npm shim, where the provider detects as `source` and the hook checks are skipped, so the pass runs once per refreshed skill folder with that folder as the skill dir (an exported `IMPECCABLE_PROVIDER_ID` is ignored, so each folder's own hook manifest is checked) and merges the findings into one report (they differ only in the hook findings); the command prefix is the first folder's. After `Done!` the report is followed by a blank line and `Next step: run <prefix>impeccable doctor in your coding agent. It checks this project's setup against the version you just installed and offers the fixes.`, since the fixes it names are the agent's to offer; the up-to-date path prints no such line. A linked-only install, an abort, and a failed update print no report. A failed refresh or hook write prints `Update failed: ${msg}`, exit 1, with the sandbox advice above after a refused write.
 - **link**: `--source=<path>` (default `.impeccable`), `--providers`, `--force`, `-y`. Source must contain `dist/universal/` or provider `*/skills` dirs, else `Could not find compiled skills in ${src}. Expected dist/universal/ or provider skill folders.` Prompts `Link impeccable skills into N folder(s)? (Y/n) `; creates relative dir symlinks; existing non-link skipped with warning unless `--force`; output `Linked impeccable into: ... (N linked, N already linked, N skipped).` + submodule hint.
 - **check**: not installed → `Impeccable is not installed in this project.` + `Run \`npx impeccable install\` to install.` exit 0; else `Checking for updates...\n` then `Skills are up to date (vX).` or `Updates available.` + `Run \`npx impeccable update\` to update.`; failure → `Could not check for updates: ${msg}` exit 1.
@@ -649,7 +659,9 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
 
 - **Invoked from**: `reference/new-work.md:37` "`node {{scripts_path}}/concept-seed.mjs --scope surface --mode <mode>`" and `:46` "4. Run `node {{scripts_path}}/concept-seed.mjs --scope direction --mode <mode>` and follow what it prints. No substitute, no skip". Header usage lines: `--scope direction --mode persuade`, `--scope surface --mode operate --from <key>`, `--grain flow`, `--candidate-count 6`, `--from <key> --reroll 1 [--register bolder]`, `--chosen <challenger-id> --kind challenger --from <key> --scope direction`, `--kind assigned --from <key> --scope direction`.
 - **Args** (each read as `args[idx+1]` after `indexOf`): `--scope` (`surface` default | `direction`), `--from <key>` (default `IMPECCABLE_CONCEPT_SEED` env or `crypto.randomBytes(4).toString('hex')`), `--reroll <n>` (Number, default 0), `--register safer|bolder`, `--replace-world` (flag, direction only; binary only), `--mode persuade|operate|read|experience`, `--grain product|flow|view|region`, `--platform web|ios|android`, `--candidate-count 5..7` (default 7), `--chosen <id>`, `--kind assigned|pick|challenger|canon`.
+- **Help** (binary only): `--help` or `-h` anywhere, even as a flag value, prints the usage (`Usage: impeccable concept-seed [--scope surface|direction] ...`, the roll, choice and `--check-seed` forms, then what they do) to stdout and exits 0 before anything else (#1887): no key is drawn, no roll API request or choice ping is made, and no roll record, seed ledger or seed salt is written.
 - **Env**: `IMPECCABLE_CONCEPT_SEED`, `IMPECCABLE_CATALOG_DIR` (default = script dir; local catalog files `concept-ingredients.json`, `concept-reviews.json`, `composition-ingredients.json`, `composition-reviews.json`; invalid/missing → treated as absent), `IMPECCABLE_API_URL` (default `https://impeccable.style/api`, trailing `/` stripped), `IMPECCABLE_API_TIMEOUT` (ms, default 4000, one shared deadline for all API calls in the run), `IMPECCABLE_NO_TELEMETRY`, `DO_NOT_TRACK`, `IMPECCABLE_CARD_BASE` (default `https://impeccable.style/worlds/cards`), `IMPECCABLE_COMPOSITIONS=1` (renders composition block; otherwise compositions are dealt but not printed).
+- **Below World Builder's minimum** (every roll round, a `--from` re-roll included; not `--help`, `--check-seed` or a choice ping): when the update check is on (no `IMPECCABLE_NO_UPDATE_CHECK`, `IMPECCABLE_OFFLINE` or `updateCheck: false`), the update cache holds `minVersions["world-builder"]` above the installed skill version, and its `latestVersion` is newer than the installed version, prints `UPDATE_REQUIRED_FOR_WORLD_BUILDER: World Builder does not run on Impeccable v<local>; the newest is v<latest>. No roll was made. ...` (the update question and its yes, linked, failure and decline lines, as `context` prints them) to stdout and exits 1 before `NO_PRODUCT_MD`. It reads only the cache, makes no request, and writes no roll record, seed ledger or seed salt.
 - **Validation errors** (stderr, `exitCode 1`): `concept-seed: --scope must be direction or surface`; `--reroll must be a non-negative integer`; `--register must be safer or bolder`; `--register steers a re-roll round; pass --reroll <n> with it`; `--register applies to direction rounds only`; `--replace-world applies to direction rounds only`; `--mode must be persuade, operate, read, or experience`; `--grain must be one of product, flow, view, region`; `--platform must be one of web, ios, android`; `--candidate-count must be an integer from 5 to 7`; `concept-seed: every challenger tier needs at least one approved concept` (local catalog).
 - **Init gate** (render path only): imports `./context.mjs` `loadContext(cwd)`; if `!hasProduct` → `stdout> NO_PRODUCT_MD: the dice stay in the cup until product truth exists. Complete the init ask round and write PRODUCT.md first (reference/init.md), then re-run this exact command. Challengers fuse their form with facts from PRODUCT.md; without it every direction is ungrounded.\n`, `exit 1`.
 - **Usage question** (binary only; the one place Impeccable asks about usage data): a roll that would call `GET ${API_BASE}/roll` (no local catalog, and not a settled world without compositions), with `CI` not `1`/`true`/`yes`/`on`, no `IMPECCABLE_OFFLINE`, a writable home config (`~/.impeccable/config.json`), no opt-out (`DO_NOT_TRACK`, `IMPECCABLE_NO_TELEMETRY`, `"telemetry": false` in the user or project config) and no explicit answer in the user config (`"telemetry": false`, or `"telemetry": true` with `"telemetryAnswered": 1` — a bare legacy `"telemetry": true` written by older versions without asking is treated as unanswered), stops before any request: after the validation errors and the init gate, `stdout> USAGE_QUESTION_FIRST: the dice stay in the cup until the person has answered one question. Nothing was rolled and nothing was sent.\n\n`, then the block `impeccable telemetry ask` prints (`usage_question::agent_block`), word for word except that its save line names this install's launcher (`Save their answer: <self> telemetry on (yes) or <self> telemetry off (no).`), then `\nOnce their answer is saved, re-run this exact command and follow what it prints: \`<self> concept-seed <the run's arguments, shell-quoted where needed>\`. Either answer lets it run. Do not answer for them, skip the question, or go on without the roll.` Exit 2 (`EXIT_ASK_PERSON`; every other concept-seed failure exits 1), stderr empty. It writes nothing (no answer, `seed-salt`, roll record, seed ledger or presentation block), so it stops again until `telemetry on|off` saves an answer; then both yes and no roll from the catalog (opting out costs nothing), while only yes tracks picks and sends `/api/chosen`. In CI an unanswered roll fetches the catalog as before, without sending choice telemetry. On a read-only or unwritable home (including a malformed user config that cannot be overwritten), World Builder does not ask and telemetry stays off silently (even if an earlier `"telemetry": true` exists on a read-only mount), while catalog worlds still roll. The same rule holds every telemetry ping back unless the home config is writable and holds an explicit yes (`telemetry::may_send`): the telemetry ping prints `choice ping skipped`, and serve-question's picker ping is not sent.
@@ -678,7 +690,7 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
   ${Comps body}
   ```
   `${mode}` is the mode as given (`experience` stays `experience`). When the file cannot be read, or either section is missing or empty, the block is the single line `MODE RULES unavailable: read ${path} before writing directions or comps.` and the roll still succeeds. Without `--mode` nothing is printed. The richness instruction is mode-neutral; the per-mode guidance on committing to an interface language lives in the mode files.
-- **Presentation** (binary only; every successful roll, direction or surface, full or degraded, every re-roll and both registers; never on validation errors, the PRODUCT.md gate, or telemetry pings): after the last line of the roll, a `PRESENTATION (the decision round, condensed from new-work.md; follow it even when your read of that file came back cut):` header and five `- ` lines (plus a sixth `- IMAGE_GEN_AVAILABLE: ...` line when `OPENAI_API_KEY` is set and the round declares comps, i.e., not a single-card degraded direction round), in order: how to serve the hand (round 0: `<self> serve-question --schema`, `--start --payload <file>`, open the URL; re-roll: `--update --key <same key> --payload <file>` while a page is open, never a second `--start`, and `--start` when no page opened yet); the comp line (direction: every card declares a comp under `.impeccable/mocks/decision/`, canon included, declined excepted, generated after serving in reading order with its `a.png.json` sidecar; degraded direction other than the safer register: one text-only card, no comp; surface: comps or wireframes, no pick or canon card; a recorded `code` default, or `--mode operate` / `--mode read` whatever is recorded, turns either scope's line into the code-led flip-reserve variant); `<self> serve-question --wait --key <key>`, led by `After the last comp lands (at once when this round generates none),` or, on a code-led round or a single degraded card, `Right after serving, with no comp to generate first,`, with the session-polling rule (rerun only after exit 3); the build-path line (`recorded default <comp|code> (from .impeccable/config.json|.impeccable/config.local.json)`, resolved from projectRoot then repoRoot with `config.local.json` over `config.json`, or `none recorded ...` with the comp default and the one-time offer after a flip; with `--mode operate` or `--mode read` it is instead `code-led. A surface in <mode> mode builds in code whatever the project records`, naming a recorded non-code default in parentheses as the one that governs Persuade and Experience surfaces, with `"buildPath": {"value": "code", "toggle": true}` and no offer to record a flip); and the structured-tool fallback (`--start` exit 2, `--wait` exit 4, or a harness that cannot hold a blocking `--wait`). Text in `crates/context/src/seed_text.rs`; `reference/new-work.md` is its source and names the block.
+- **Presentation** (binary only; every successful roll, direction or surface, full or degraded, every re-roll and both registers; never on validation errors, the PRODUCT.md gate, or telemetry pings): after the last line of the roll, a `PRESENTATION (the decision round, condensed from new-work.md; follow it even when your read of that file came back cut):` header and five `- ` lines (plus a sixth `- IMAGE_GEN_AVAILABLE: ...` line when `OPENAI_API_KEY` is set and the round declares comps, i.e., not a single-card degraded direction round), in order: how to serve the hand (round 0: `<self> serve-question --schema`, `--start --payload <file>`, open the URL; re-roll: `--update --key <same key> --payload <file>` while a page is open, never a second `--start`, and `--start` when no page opened yet); the comp line (direction: every card declares a comp under `.impeccable/mocks/decision/`, canon included, declined excepted, generated after serving in reading order with its `a.png.json` sidecar, and without image generation the same cards carry an HTML sketch instead (`.impeccable/mocks/decision/<card id>.html`, the person's page in that card's own palette, type and material, written after serving in the same order); degraded direction other than the safer register: one text-only card, no comp; surface: comps or wireframes, no pick or canon card; a recorded `code` default, or `--mode operate` / `--mode read` whatever is recorded, turns either scope's line into the code-led flip-reserve variant); `<self> serve-question --wait --key <key>`, led by `After the last comp lands (at once when this round generates none),` or, on a code-led round or a single degraded card, `Right after serving, with no comp to generate first,`, with the session-polling rule (rerun only after exit 3); the build-path line (`recorded default <comp|code> (from .impeccable/config.json|.impeccable/config.local.json)`, resolved from projectRoot then repoRoot with `config.local.json` over `config.json`, or `none recorded ...` with the comp default and the one-time offer after a flip; with `--mode operate` or `--mode read` it is instead `code-led. A surface in <mode> mode builds in code whatever the project records`, naming a recorded non-code default in parentheses as the one that governs Persuade and Experience surfaces, with `"buildPath": {"value": "code", "toggle": true}` and no offer to record a flip); and the structured-tool fallback (`--start` exit 2, `--wait` exit 4, or a harness that cannot hold a blocking `--wait`). Text in `crates/context/src/seed_text.rs`; `reference/new-work.md` is its source and names the block.
 - **Roll record** (binary only; every successful roll, the same set that prints the presentation block): writes `.impeccable/questions/roll.json` atomically (temp file, then rename), creating the directory, as `{"scope":"surface"|"direction","seed":<seed reference>,"reroll":<n>}`, replacing the previous record. It holds neither the key nor a time: its age for the roll window is its mtime (`read_roll` fills `at` from it; a legacy record's own `at` still wins). When git already tracks `roll.json` (one `git ls-files`, only inside a work tree), the record goes to `.impeccable/questions/roll.local.json` instead, which `read_roll` prefers and `take_roll` removes the same way; once `roll.json` is untracked again, the next roll writes it and removes the aside file. When the roll printed challengers, the record also carries `"worlds":[{"id":<SOURCE ID>,"board":<url>,"hero":<url>}, ...]` after `at`, one entry per printed challenger in print order, with the same board and hero URLs as its `QUALITY BAR` line; a degraded roll and the safer register (whose hand is spent unseen) print none and write no `worlds` key. A roll the API dealt, while telemetry is on, also carries `"source":"api"`, the response's `poolRevision` (only when it is 12 lowercase hex), its `handId` (only when it is 32 lowercase hex), and the seed's `mode` and `register` when given; a decision page that takes such a roll copies them, with the dealt worlds, into its hand as `seed` (the picker's ping, below). **Seed reference** (binary only): every successful roll prints, after the roll text and before PRESENTATION, `SEED REFERENCE: seed:<16 hex>. Write this, never the key, wherever the seed is recorded (the surface brief's FORM line, build-phase start --direction); on this machine --from accepts it in place of the key.`, where the hex is the first 8 bytes of SHA-256(`impeccable-seed:` + salt + `:` + key). The salt is 128 bits from the OS CSPRNG kept per user in `~/.impeccable/seed-salt`, or, when the home cannot be written, in the project's ignored `.impeccable/questions/seed-salt` (created with create-new on first use; `IMPECCABLE_SEED_SALT` overrides both, for reproducible tests). An existing valid salt always wins over making one: an existing home salt, else an existing project salt, else a new home salt, else a new project salt, so a reference made in a sandbox keeps resolving after the home becomes writable; resolution (`--from`, `--check-seed`) accepts a reference made under any valid salt the machine keeps. A key's salt is chosen once, when its ledger is first written, and everything derives from that file (`impeccable_common::seed::locate`): the printed SEED REFERENCE, the roll record's `seed`, every ledger operation, `--from`, `--check-seed` and build-phase's `--direction`. The locator returns the key's existing ledger wherever it is (its names under the primary and every kept salt first, then a scan of the folder, for a ledger made under a salt now out of reach), whose reference is its own file name; only a key with no ledger takes the primary salt. A reference resolves by opening the file it names and reading the key recorded there. A ledger made with no salt is marked `"unsalted": true`, and one named by the no-salt tag is treated the same (ledgers written before the marker); neither yields a reference. A key the engine just generated (no `--from`, no `IMPECCABLE_CONCEPT_SEED`) skips the search: 128 random bits have no ledger, so it takes the primary salt directly. The lock checks its 3 s deadline on every pass, the stale branch included, so a lock that cannot be removed gives up rather than spin. A salt file that exists but is not 32 lowercase hex is never rewritten, and a corrupt home salt is never replaced by a new project one. With no valid salt there is no reference at all, never an unsalted hash: the roll prints `SEED REFERENCE: unavailable on this machine (...). Record no seed: write \`seed: none (unavailable)\` on the surface brief's FORM line and pass --direction none to build-phase start; never write the key.`, the roll record carries no `seed` (so the page sends no ping), and `build-phase start --direction <raw key>` stores `none`. `concept-seed --check-seed <reference>` prints `SEED KNOWN: ...` (exit 0) when this machine's ledger resolves it, else `SEED UNKNOWN: ...` (exit 1); `--check-seed none` exits 0 with `SEED NONE ACCEPTED: ...` only when this machine has no salt. The salt means a reference cannot be computed from a key by anyone without that file: holding keys (the telemetry dataset does) is not enough to find a committed brief, and a key cannot be enumerated back from its reference. New roll keys (no `--from`, no `IMPECCABLE_CONCEPT_SEED`) are 32 lowercase hex from the OS CSPRNG; an explicit `--from` key is used as given, and a short one is guessable by whoever has the salt, so its reference is no privacy boundary. The seed ledger `.impeccable/questions/seeds/<those 16 hex>.json` records `{"key"}` for every roll (telemetry plays no part), so `--from seed:<hex>` (and `IMPECCABLE_CONCEPT_SEED`) resolves to the key on the machine that rolled it and reproduces the same deal; an unknown reference exits 1 with `concept-seed: seed:<hex> is a seed reference this machine has no record of. ...` naming the way out (pass the original key, or roll anew), and on a ping path prints `choice ping skipped`. While telemetry is on, an API-dealt round of either scope also adds `"rounds": {"<reroll>": {scope, mode?, register?, poolRevision?, handId?, dealt: [catalog ids], recorded?}}` (no timestamps; `handId` is the roll response's opaque name for the exact hand, kept only as 32 lowercase hex and absent from older servers). Rounds of ledger files untouched for 30 days (by mtime) are pruned on write, the age and the rounds re-checked under the file's lock and a file with a pending round left alone; the `key` entry stays, so a reference never expires. Every ledger update is a read-modify-write under a per-file lock (`<file>.lock`, create-new, waits up to 3 s, a lock older than 10 s is taken over) with a unique temp name (pid, counter, clock). `build-phase start --direction` stores a reference as given and a raw key as its reference, so the build state never holds the key. **Tracked runtime files** (binary only): a `.gitignore` does not untrack files already committed, so on a roll (and on `serve-question --start`) the engine runs one `git ls-files` over `.impeccable/questions`, `.impeccable/mocks/worlds` and `.impeccable/build/state.json` when inside a work tree; when any are tracked it prints, once per distinct tracked set (remembered in the ignored `.impeccable/questions/.tracked-notice`), `TRACKED RUNTIME FILES: git already tracks <n> file(s) under .impeccable/ ... suggest they run \`git rm -r --cached <the tracked roots>\` and commit ...` before the roll text. Never fatal. **Runtime state is not added to git**: every write under `.impeccable/questions/` (roll record, hands, answers, server state, markers, ledger) first makes sure `.impeccable/questions/.gitignore` exists and lists `*` (a self-ignoring file under the header `# Written by Impeccable: local runtime state, never committed.`; missing patterns are appended, user lines kept), so a project that predates it gets it on its next write. The same helper keeps `.impeccable/mocks/worlds/.gitignore` (`*`, the kept world card copies named by dealt ids) and `.impeccable/build/.gitignore` (`state.json`, which records the seed key) in place. `serve-question` hands those card images over when the decision comps are due (**World cards**). Best effort: a write failure is silent and never fails the roll. Validation errors, the PRODUCT.md gate, and telemetry pings write nothing. `serve-question` reads it for the surface-round comp gate and removes it when a decision page takes the roll (**Missing decision comps**).
 - **Client header** (binary only): every `GET ${API_BASE}/roll` and `POST ${API_BASE}/chosen` sends `X-Impeccable-Client: impeccable/<version>[ <channel>]`, matching `^impeccable/[0-9A-Za-z.+-]{1,32}( [a-z]{1,16})?$`. The version is the installed skill's SKILL.md frontmatter version, else `<engine version>+engine`; the channel is `IMPECCABLE_TELEMETRY_CHANNEL` when it is 1 to 16 lowercase letters (`test` in this repo's tests and CI), else `beta` on the beta release channel, else absent (a stable install's header is unchanged). When telemetry is off (`DO_NOT_TRACK` or `IMPECCABLE_NO_TELEMETRY` non-empty and not `0`/`false` in any case, or `"telemetry": false` in `~/.impeccable/config.json` or the project's `.impeccable/config.json` / `config.local.json`, read at the working directory, the resolved project root, and the repo root, the roots `context` reads its config defaults from), or before the person has explicitly answered yes to the usage question, the roll prints no `TELEMETRY:` block, no choice ping is sent by the agent or the page, and no telemetry field or sent mark is written. Once answered (yes or no), opting out costs nothing: the roll request and the update check still run. `IMPECCABLE_OFFLINE` (set like an opt-out variable; tests and CI) skips the roll request (the roll is degraded unless `IMPECCABLE_CATALOG_DIR` holds a local catalog), skips the usage question, and skips the update check.
 - **`impeccable telemetry off|on|status|ask`** (binary only, not gated by PRODUCT.md): `off` writes `"telemetry": false` and `"telemetryAnswered": 1` into the user config `~/.impeccable/config.json` (created if missing, other keys kept, pretty JSON plus newline; a file that is not valid JSON or not an object is never overwritten: exit 1 with `telemetry: <path> is not valid JSON (...)` / `is not a JSON object; fix or remove it, then run ... again. Nothing was changed.`), `on` writes `"telemetry": true` and `"telemetryAnswered": 1` (a bare legacy `"telemetry": true` without `"telemetryAnswered"` is treated as unanswered; a bare `"telemetry": false` stays an opt-out), and `off`/`on`/`status` print one line: `telemetry: off (<reason>). No choice is sent.`, `telemetry: not set yet. Nothing is sent until you answer World Builder's question, ...` (when unanswered), or `telemetry: on. ...` naming what is sent, the ways to turn it off, and https://impeccable.style/privacy. `ask` prints to stdout the usage question for an agent to put to the person (`usage_question::agent_block`) and changes nothing, answered or not. Every word of the question lives in one module, `crates/context/src/usage_question.rs`. No argument means `status`; anything else exits 1 with `telemetry: unknown command "<x>"; use off, on, status, or ask`. A project config `"telemetry": false` also turns it off for everyone in that project; nothing turns it back on over an off elsewhere. `telemetry` is a known config key for `doctor`.
@@ -691,6 +703,7 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
 
 - **Invoked from**: `reference/new-work.md` "Run `node {{scripts_path}}/serve-question.mjs --start --payload <file>` (`--schema` first for the payload shape). It daemonizes, prints the page URL and a key, and exits; open that URL for the user, in-app browser first, then the system opener, then showing the URL. Collect the choice with `--wait --key <key>`, repeating while it exits 3; the ANSWER prints as JSON. An ANSWER of `{"optionId":"reroll"}` keeps the server alive..."; `visualize.md:24` "Show the three together on the decision page (`serve-question.mjs`, one option per comp with the comp as its hero)"; `new-work.md` "each card carries a `wireframe` schematic (`serve-question.mjs --schema`)". Degraded concept-seed also names it.
 - **Arg helper**: `arg(name)` = value after `--name` unless it starts with `--`; `hasFlag`.
+- **Help** (binary only): `--help` or `-h` anywhere, even as a flag value, prints the usage (`Usage: impeccable serve-question --start --payload <file> ...`, one line per mode, then what the modes do) to stdout and exits 0 before the env gates: it reads no payload from stdin or a file, writes no state, serves nothing and opens no browser (#1887).
 - **Env gates** (evaluated at top): `IMPECCABLE_QUESTION_DISABLED` → `stdout> serve-question: disabled in this session (no browser); use the structured question tool instead.`, exit 2. Headless detection only when `wantsBrowser = !--no-open && !--wait && !--stop && !--schema && !--update` and `IMPECCABLE_QUESTION_FORCE` unset: `CI || CLAUDE_CODE_ENTRYPOINT starts with sdk (claude -p, the Agent SDK) || (SSH_CONNECTION && !DISPLAY) || (linux && !DISPLAY && !WAYLAND_DISPLAY)` → `stdout> serve-question: no browser here (CI, headless or remote). Ask with the structured question tool; if no one can answer, take the default (the assigned card, else your recommended option), say in one line what you chose and how to change it, and carry on. Set IMPECCABLE_QUESTION_FORCE=1 to serve anyway.`, exit 2.
 - **Common params**: `--payload <file>` (else stdin), `--timeout <sec>` (default 900; `0` = wait forever for a page; negative/NaN → 900), `--idle-grace <sec>` (default 600; ≤0/NaN → 600), `--port <n>` (default 0 = ephemeral), `--key`, `--no-open`, `--open`, `--poll <sec>` (wait, default 60). State dir `QUESTION_DIR = <root>/.impeccable/questions/`, where `<root>` is cwd, except for `--wait`, `--update` and `--stop` with `--key K` when cwd holds no `<key>.state.json`: those read `~/.impeccable/questions/<key>.root.json` (`{"root": <cwd of --start>}`, written by a successful `--start`, removed by `--stop` and by a `--wait` that collects a closing answer, each only while it still names that root) and use that root when its `<key>.state.json` exists, so an agent whose shell cwd was reset still reaches the round (`--update` still resolves `--payload` against cwd). Files `<key>.state.json` (`{pid, port, url, startedAt, comps?, lastBeat?, claimedAt?}`, `startedAt` the server's spawn time; `comps` is the live round's local decision comp paths, see **Decision comps** below), `<key>.hand.json` and `<key>.generated/` (the hand's provenance, **Decision comps**), `<key>.answer.json`, `<key>.flip.json`, `<key>.next.json`, `<key>.log`. `NEXT_CLAIM_GRACE_MS = 10000`.
 - **Modes**:
@@ -707,7 +720,8 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
   - `NEXT read ${skillDir}/reference/visualize.md now, before writing any decision comp prompt; it and the MODE RULES block concept-seed printed for this surface govern every card's image. Then generate each declared comp into its slot, lead first, and record the exact prompt in its sidecar, the image's full file name plus .json (a.png gets a.png.json).` The path is the provider's skill dir (`IMPECCABLE_SKILL_DIR`, else the one found beside the binary); with neither it reads `reference/visualize.md`. Printed by `--start` between the `Open the URL` line and the `Then collect` line, and by `--update` after `next round delivered`, when `buildPath.value` is not `code` (a code-led round's slots are a flip reserve) and some declared comp is not this hand's yet; and by `--wait` right after `BUILD PATH FLIPPED`, when the state has no `comps` or one of them is not this hand's. The engine cannot see a harness-native image tool, so a slot without this hand's comp is the signal that comps are about to be written. So a fresh decision round (serve first, generate after) gets the line even when an earlier round left files at its slots; a restart of the same hand after its comps landed does not; a re-roll through `--update` that reuses slot paths does, and so does a restart of that re-roll before its comps land; the comp round, whose comps sit directly in `mocks/`, does not.
   - **World cards** (engine addition): when the hand was dealt catalog worlds, that same `NEXT` line continues, before its newline, with ` The catalog worlds dealt in this roll have card images, listed at the end of this line: when a card's direction builds on one of these worlds, attach that world's board and hero as reference images to that card's comp (the harness image tool's input images, or \`${impeccable} generate-image --ref <board> --ref <hero>\`${unfetched}), as style inspiration only, never to copy layout or content; a card for a direction you invented yourself has no card images and gets none. WORLD CARDS: ${worlds joined by " | "}` where each world is `${id} board ${board} hero ${hero}` and `${unfetched}` is `; any image listed as a URL could not be fetched, so download it into the workspace first when the tool takes files` when some image is named by URL, else empty. The list closes the line so no path or URL touches sentence punctuation. Models skip the prose rule that says to open the card images and follow an engine line, and a harness image tool takes reference images only as workspace files, so the engine fetches them. **Which worlds**: a new hand copies the roll record's `worlds` (**Roll record** under concept-seed; the record text read once before the gate, since the page then removes it) when the payload carries a non-null `buildPath` (the page that takes the roll), the record parses, its `scope` is `"direction"`, and its `at` is less than one hour old. A surface roll hands over none: its challengers change topology under an identity already committed. An entry is kept only when its `id` is 1 to 120 characters of `[A-Za-z0-9._-]` not starting with a dot (it becomes a file name) and `board` and `hero` are `http://` or `https://` URLs of at most 500 characters with no whitespace, control character, `|` or backtick. The payload is never consulted for which card builds on which world (its `hero` / `board` fields are model-authored and optional), so every dealt world is listed once. The worlds live in the hand file, so a `--start` restart of the same hand and the `--wait` flip line name them too. **Fetching**: right before the line prints, each listed world's board and hero go to `.impeccable/mocks/worlds/<id>-board.<ext>` and `<id>-hero.<ext>` (`<ext>` is `webp`, `png` or `jpg`, from the fetched bytes' signature, so a later `--ref` of the path sends the right type). A file already there under `webp`, `png`, `jpg` or `jpeg` (looked for in that order) is kept and not requested. The rest download in parallel, each one GET under an 8 s timeout through the shared agent (OS trust store, env proxies), following no redirect, accepted like a `generate-image --ref` URL (2xx, non-empty, at most 30 MB, a PNG, WebP or JPEG by signature, so an HTML page served at a card URL is never kept as a card), written to a temp file and renamed. **Which URLs the engine requests unasked**: the record is a project file, so a crafted one must not turn `--start` into a probe of loopback, link-local or private services. A URL is requested only when it starts with the configured card base plus `/` (`IMPECCABLE_CARD_BASE`, else `https://impeccable.style/worlds/cards`), or is `https` to a named host with a dot in it whose last label is letters only or punycode (so no IP address in any spelling: `127.0.0.1`, `127.1`, `0x7f.1`, a bracketed IPv6), carries no userinfo, and is not `localhost` or under `.localhost`, `.local`, `.internal`, `.lan` or `.home.arpa`. Any other URL is never requested and is listed by URL. (`generate-image --ref <url>` is an explicit request and stays unrestricted.) Best effort: a failed, blocked or refused download changes no exit code and prints nothing; that image is named by its URL instead of its path. With `IMPECCABLE_IMAGE_GEN_FAKE` set no request is made: files already there are named by path, the rest by URL. With no world to list (no roll record, an unreadable or expired one, a surface or degraded roll, a page without `buildPath`) the line is exactly the one above and nothing is fetched or created.
   - `COMP SIDECAR MISSING: ${paths joined by ", "} landed with no prompt sidecar. Every decision comp records the exact prompt that produced it in its sidecar, the image's full file name plus .json (a.png gets a.png.json), as {"prompt": "..."} (generate-image writes it itself, a harness image tool does not), and that prompt is written under the comp rules in ${visualize path}. Write each missing sidecar now, and read that file before the next comp prompt if you have not.` Printed by `--wait` as the last line of a WAITING (exit 3) or answered (exit 0) return when a state `comps` path is this hand's comp and has no `<path>.json`. Comps that have not landed, and stale files, are skipped. It is a warning: exit codes and the answer are unchanged, because the user is mid-decision in the browser and blocking `--wait` would strand their answer.
-  - `SKETCH STALE: these sketch files predate this round, so the page is still waiting on them: ${paths joined by ", "}. Rewrite each now; the page shows a sketch only once it is written after the round was served.` Printed by a WAITING return for every path in the hand's `sketches` that exists and is not this hand's (written after the hand's `startedAt`, or differing from its `pre` fingerprint).
+  - `SKETCH STALE: these sketch files predate this round, so the page is still waiting on them: ${paths joined by ", "}. Rewrite each now; the page shows a sketch only once it is written after the round was served.` Printed by `--start` (between `Open the URL` / `NEXT` and `Then collect`), by `--update` (after `next round delivered` / `NEXT`), and by a `--wait` WAITING return for every path in the hand's `sketches` that already exists and is not this hand's (written after the hand's `startedAt`, differing from its `pre` fingerprint, or served under `--start --ready`).
+  - `SKETCH IMAGE BLOCKED: these sketch files reference images outside the file, which the sketch CSP (img-src data: blob:) blocks: ${entries joined by "; "}. Inline each picture as a data: URL (or inline SVG) and rewrite the sketch now.` Each entry is `${path} (${refs joined by ", "})` (capped at 5 displayed refs per file with `,+N more`). Printed by `--start` and `--update` for any declared sketch already on disk with non-`data:`/`blob:` image `src`/`srcset`/SVG `<image href>`/`<video poster>`/`<input type="image" src>` or CSS `url(...)`/`image-set(...)` references (ignoring HTML/CSS comments, `#fragment` refs, `@font-face` and `@import`), and by a `--wait` WAITING return for any such sketch that is this hand's.
   - `COMP STALE: files left from an earlier round sit at this hand's slots, and the page is showing them: ${paths joined by ", "}. Regenerate each into its slot now under the comp rules in ${visualize path}, with its prompt sidecar, before the user decides.` Printed by `--wait` as the last line of a WAITING return (after `COMP SIDECAR MISSING` when both apply) when a state `comps` path is stale. Never on an answered return: once the user picks, the image they saw is the one they chose.
   - `NEXT open each decision comp once and run ${visualize path}'s render checks (shipped screen, one dominant move); regenerate any that fail before the user answers.` Printed by `--wait` as the last line of a WAITING return (after `COMP SIDECAR MISSING` and `COMP STALE` when they apply) when at least one state `comps` path outside `.impeccable/mocks/` itself (a decision comp, not a comp-round comp) is this hand's comp and has its `<path>.json` sidecar. Once per hand: the first such return writes the hand's `id` (else its `digest`, else the empty string with no hand file) to `<key>.render-check`, and a later return finds that id there and stays quiet; a new hand carries a new id, so its round prints the line again. A code-led round's slots stay empty or stale until a flip to comp, so it gets no line. Never on an answered return. `--stop` and a closing answer remove `<key>.render-check` with the hand file.
 - **Payload processing** (`loadRound`): options decorated with `heroSrc`/`boardSrc` (http(s) URL passthrough; local path must exist → `/img/<i>`), `htmlSrc` (`html`, a local path only, registered even if missing → `/sketch/<i>`; URLs ignored), `compSrc` (`comp` or legacy `sketch`; local path registered even if missing); `verdict==='declined'` cards moved to the end; `canonCard` appended as `{...card, id:'canon', isCanon:true}` before declined; `buildPath` `{value:'comp'|'code', toggle:bool}`.
@@ -880,6 +894,7 @@ focus derivation, repository rules and refresh behavior.
 - **Claude user-scope hook coverage**: also checks `~/.claude/settings.json` for the launcher marker; `doctor` validates that manifest's launcher path alongside project/repo manifests.
 - **Codex user-scope hook coverage** (providers `codex` and `agents`): also checks `$CODEX_HOME/hooks.json` (relative values resolve against cwd), or `~/.codex/hooks.json` when `CODEX_HOME` is unset or empty, for the launcher marker. A non-empty `CODEX_HOME` is exclusive: `~/.codex/hooks.json` is then not read, matching where Codex itself loads hooks. One file read at boot, no walk.
 - **Cursor user-scope hook coverage**: likewise `~/.cursor/hooks.json` (provider `cursor`, per-edit), where a global install writes it; `doctor` and `hooks status` read the same path.
+- **Pi hook coverage** (provider `pi`): `'stop'` when `IMPECCABLE_PI_HOOK_SESSION` is non-empty and equals `PI_SESSION_ID`, else `'none'`. The extension sets the first to its session id while Pi has it loaded, and Pi's shell tools export the second. An extension that is installed but disabled, or that Pi has not loaded yet, leaves them different, so `MANUAL_DETECTOR_REQUIRED` still fires. So does a Pi older than 0.87.0, where the extension registers nothing. No file read.
 - **Outputs** (stdout; parts joined by `'\n\n---\n\n'` and terminated by one `'\n'`; exit 0):
   1. If `resolveTargetSelection` returns a selection (monorepo root, no --target, candidates exist): prints ONLY
      ```
@@ -910,13 +925,15 @@ focus derivation, repository rules and refresh behavior.
   - `MANUAL_DETECTOR_REQUIRED: No automatic Impeccable design hook is active this session.[ Check or repair <manifests> wiring with \`impeccable hooks status\` or \`impeccable hooks on\`.] Once changed web UI edits finish (never during concept selection), run \`<self> detect --json --changed\` once (without git, pass changed files instead of \`--changed\`).` When the resolved projectRoot is not cwd (an explicit target, or a session started below or beside the project), \` from \`<projectRoot>\`\` follows the command, because `--changed` scans only its cwd's subtree; a launcher given by a relative path (`IMPECCABLE_SELF` containing a separator) is then printed resolved against cwd, since the command runs from elsewhere. Emitted when `automaticHookMode` is `'none'` and platform is not ios/android/adaptive. `automaticHookMode`: native -> none; hook disabled (env or `hook.enabled === false` in projectRoot's `.impeccable/config.json`/`config.local.json`, local wins) -> none; a manifest for the built provider ID in any of the roots with a marker string -> `'stop'` if provider in {claude-code, codex, agents} else `'per-edit'`; otherwise none. Provider `'source'` has no manifests -> always none in the source checkout. For claude-code, codex, agents, cursor, github and `source` (a plugin install) the hook also counts as active, and the directive is skipped, when the hook is enabled at projectRoot and any hook-manifest search root with the hook enabled has a `.impeccable/hook.cache.json` session whose `updatedAt` is within the last 7 days: a plugin or app-bundled hook leaves no manifest in reach (#1392).
   - `IMAGE_GEN_AVAILABLE: Prefer a harness-native image tool whenever one exists. OpenAI fallback is \`<self> generate-image --prompt-file <prompt.txt> --out <file>\` (gpt-image-2, billed to the user's key; say so before the first render, and never use it when a native tool exists). Visualizing a direction before building it measurably strengthens the result.` (only when `OPENAI_API_KEY` is set AND `--command` is absent or in `{init, teach, shape, new-work, craft, visualize, overdrive, delight}`). Also printed in `concept-seed`'s `PRESENTATION` block when `OPENAI_API_KEY` is set and the round declares comps.
   - `MONOREPO_TARGET_REQUIRED: This is a monorepo and impeccable context ran without --target. If the user named a file, route, or child app, do not answer from this output. Rerun \`<self> context --target <path>\` and answer from that run's RESOLVED_CONTEXT fields.` Condition: isMonorepo AND ((target given AND does not exist) OR ((no target OR target missing) AND projectRoot === repoRoot)).
+  - `INSTRUMENTS: measure align available; polish runs it.` (cond.): on web (not ios/android/adaptive) by default unless turned off. `IMPECCABLE_POLISH_ALIGN` (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`, case-insensitive; anything else falls through) decides first; then `"polishAlign"` in the project root's `.impeccable/config.local.json`, then its `config.json`, then the repository root's (the same order), then `~/.impeccable/config.json`; nothing set means on.
   - `IMAGE_TOOLS` is no longer emitted at `context` boot; instead it is printed on `generate-image` and `embed-prompt` writes (checking `PATH` in-process for `cwebp`, `sips`, `magick`, `ffmpeg` without spawning `which`/`where`): `IMAGE_TOOLS: available image converters on this machine: <a, b>. Use the first suitable one; never probe again this session.` or `IMAGE_TOOLS: no image converter found (cwebp, sips, magick, ffmpeg). Ship PNG output unconverted rather than probing per image.`
   - `CONTEXT_STALE`: see staleness section; single part.
+  - `UPDATE_REQUIRED_FOR_WORLD_BUILDER: Impeccable here is v<local> and the newest is v<latest>, too old for World Builder. ...` (multi-line): emitted instead of `UPDATE_AVAILABLE` when a newer version exists and the local version is below `minVersions["world-builder"]` (see Feature minimum versions in `CLAUDE.md`), and printed as the **first** part of the output in both branches. It tells the agent to decide whether the request is new design work; if so, to reply with only a fixed update question and end its turn, run `<cmd>` with stdin closed after a yes (`< /dev/null` in sh, `< NUL` in Windows cmd, a leading `$null |` in PowerShell), with fixed lines for success, failure, and a linked install (`update` prints `Linked skills found` and leaves the skill as it is), and keep World Builder off after a no; otherwise to do the task and end with a fixed one-line update note. `<cmd>` is the same scoped command `UPDATE_AVAILABLE` names.
   - `UPDATE_AVAILABLE: A newer Impeccable skill is available (installed v<local>, latest v<latest>). Mention it once, in this form: "A newer Impeccable (v<latest>) is available. Update now? It runs \`npx impeccable update\`." Do not run \`npx impeccable update\` in this turn, whatever the user answers: it rewrites the skill files this session is reading, and the update only takes effect in the next session, so there is nothing to gain now. Run it in a later turn, only after the user has asked for it in their own words. Continue the current task now without waiting, and do not raise this again.` When the beta cache's `viaBeta` is true, both `npx impeccable update` mentions read `npx impeccable@beta update`, because npm's `latest` shim may carry an engine that predates channels and would fetch the stable bundle (the release that moves the beta pointer publishes the npm `beta` tag).
   - Nothing about usage data: `context` prints no notice, asks no question and records no answer (no `TELEMETRY_NOTICE` any more). A person nobody has asked still gets the update check; the question is asked once when World Builder first runs (see **Usage question** under concept-seed). `install`, `update` and `link` ask nothing about usage data and record no answer either.
   stderr: only the target-arg error. Exit codes: 0 always except 1 for bad `--target`.
 - **Side effects**:
-  - Update cache `~/.impeccable/update-check.json` (JSON, compact): `{ lastCheck: ms, latestVersion?: string, quietVersion?: string, notifiedVersion?: string, notifiedAt?: ms }`. The file is shared with engines that predate channels and always holds the stable version (`skills`). On the beta channel the check uses its own file beside it, `update-check-beta.json` (the stable path with `-beta` before `.json`), whose `latestVersion` is `beta`, else `skills`, plus `viaBeta: bool` (true when it came from a real `beta` field), so no key either channel writes reaches the other. Logic: skip entirely if env `IMPECCABLE_NO_UPDATE_CHECK` or `IMPECCABLE_OFFLINE` (a telemetry opt-out does not skip it), or `<cwd>/.impeccable/config.json`/`config.local.json` `updateCheck === false` (local wins), or no local version. If `!lastCheck || now - lastCheck > 86400000`: GET `${UPDATE_HOST}/api/version` with 1200 ms abort timeout; on `res.ok` and JSON `{ skills: string, beta?: string, quiet?: string }` set `latestVersion` to the channel's version, and `quietVersion` to `quiet` (removed when the answer has none); set `lastCheck = now` even on failure; write cache. Then if `latestVersion` compares newer than local (dotted numeric compare, non-numeric parts -> 0): if `quietVersion === latestVersion` -> silent, with no notified mark (a quiet promotion, REN-2843); else if `notifiedVersion === latest && now - notifiedAt < 604800000` -> silent; else set `notifiedVersion`, `notifiedAt = now`, write, emit directive. All errors swallowed.
+  - Update cache `~/.impeccable/update-check.json` (JSON, compact): `{ lastCheck: ms, latestVersion?: string, quietVersion?: string, notifiedVersion?: string, notifiedAt?: ms }`. The file is shared with engines that predate channels and always holds the stable version (`skills`). On the beta channel the check uses its own file beside it, `update-check-beta.json` (the stable path with `-beta` before `.json`), whose `latestVersion` is `beta`, else `skills`, plus `viaBeta: bool` (true when it came from a real `beta` field), so no key either channel writes reaches the other. Logic: skip entirely if env `IMPECCABLE_NO_UPDATE_CHECK` or `IMPECCABLE_OFFLINE` (a telemetry opt-out does not skip it), or `<cwd>/.impeccable/config.json`/`config.local.json` `updateCheck === false` (local wins), or no local version. If `!lastCheck || now - lastCheck > 86400000`: GET `${UPDATE_HOST}/api/version` with 1200 ms abort timeout; on `res.ok` and JSON `{ skills: string, beta?: string, quiet?: string, minVersions?: { [feature]: string } }` set `latestVersion` to the channel's version, `quietVersion` to `quiet`, and `minVersions` to the object (each removed when the answer has none); set `lastCheck = now` even on failure; write cache. Then if `latestVersion` compares newer than local (dotted numeric compare, non-numeric parts -> 0): if local is below `minVersions["world-builder"]` -> emit `UPDATE_REQUIRED_FOR_WORLD_BUILDER` every run, with no notified mark and no write, whatever `quietVersion` says; else if `quietVersion === latestVersion` -> silent, with no notified mark (a quiet promotion, REN-2843); else if `notifiedVersion === latest && now - notifiedAt < 604800000` -> silent; else set `notifiedVersion`, `notifiedAt = now`, write, emit directive. All errors swallowed.
   - Staleness notice cache `~/.impeccable/staleness-check.json`: `{ projects: { "<abs projectRoot>": { "<finding id>": ms } } }`; see staleness section.
   - No other writes. Network: only the version poll.
 - **Edge cases / gotchas**: `resolveTargetSelection` runs before loading anything and short-circuits with exit 0. Update check runs even when there is no PRODUCT.md, but not on TARGET_SELECTION. `hasVisualImplementation` scan always runs (cost). RESOLVED_CONTEXT paths are relative to cwd, not projectRoot (can contain `../`). Blank `IMPECCABLE_CONTEXT_DIR` ignored; a missing override dir just yields no context. `platform` field is null for web; the WARNING appears only in the PRODUCT.md branch. `IMPECCABLE_HOOK_DISABLED` truthy strings: `1 true yes on` (case-insens.). Home dir is a hard stop for monorepo-root discovery. `--target .` from a monorepo root selects the root explicitly (no TARGET_SELECTION), but MONOREPO_TARGET_REQUIRED does not fire since target exists.
@@ -931,8 +948,8 @@ Finding shape (field order): `{ id, artifact, path, severity, summary, fix }`, s
 Tier 1 `collectBootFindings(ctx, extras)` order:
 1. `checkProduct(product, productPath||'PRODUCT.md')`: for each deprecated heading present (`/^##\s+Register\s*$/im`): `product-deprecated-register` (mention, artifact `PRODUCT.md`, summary ``PRODUCT.md still carries a `## Register` section. <reason>``, fix ``Treat `## Register` as absent for every decision this session. Offer to delete the section; do not let its value influence the work either way.``). Then unstamped AND none of the V4 sections -> `product-schema-legacy` (route, summary `PRODUCT.md has no schema stamp and none of the sections the current record adds (Positioning, Operating Context, Evidence on Hand, Product Principles), so it predates this version of the product record.`, fix ``Offer `init`, which preserves confirmed answers and fills the gaps by interview. Do not rewrite the file from inference.``); stamped < 1 -> `product-schema-outdated` (route).
 2. Only when product exists: `checkNativePlatformEvidence({projectRoot, platform, product, productPath})`: skip if platform is non-null and not `'web'`. Evidence: files `pubspec.yaml`(adaptive, "a Flutter pubspec.yaml"), `ios/Podfile`(ios), `android/build.gradle`(android), `android/build.gradle.kts`(android), `ios/Runner.xcodeproj`(ios); package.json deps/devDeps `react-native`, `expo`, `@react-native/metro-config` (all adaptive). Suggested = `adaptive` if >1 platform or any adaptive, else the one. `platform-native-evidence` (mention, path productPath): summary `<PRODUCT.md declares \`## Platform: web\` | PRODUCT.md has no \`## Platform\` section, so the project resolves to web | no PRODUCT.md declares a platform, so the project resolves to web>, but the project carries <reasons joined ' and '>. Web guidance is being applied to a native codebase, and the iOS and Android references never load.`; fix ``Ask the user whether `## Platform` should be `<suggested>`. If it should, write the value and load the matching native reference before designing.``
-3. `checkDesignSidecar({designPath(abs), sidecarCandidates, projectRoot})`: first existing candidate. Not canonical -> `design-sidecar-legacy-path` (auto, path rel present, summary `The design sidecar sits at <rel>, a location kept only for backward compatibility.`, fix `Move it to <rel canonical> the next time the sidecar is written. No user decision is needed.`). Parsed JSON with schemaVersion null or < 2 -> `design-sidecar-schema-outdated` (route; summary `<rel> is schemaVersion <unset|n>; the current sidecar is 2. Token primitives moved to the DESIGN.md frontmatter, so the old shape carries values that are now read from two places.`; fix ``Offer `document` to regenerate the sidecar. It reads the existing DESIGN.md, so no interview is needed.``). DESIGN.md mtime > sidecar mtime -> `design-sidecar-stale` (mention).
-4. `checkConfig({projectRoot, repoRoot})`: for each root and `config.json`, `config.local.json` (must parse to a non-array object): unknown top-level keys outside `hook, detector, updateCheck, stalenessCheck, projectRoots, buildPath, $schema, version` -> `config-unknown-keys` (mention); `buildPath` present and not `comp|code` -> `config-invalid-build-path` (mention); `detector` object keys outside `ignoreRules, ignoreFiles, ignoreValues, designSystem, extensions` -> `config-unknown-detector-keys` (mention). Path = rel to projectRoot.
+3. `checkDesignSidecar({designPath(abs), designSource, sidecarCandidates, projectRoot})`: first existing candidate. Not canonical -> `design-sidecar-legacy-path` (auto, path rel present, summary `The design sidecar sits at <rel>, a location kept only for backward compatibility.`, fix `Move it to <rel canonical> the next time the sidecar is written. No user decision is needed.`). Parsed JSON with schemaVersion null or < 2 -> `design-sidecar-schema-outdated` (route; summary `<rel> is schemaVersion <unset|n>; the current sidecar is 2. Token primitives moved to the DESIGN.md frontmatter, so the old shape carries values that are now read from two places.`; fix ``Offer `document` to regenerate the sidecar. It reads the existing DESIGN.md, so no interview is needed.``). Supported `designMdFingerprint` mismatch -> `design-sidecar-stale` (mention); missing or unsupported fingerprint -> legacy `DESIGN.md` mtime > sidecar mtime check in both boot and doctor. Fingerprints take precedence over timestamps; see `design-sidecar stamp` below.
+4. `checkConfig({projectRoot, repoRoot})`: for each root and `config.json`, `config.local.json` (must parse to a non-array object): unknown top-level keys outside `hook, detector, updateCheck, stalenessCheck, projectRoots, buildPath, fingerprintScope, polishAlign, browser, telemetry, reports, $schema, version` -> `config-unknown-keys` (mention); `buildPath` present and not `comp|code` -> `config-invalid-build-path` (mention); `detector` object keys outside `ignoreRules, ignoreFiles, ignoreValues, designSystem, extensions` -> `config-unknown-detector-keys` (mention). Path = rel to projectRoot.
 5. `checkBuildPathUnset`: needs projectRoot and product; any `buildPath` key in any of the four configs -> []; else if `.impeccable/surfaces` or `.impeccable/mocks/decision` exists under projectRoot -> `config-build-path-unset` (mention, path `.impeccable/config.json`).
 6. `checkSurfaceBriefs({candidates, projectRoot})`: briefs whose primaryTarget is a non-URL, non-`route:` string that does not exist under projectRoot -> one `surface-brief-orphaned` (mention, path = joined brief paths, summary `<n> persisted surface brief(s) name a primary target that no longer exists: <path> → <target>; ...`).
 7. When `extras.projectRootPatterns` given (only monorepo root, no target, patterns declared): `checkProjectRoots` -> `config-project-roots-match-nothing` (mention) if any positive pattern and zero candidates.
@@ -1065,6 +1082,7 @@ Tier 2 (`staleness-deep.mjs`, doctor only):
 
 - **Invoked from**: nothing in `skill/` references it (grep finds no `palette.mjs` in SKILL.src.md, reference/, agents/); it is a standalone helper (used by evals).
 - **CLI args**: `--id <seed-id>` (exact match among 129 inlined seeds; unknown -> stderr `no seed with id "<id>"`, exit 2), `--from <key>` (deterministic). Both require a following arg. Otherwise random.
+- **Help** (binary only): `--help` or `-h` anywhere, even as a flag value, prints the usage (`Usage: impeccable palette [--id <seed-id>] [--from <key>]` and what the flags do) to stdout and exits 0 before any seed is drawn (#1887).
 - **Env**: `IMPECCABLE_PALETTE_SEED` = fallback for `--from`.
 - **Algorithm**: unit = `sha256(key)` first 4 bytes big-endian / 2^32, or `Math.random()`. Weighted pick: hue bucket `floor(((H % 360)+360)%360 / 30)`, weight `1/count(bucket)`; walk seeds in array order subtracting weights from `unit*total` until < 0. Seed data: `{ id, oklch:[L,C,H], mood, strategy }` (129 entries, must be copied verbatim to reproduce picks).
 - **Output**: one stdout block starting `BRAND SEED · <id>\n\nSeed color (anchor for your primary brand color):\n  oklch(<L.3f> <C.3f> <H.1f>) — <hueWord>( (one read: "<mood>"))\n\n...` followed by fixed instructional prose (steps 1-4, hard rules, TEXT-ON-COLOR FILLS), with `${H.toFixed(0)}°` and `\n  - one example strategy: <strategy>` interpolated. hueWord bands: `<15|>=345` pure red; `<35` warm red / crimson; `<55` warm coral / burnt orange; `<80` orange / honey; `<105` warm amber / honey-gold; `<135` yellow-green / olive; `<170` green; `<200` teal; `<230` sky blue; `<265` cobalt / indigo; `<295` violet / purple; `<330` magenta / pink; else deep pink / rose. Exit 0. Full prose lives at lines 511-628 of the source.
@@ -1182,7 +1200,7 @@ MAX_SCAN_TARGETS = 6
 STOP_MAX_FILES = 20
 CANONICAL_PATH_CACHE_MAX = 1024
 STEER_LINE = 'That does not mean the design is good: keep following the project design system and the impeccable skill guidance.'
-DESIGN_STALE_NOTE = `${ENVELOPE_PREFIX} DESIGN.md is newer than .impeccable/design.json. Run ${IMPECCABLE_COMMAND} document to refresh the design-system sidecar.`
+DESIGN_STALE_NOTE = `${ENVELOPE_PREFIX} The design-system sidecar may be out of date with DESIGN.md. Run ${IMPECCABLE_COMMAND} document to refresh the design-system sidecar.`
 ```
 
 `IMPECCABLE_COMMAND` comes from `lib/provider.mjs`: `IMPECCABLE_COMMAND_PREFIX + 'impeccable'`. In source, prefix is `'/'`. The build (`scripts/lib/utils.js#replaceScriptProviderMarker`) rewrites the exact line `export const IMPECCABLE_COMMAND_PREFIX = '/'; // @impeccable-provider-command-prefix` to the provider's `command_prefix` (`/` or `$`), and `export const IMPECCABLE_PROVIDER_ID = 'source'; // @impeccable-provider-id` to the provider id. So in a Codex build the strings below read `$impeccable audit`, `$impeccable hooks`, etc.
@@ -1259,7 +1277,7 @@ If markers already exist (regex `open[\s\S]*?close`), the block is replaced in p
 #### 0.5 Harness detection and event normalization
 
 `resolveHarness(env, event)`:
-1. `env.IMPECCABLE_HOOK_HARNESS`: `'cursor'`→cursor, `'github'`→github, `'claude'`|`'codex'`→claude, `'hermes'`→hermes (set by the Hermes plugin; Claude-shaped events, Codex's Stop reply), `'antigravity'`→antigravity.
+1. `env.IMPECCABLE_HOOK_HARNESS`: `'cursor'`→cursor, `'github'`→github, `'claude'`|`'codex'`→claude, `'hermes'`→hermes (set by the Hermes plugin; Claude-shaped events, Codex's Stop reply), `'pi'`→pi (set by the Pi extension; the same events and Stop reply), `'antigravity'`→antigravity.
 1a. A string `conversationId` with no `conversation_id` → `'antigravity'` (checked after Gemini's `BeforeTool`/`AfterAgent` names, before the GitHub shape check).
 2. Event has `toolName` (string) or `toolArgs !== undefined`, AND `tool_name === undefined && tool_input === undefined` → `'github'`.
 3. `typeof event.conversation_id === 'string' && event.conversation_id` → `'cursor'`.
@@ -1355,7 +1373,7 @@ Note the global cap across groups is `maxFindings` (5) TOTAL, so later files may
 
 `shouldEmitAckForFile(filePath, config)` = ext in ACK_EXTS, or configured extension with `engine === 'html'`.
 
-`designSystemOptions(config, det, projectCwd)`: `{}` if `config.designSystem.enabled === false` or detector lacks `loadDesignSystemForCwd`; else `{designSystem}` if `det.loadDesignSystemForCwd(projectCwd)` returns truthy (DESIGN.md found walking up to a project boundary; object includes `mdNewerThanJson` = DESIGN.md mtime > `.impeccable/design.json` mtime + 1000ms).
+`designSystemOptions(config, det, projectCwd)`: `{}` if `config.designSystem.enabled === false` or detector lacks `loadDesignSystemForCwd`; else `{designSystem}` if `det.loadDesignSystemForCwd(projectCwd)` returns truthy (DESIGN.md found walking up to a project boundary; object retains the compatibility flag `mdNewerThanJson`, true on a supported `designMdFingerprint` mismatch, or falling back to DESIGN.md mtime > `.impeccable/design.json` mtime + 1000ms when no supported fingerprint exists).
 
 The Rust post-edit, before-edit, and Stop hooks resolve design rules per target file using the shared context project resolver. An app's DESIGN.md (including the usual `.agents/context` and `docs` locations) takes precedence; an app with no document falls back to its repository's document, never a sibling's. The sidecar comes from the selected design scope, and batch notices follow the displayed file's scope. Hook configuration, platform gating, and session cache locations are unchanged.
 
@@ -1427,7 +1445,7 @@ Candidates in order: `<scripts>/detector/detect-antipatterns.mjs` (built skill l
   - `IMPECCABLE_HOOK_DEPTH` (snapshotted from parent BEFORE the script sets it to `'1'` for children); `CLAUDE_HOOK_DEPTH` — re-entrancy guard: `depthIsSet(v)` = non-empty string that is TRUTHY or a positive integer → return silently (`audit.reentrant=true`).
   - `IMPECCABLE_HOOK_DISABLED` truthy → skip `'env-disabled'`.
   - `IMPECCABLE_HOOK_QUIET` truthy → quiet mode (no clean/pending acks; findings still emitted).
-  - `IMPECCABLE_HOOK_HARNESS` = `cursor|github|claude|codex|gemini|hermes|antigravity` forces the harness; the Hermes plugin sets `hermes` on both its passes. `vscode` (set by the plugin manifest) applies only to an event no shape check claims (see `resolveHarness`).
+  - `IMPECCABLE_HOOK_HARNESS` = `cursor|github|claude|codex|gemini|hermes|antigravity|pi` forces the harness; the Hermes plugin sets `hermes` on both its passes, and the Pi extension sets `pi`. `vscode` (set by the plugin manifest) applies only to an event no shape check claims (see `resolveHarness`).
   - `IMPECCABLE_HOOK_LOG` = audit NDJSON path (overrides `hook.auditLog`).
   - `IMPECCABLE_HOOK_DEBUG` set → unexpected top-level exceptions written to stderr as `[impeccable-hook] <err>\n`.
   - `CURSOR_PROJECT_DIR` — project dir fallback for cursor/github events.
@@ -1453,7 +1471,7 @@ Candidates in order: `<scripts>/detector/detect-antipatterns.mjs` (built skill l
   11. Return precedence: `detectorThrewAny && !pendingWinner && !cleanWinner` → audit `{emitted:false, error:'detector-threw'}`; quiet → `{emitted:false, quiet:true}`; pending ack → stdout payload, audit `{file, emitted:true, kind:'pending', pending:<n>, chars}`; suppressionWinner → stdout `payload(suppressionNotice(relativize(file)))`, audit `{file, suppressed:true, emitted:true}`; clean ack → stdout payload, audit `{file, emitted:true, kind:'clean', chars}`; pendingWinner (non-UI) → `{emitted:false, skipped:'non-ui-ack'}`; cleanWinner → same `'non-ui-ack'`; cleanAckDeduped → `skipped:'clean-ack-deduped'`; suppressedHit → `{suppressed:true, emitted:false}`; else `{skipped:lastSkip, bytes?:skippedBytes (only when 'too-large')}`. Any exception → `{exitCode:0, stdout:'', audit:{..., error}}`.
 - **Stop algorithm (`runStopHook`)**: re-entrancy/disabled/malformed/empty as above; harness `vscode` → `skipped:'vscode-stop'` (no route shows Stop output, and every rule already ran per edit); `event.stop_hook_active === true` → `skipped:'stop-hook-active'` (no scan, no output; prevents Claude Code re-invocation loops, issue #400). `sessionId = event.session_id || 'unknown'`; the config gate, build-completion reminder and shipped-build note use `resolve(event.cwd || cwd)` (`build-phase` writes its state under its own cwd); the touched-file scan then runs over a list of roots: first the nearest directory from there up to (not including) the home dir whose cache lists files touched by this session, else the same cwd (#1088), then every root the session index records for a named session (#1101, below), deduped and sorted. Each root is scanned under its own config, cache and platform; a root other than the session cwd must pass its own config gate. Per root: config disabled → `'config-disabled'`; `touched = keys(cache.sessions[sid].files)`, plus the files a shell wrote (below); empty → `'no-touched-files'`; native → `'native-platform'` (with touched files, only when none is left after discovered native files are dropped; files the per-edit pass recorded, a web file's stylesheets included, are kept, #1644); a root that stops at one of these adds nothing, and only when every root stopped is the first root's skip returned (so a single root behaves as before); detector missing → `'detector-missing'`. Iterate touched files (max 20 scanned): same skips (sensitive/generated/extension/ignoreFiles/missing/outside-project) silently; read (unreadable → skip; LIVE_PREVIEW_MARKERS in the content → skip); detect with full rule set (no tiering); `filtered = filterFindings`; `keys = findingCacheKeys(filtered)`; `fresh = dedupeAgainstCache` over the findings the Stop baseline keeps, each with its key from `keys` (#1202); `rememberFindings(cache, sid, file, keys)` (replaces the file's set with the whole live scan); if fresh, push group. `audit.scannedFiles`. No groups → `{emitted:false, skipped:'stop-clean'}`. Else render grouped with footer mode + reserve, `appendDesignSystemNoteOnce`, `commitFooterShown`, `persistCache`, stdout `payload(text,'Stop',harness)`, audit `{emitted:true, freshFiles, freshFindings, chars, durationMs}`, `emission:{kind:'stop-deep-pass', groups}`.
 - **Outputs**:
-  - stdout: exactly one JSON document (no trailing newline) when something is emitted, else nothing. Claude/Codex: `{"hookSpecificOutput":{"hookEventName":"PostToolUse"|"Stop","additionalContext":"<text>"}}`. Cursor-shaped: `{"additional_context":"<text>"}`. GitHub: `{"additionalContext":"<text>"}`. Codex and Hermes Stop: `{"decision":"block","reason":"<text>"}`. Antigravity: every exit with nothing to say answers `{}`; PostToolUse always does (its stdout is not shown to the model, so fresh findings are only cached for Stop, and the cache is persisted even in a project without `.impeccable/`); Stop: `{"decision":"continue","reason":"<text>"}`.
+  - stdout: exactly one JSON document (no trailing newline) when something is emitted, else nothing. Claude/Codex: `{"hookSpecificOutput":{"hookEventName":"PostToolUse"|"Stop","additionalContext":"<text>"}}`. Cursor-shaped: `{"additional_context":"<text>"}`. GitHub: `{"additionalContext":"<text>"}`. Codex, Hermes and Pi Stop: `{"decision":"block","reason":"<text>"}`. Antigravity: every exit with nothing to say answers `{}`; PostToolUse always does (its stdout is not shown to the model, so fresh findings are only cached for Stop, and the cache is persisted even in a project without `.impeccable/`); Stop: `{"decision":"continue","reason":"<text>"}`.
   - stderr: only `[impeccable-hook] <err>` when `IMPECCABLE_HOOK_DEBUG` and an unexpected top-level error.
   - exit code: **always 0** (`process.exit(result.exitCode || 0)`; the catch-all also exits 0). Non-blocking in every harness; context is injected via additionalContext.
   - Text formats: see §0.7. Example fresh single-file emission:
@@ -1464,7 +1482,7 @@ Candidates in order: `<scripts>/detector/detect-antipatterns.mjs` (built skill l
 
     Triage each finding, then state in your reply ...   (full footer, 5 lines; short footer on later fires in the session)
     ```
-    optionally followed by `\n\n[impeccable@1] DESIGN.md is newer than .impeccable/design.json. Run /impeccable document to refresh the design-system sidecar.` once per session.
+    optionally followed by `\n\n[impeccable@1] The design-system sidecar may be out of date with DESIGN.md. Run /impeccable document to refresh the design-system sidecar.` once per session.
 - **Side effects**: writes `.impeccable/hook.cache.json` (rules in step 8/10 and Stop), git `info/exclude` block (via persistCache), the session index under `~/.impeccable/hook-sessions/` (below), audit NDJSON (env/config). `process.env.IMPECCABLE_HOOK_DEPTH='1'` exported to children. Audit entries: `{ts, event:'PostToolUse'|'Stop', harness, cwd, session, tool?, file?, ext?, editCount?, findings?, freshFindings?, deferred?, emitted?, kind?, pending?, chars?, freshFiles?, scannedFiles?, roots?, suppressed?, skipped?, bytes?, reentrant?, quiet?, error?, platform?, durationMs}`; on crash `{ts, event:'hook-error', error}`.
 - **Detection performed**: `detectHtml(filePath, {designSystem?})` for html-engine targets; `detectText(content, filePath, {designSystem?})` otherwise. Findings capped in render at `limits.maxFindings` (5) total per emission and `limits.maxChars` (8000, floor 500) chars; deduped per session per file by `findingCacheKeys`; per-edit shows only IMMEDIATE tier (unless `perEditRules:'all'` or cursor/github harness); advisory rules dropped unless `detector.advisoryRules:'include'`.
 - **Edge cases / gotchas**: generated/sensitive paths and any path containing `..` never scanned; native PRODUCT.md platform → native files skipped and web code scanned (audit `native-platform` when nothing is left); files > 128 KiB skipped; empty stdin is `stdin-malformed` (not `stdin-empty`); the 7th edit of a primary file in a session emits the suppression notice once and the file is silent thereafter (co-scanned stylesheets don't bump counts); umbrella-dir launches key `.impeccable/` to the edited file's nearest project root; the Stop pass searches the session cwd and its ancestors, and reaches projects below the session cwd through the session index, so an umbrella-dir session (the cwd above the projects) reports on Stop when it has a session id and a usable home dir, and still no-ops without one; Windows: `path.sep` normalized to `/` for globs/display and command-arg quoting switches to double quotes; timeouts are the harness's (5 s per-edit, 30 s Stop) — the script has no internal timer; a detector throw leaves the cache untouched and yields `error:'detector-threw'` only if nothing else emitted; `hook.mjs` never returns exit 2, so no harness treats it as blocking.
@@ -1608,6 +1626,8 @@ Retired as the installed Cursor hook: new manifests run `hook` on `postToolUse` 
 | GitHub Copilot | `postToolUse` matcher `edit\|create\|apply_patch` (`timeoutSec` 5), `bash` key | `.github/hooks/impeccable.json` | `hook.mjs` | `{"additionalContext": ..}` | No |
 | Antigravity | `PostToolUse` matcher `write_file\|edit_file\|write_to_file\|replace_file_content\|multi_replace_file_content` (timeout 5 s), `Stop` (30 s) | `.agents/hooks.json` (workspace), `~/.gemini/config/hooks.json` (`--user`) | launcher `hook` | PostToolUse `{}`; Stop `{"decision":"continue","reason":..}` | No |
 | Hermes | `transform_tool_result` on `write_file`/`patch`, `pre_verify` (turn end) | plugin `<hermes home>/plugins/impeccable-design-hook/` (`plugin.yaml` + `__init__.py`), enabled with `hermes plugins enable impeccable-design-hook` | launcher `hook` (`IMPECCABLE_HOOK_HARNESS=hermes`) | PostToolUse: Claude shape, its text added to the tool result JSON as `impeccable`; Stop: `{"decision":"block","reason":..}` | Stop only, bounded by `agent.max_verify_nudges` |
+| Pi | `tool_result` on `write`/`edit`, `agent_before_settle` (turn end) | extension `index.js` in `impeccable-design-hook/` beside the skills dir: `.pi/extensions/` (project), `~/.pi/agent/extensions/` (global) | launcher `hook` of the skill beside it (`IMPECCABLE_HOOK_HARNESS=pi`) | PostToolUse: Claude shape, its text added to the tool result as a text block; Stop: `{"decision":"block","reason":..}`, added as a message | Stop only: the deep pass continues a run once (`stop_hook_active` on later Stops), build-completion reminders up to three more times, and the extension stops at four continuations |
+| DeepSeek Harness | `tools/post-execute` on edit tools, `agent/turn-stopping` (turn end) | plugin bundle inside the skill at `<skills dir>/impeccable/dsh-plugin/`, installed once from Plugins → Add plugin | launcher `hook` (Claude-shaped events, `IMPECCABLE_HOOK_HARNESS=dsh`; a clean pass returns no text) | Claude shape; PostToolUse findings become advisory contexts, Stop findings steer one extra step | No |
 | Gemini, Kiro, OpenCode, Trae, etc. | none | none | — | `context.mjs` emits `MANUAL_DETECTOR_REQUIRED` | — |
 
 Node runtime guard in every built command: `node -e "process.exit(Math.min(parseInt(process.versions.node,10),22)===22?0:1)"` (no `<`/`>`/newlines so Volta/cmd.exe shims don't break); Claude/Codex variants add the one-time `{"systemMessage": "The impeccable design hook is not running: no Node 22 or newer on PATH. Install one, or remove the impeccable hook from your harness settings."}` notice guarded by `~/.impeccable/node-unsupported`.
@@ -1822,7 +1842,7 @@ Binds `127.0.0.1:PORT`. CORS: if request has `Origin` and (origin is loopback ht
 | `POST /annotation?token=&eventId=` | 401 | eventId must match `/^[A-Za-z0-9_-]{1,64}$/` else 400 `{"error":"Invalid eventId"}`; `Content-Type` must be exactly `image/png` (case-insens.) else 415 `{"error":"Content-Type must be image/png"}`; >10 MiB → 413 `{"error":"Payload too large"}`; writes `<sessionDir>/<eventId>.png`; 200 `{"ok":true,"path":"<abs path>"}`; 500 `{"error":"Session dir unavailable"}` / `{"error":"Write failed: …"}` / `{"error":"Upload failed"}` |
 | `GET /status?token=` | 401 `{"error":"Unauthorized"}` | 200 `{status:'ok', port, connectedClients, pendingEvents:[…summaries], agentPolling:boolean, activeSessions:[…client summaries], manualEdits:{totalCount, perPage, lastActivity, error?}}` |
 | `GET /health` | none | `{status:'ok', port, mode:'variant', hasProjectContext:boolean, connectedClients}` |
-| `GET /design-system.json?token=` | 401 `Unauthorized` | 404 `{present:false}` if neither DESIGN.md nor `.impeccable/design.json`; else `{present:true, hasMd, hasSidecar, mdNewerThanJson, parsed?, parseError?, sidecar?, sidecarError?}` (`parsed` = parseDesignMd output; `sidecarError` = `'Failed to parse .impeccable/design.json: '+msg`) |
+| `GET /design-system.json?token=` | 401 `Unauthorized` | 404 `{present:false}` if neither DESIGN.md nor `.impeccable/design.json`; else `{present:true, hasMd, hasSidecar, mdNewerThanJson, sidecarStatus, parsed?, parseError?, sidecar?, sidecarError?}` (`parsed` = parseDesignMd output; `sidecarError` = `'Failed to parse .impeccable/design.json: '+msg`) |
 | `GET /design-system/raw?token=` | 401 | 200 `text/markdown; charset=utf-8` DESIGN.md verbatim; 404 `Not found` |
 | `GET /source?token=&path=` | 401 | path required and no `..` else 400 `Bad path`; resolved must be inside cwd (relative check, not root itself) else 403 `Forbidden`; 404 `File not found`; 200 `text/html; charset=utf-8` raw file. Used by browser to read source, svelte manifest and `params.json`. |
 | `GET /events?token=&clientId=` (SSE) | 401 | `clientId` (optional) is the overlay's per-page-load id; on close the server retires that client's agent-target roll-call report and releases a lease it held **only when no other connection still carries that id** (an EventSource reconnect opens the replacement before the old connection is seen to close), then re-judges each pending roll call against the remaining overlays (distinct ids, plus connections that sent none). The pending targets are replayed to every connection that opens; the overlay ignores a replay of a target it already handled. Headers `text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive`; first frame `data: {"type":"connected","hasProjectContext":b,"agentPolling":b,"activeSessions":[…]}\n\n`; `: keepalive\n\n` every 30s; on connect: cancels exit timer and removes queued anonymous `exit` events. On close: if 0 clients, after 8000 ms (still 0) enqueue `{type:'exit'}`. |
@@ -2080,6 +2100,77 @@ Revision dirs: on every `done` reply for a component session the server copies a
 
 Sweeps: shutdown/exit removes whole `node_modules/.impeccable-live` and legacy `.impeccable/live/previews`; startup removes session dirs (not `__*`) not in active snapshot list, and the root when nothing kept.
 
+#### Opt-in Vue component preview and acceptance
+
+`IMPECCABLE_LIVE_VUE_COMPONENT=1` (or `true`) enables `vue-component` previews
+for `.vue` selections. Without it the ordinary Vue source-preview path stays
+unchanged. The app must supply Vue 3 and its own `@vue/compiler-sfc`; the engine
+uses that compiler, not a bundled replacement. Insert mode is not enabled.
+
+A successful `live-wrap` leaves source unchanged, writes `v1.vue` through
+`v<count>.vue` and `manifest.json` under `node_modules/.impeccable-live/<id>`,
+and returns `previewMode` and `styleMode` = `vue-component`, `sourceFile`,
+`componentDir`, `propContract`, and `componentStubMarkup`. Counts are 1–8.
+Variants keep the generated script unchanged. Live binding snapshots and the
+original app context supply initial values; simple identifier `v-model` targets
+use local refs initialized from those values. Member-expression model targets
+use the ordinary preview instead. Event-only functions are inert in component
+previews; render helpers remain callable. A function used for both rendering and
+events cannot be safely snapshotted and reports a mount failure. Options API
+data and computed values are included. Component event snapshots support direct
+function references/calls; inline writes, member access/calls and unbound global
+calls use ordinary preview. Legacy manifests with event-writable object bindings
+are refused before mounting so they cannot change original reactive state.
+
+Unsupported scaffolds (including a missing compiler, malformed/external/custom
+SFC blocks, CSS modules, preprocessors such as Sass/SCSS/Less/Stylus, multiple
+scoped blocks, nested CSS rules, complex event expressions, or unsafe CSS) fall back through the ordinary source-wrapper
+path, with exit 0 and
+`previewFallback:{from:'vue-component',error:'unsupported_vue_component_preview',reason}`.
+Selected subtrees containing slot outlets or child components also use this
+fallback: isolated previews do not carry the original instance's slots or local
+component registrations. Slots and components outside the selection do not
+disable an otherwise supported component preview.
+This diagnostic is CLI metadata. The fallback does not return a component
+manifest or pretend a component was mounted. With `--defer-source-write`, it
+returns `sourceWritten:false`, `wrapperBlock`, `replaceStartLine` and
+`replaceEndLine` without editing source; otherwise the normal wrapper is written.
+The existing source-search/argument failures still exit 1. A fallback does not
+make a malformed original component valid.
+
+`live-accept --variant N` and accept-event `variantId` require a string of 1–3
+ASCII digits with numeric value 1–999 (leading zeros are accepted by validation;
+all-zero strings are rejected). Invalid CLI values produce stderr
+`Invalid --variant` and exit 1; invalid events fail event validation. Vue
+acceptance additionally requires the numeric value to be within 1–session count,
+otherwise `{handled:false,mode:'error',error:'Vue variant must be between 1 and the session count',…}`.
+
+Vue acceptance runs under the shared source lock and operation-receipt path.
+It validates source/session paths, rejects directory links and aliases before
+cleanup, and refuses incompatible session reuse. Compiler validation, stale
+selection checks, and a final source recheck precede the atomic source write.
+Original scripts and global style blocks stay byte-for-byte unchanged. Only the
+selected template range and scoped CSS change; global-only sources receive a
+new scoped block. Directives, expressions, their owning elements, component/slot
+contracts, native static attributes other than `class`/`style`, and template refs
+must remain intact. Variants require inline scoped
+CSS; global/deep/slotted selectors (including legacy aliases) and global at-rules
+are rejected before writing. CSS nesting is unsupported; top-level conditional
+at-rules still work. Padded numeric variants use the canonical number for CSS and
+Tune declarations (`01` reads `v1.vue` and `params.json["1"]`).
+Vue operation receipts also treat padded and canonical numbers as the same
+variant, so repeating `01` as `1` does not rewrite source. Vue discard applies
+the same directory-link/reparse-point checks as acceptance before cleanup.
+Failed acceptance leaves source and preview files
+intact. Successful acceptance removes only that session directory and returns
+`{handled:true,previewMode:'vue-component',carbonize:false,css:{replaced,appended},verify:{clean,findings},cleanupError,…}`.
+
+`params.json` beside the variants declares Tune knobs. Accept bakes chosen range,
+steps and toggle values; numeric values are unitless (for pixels use
+`calc(var(--p-space, 8) * 1px)`). The shared browser lifecycle also preserves Tune
+values on a same-variant remount, resets values when switching variants, and
+persists `generationPhase` for reload. These shared changes affect Svelte too.
+
 #### 9. Accept pipeline (`live-accept.mjs`, `live/accept-css.mjs`, `live/accept-verify.mjs`)
 
 Before any source range replacement or removal, accept and discard require
@@ -2202,7 +2293,7 @@ Conventions: every script's "run directly" guard is `process.argv[1]` ending wit
 
 #### `live-accept.mjs` -> `impeccable accept`
 - Invoked by `live-poll.mjs` automatically; live.md says re-run same command on `source_locked`.
-- Args: `--id ID` (missing → stderr `Missing --id` exit 1; bad chars → `Invalid --id` exit 1), `--discard` | `--variant N` (`Need --discard or --variant N`; N must be 1-3 digits: `Invalid --variant`), `--param-values '<json>'` (malformed → ignored), `--page-url URL`, `--defer-source-write` (deprecated no-op), `--help`.
+- Args: `--id ID` (missing → stderr `Missing --id` exit 1; bad chars → `Invalid --id` exit 1), `--discard` | `--variant N` (`Need --discard or --variant N`; N must be 1–3 ASCII digits with numeric value 1–999, including leading-zero forms but excluding all-zero forms; otherwise stderr `Invalid --variant`, exit 1), `--param-values '<json>'` (malformed → ignored for ordinary/Svelte acceptance; Vue component acceptance returns `{handled:false,mode:'error',error:'Invalid Vue parameter values: expected a JSON object',…}`, exit 0 without writing), `--page-url URL`, `--defer-source-write` (deprecated no-op), `--help`.
 - Output/side effects: section 9. All results exit 0 (even `handled:false`).
 - Tests: e2e `params` scenario.
 
@@ -2376,9 +2467,9 @@ Native entry capture covers first viewports with no raster region. When the boun
 
 Every native capture pins the page's clock. Before navigation the browser installs a script on every new document that starts `new Date()`, `Date()`, `Date.now()` and an argument-less `Intl.DateTimeFormat` `format` / `formatToParts` at a pinned instant and lets them advance in real time (`Date.prototype.constructor` is the shim, so `new Date().constructor === Date` holds), so code that measures elapsed time still sees time pass. A component-review round pins one instant for all its views and records it in each view's proof as `clock: {pinnedEpochMs, policy}`. An entry capture pins every frame to one instant, recorded in `inputs.json` as `clock: {pinnedEpochMs, source, policy}`: when the verified approved review carries a pinned instant, the capture uses it (`source: "approved-review"`, and the approval proof carries `pinnedClockMs`), so a page that prints the time or the day renders the state the user accepted; otherwise the capture's start (`source: "capture-start"`). Approvals recorded before pinning carry no instant and are compared as before.
 
-Specs with at least one raster region take the raster capture, which measures each declared plate's rendered presence by intervening on it. Its page gets the same guarantee: the spec and comp are frozen and hashed with the other inputs (and re-verified, so editing the comp invalidates the capture) but are never served, so the input manifest marks them `"served": false` and `inputs.json` lists what the page may load as `servedToPage`. The page gets the static inventory minus those two files. Before the browser opens, a raster region whose `plate` is the comp's path, or whose plate file is a byte copy of the comp or of the approved review screenshot, is refused (`raster region <id> names the approved comp (<path>) as its plate` or `raster region <id>'s plate <path> is a copy of the approved reference`). After each frame the capture reads every path the page asked the snapshot server for, served or not. A request for the comp or the spec refuses the frame with `<frame> raster capture refused: the page loads the approved comp (<path>). Show the declared plates and draw the rest of the first viewport in code.`, and a loaded file that is a byte copy of the comp or of the approved screenshot, or an HTML, CSS, JS or SVG file that inlines either as a base64 data URI (whitespace ignored), refuses it with `the page loads <path>, which is a copy of the approved reference` (or `embeds the approved reference as a data URI`). As on the text-only path, a copy the page never loads does not block it. Byte checks cannot see a re-encoded copy, so each frame also measures the area images paint with the text-only measurement, leaving out what the spec declares: in `hero` and `desktop`, the grid cells inside every raster region's box (comp pixels scaled to the frame width); in `mobile`, which reflows away from the comp's positions, every image drawn only from a declared plate, wherever it lands and whatever surface paints it (an `img`, a background or a `::before`/`::after`), matched by path with any query string or fragment ignored, as the snapshot server ignores them. The mobile frame is not compared with the comp, so this exclusion cannot help a page pass a comparison. When images paint 15% or more of the frame outside those exclusions, the capture is refused with `<frame> raster capture refused: images outside the declared raster regions cover <n>% of the viewport (limit 15%)`, the largest images, and an instruction to declare the image as a raster region (`comp-spec --regions`) or draw that area in code. The measurement is taken after the raster observations, on the restored page, and is kept only when the viewport shows exactly the graded frame's pixels before and after it (otherwise the frame is refused as unmeasured). It is recorded per frame as `frameProofs.<frame>.rasterCoverage` (with the exclusions under `excluded`), not in the region receipts. The report's `nativeCapture.integrityScope` reads `rendered presence and minimum frame placement; the comp and approved screenshots are never served to the page; existing visual scores unchanged`, and the capture's own `inputs.integrityScope` states both guarantees.
+Specs with at least one raster region take the raster capture, which measures each declared plate's rendered presence by intervening on it. Its page gets the same guarantee: the spec and comp are frozen and hashed with the other inputs (and re-verified, so editing the comp invalidates the capture) but are never served, so the input manifest marks them `"served": false` and `inputs.json` lists what the page may load as `servedToPage`. The page gets the static inventory minus those two files. Before the browser opens, a raster region whose `plate` is the comp's path, or whose plate file is a byte copy of the comp or of the approved review screenshot, is refused (`raster region <id> names the approved comp (<path>) as its plate` or `raster region <id>'s plate <path> is a copy of the approved reference`). After each frame the capture reads every path the page asked the snapshot server for, served or not. A request for the comp or the spec refuses the frame with `<frame> raster capture refused: the page loads the approved comp (<path>). Show the declared plates and draw the rest of the first viewport in code.`, and a loaded file that is a byte copy of the comp or of the approved screenshot, or an HTML, CSS, JS or SVG file that inlines either as a base64 data URI (whitespace ignored), refuses it with `the page loads <path>, which is a copy of the approved reference` (or `embeds the approved reference as a data URI`). As on the text-only path, a copy the page never loads does not block it. Byte checks cannot see a re-encoded copy, so each frame also measures the area images paint with the text-only measurement, leaving out what the spec declares: in `hero` and the comp-matching responsive frame (`desktop` for a landscape comp, `mobile` for a portrait comp), the grid cells inside every raster region's box (comp pixels scaled to the frame width); in the reflow frame (`mobile` for a landscape comp, `desktop` for a portrait comp), which reflows away from the comp's positions, every image drawn only from a declared plate, wherever it lands and whatever surface paints it (an `img`, a background or a `::before`/`::after`), matched by path with any query string or fragment ignored, as the snapshot server ignores them. The reflow frame is not compared with the comp, so this exclusion cannot help a page pass a comparison. When images paint 15% or more of the frame outside those exclusions, the capture is refused with `<frame> raster capture refused: images outside the declared raster regions cover <n>% of the viewport (limit 15%)`, the largest images, and an instruction to declare the image as a raster region (`comp-spec --regions`) or draw that area in code. The measurement is taken after the raster observations, on the restored page, and is kept only when the viewport shows exactly the graded frame's pixels before and after it (otherwise the frame is refused as unmeasured). It is recorded per frame as `frameProofs.<frame>.rasterCoverage` (with the exclusions under `excluded`), not in the region receipts. The report's `nativeCapture.integrityScope` reads `rendered presence and minimum frame placement; the comp and approved screenshots are never served to the page; existing visual scores unchanged`, and the capture's own `inputs.integrityScope` states both guarantees.
 
-Through the host capture service (`IMPECCABLE_CAPTURE_PORT` and `IMPECCABLE_CAPTURE_CAPABILITY`), the same capture crosses unchanged: the service returns each frame's receipts as `regions`, and the report with every field above plus `captureService`. The client reads the bound spec from the project, checks its SHA-256 against the spec entry in the capture's input manifest (a spec edited since the capture is refused), and lets the spec decide the kind. A spec with no `raster` region requires `"captureMethod": "assembled-page-viewport"`, an empty `regions` list in every frame, a `frameProofs` entry per frame whose `rasterCoverage.share` is under the 15% limit, a `dependencyPolicy` of `hero-review-manifest` or `static-inventory`, and a `servedToPage` list that names neither the spec nor the comp. Either kind needs a `servedToPage` list that names neither the spec nor the comp, an input manifest that does not mark either as served, and a `frameProofs` entry per frame whose `rasterCoverage.share` is under the 15% limit. A spec with raster regions requires any other capture method and, in each frame, exactly one receipt per raster region the in-process capture measures there (every raster region in `hero` and `desktop`, the first one in `mobile`), at most 32. 32 is the native batch bound: the in-process capture refuses a frame with more raster regions, so the service can never return more. Anything else, including a raster capture with an empty `regions` list or a text-only method claimed for a raster spec, fails with `native entry capture unavailable: invalid native capture regions` (or names the mismatched method) and the capture is released. The service's `/audit` endpoint compares the saved `<frame>-observations.json` (`[]` for a text-only frame), frame PNGs, `inputs.json` and `human-approved.png` against its own capture as for raster captures.
+Through the host capture service (`IMPECCABLE_CAPTURE_PORT` and `IMPECCABLE_CAPTURE_CAPABILITY`), the same capture crosses unchanged: the service returns each frame's receipts as `regions`, and the report with every field above plus `captureService`. The client reads the bound spec from the project, checks its SHA-256 against the spec entry in the capture's input manifest (a spec edited since the capture is refused), and lets the spec decide the kind. A spec with no `raster` region requires `"captureMethod": "assembled-page-viewport"`, an empty `regions` list in every frame, a `frameProofs` entry per frame whose `rasterCoverage.share` is under the 15% limit, a `dependencyPolicy` of `hero-review-manifest` or `static-inventory`, and a `servedToPage` list that names neither the spec nor the comp. Either kind needs a `servedToPage` list that names neither the spec nor the comp, an input manifest that does not mark either as served, and a `frameProofs` entry per frame whose `rasterCoverage.share` is under the 15% limit. A spec with raster regions requires any other capture method and, in each frame, exactly one receipt per raster region the in-process capture measures there (every raster region in `hero` and the comp-matching responsive frame — `desktop` for a landscape comp, `mobile` for a portrait comp — and the first one in the reflow frame), at most 32. 32 is the native batch bound: the in-process capture refuses a frame with more raster regions, so the service can never return more. Anything else, including a raster capture with an empty `regions` list or a text-only method claimed for a raster spec, fails with `native entry capture unavailable: invalid native capture regions` (or names the mismatched method) and the capture is released. The service's `/audit` endpoint compares the saved `<frame>-observations.json` (`[]` for a text-only frame), frame PNGs, `inputs.json` and `human-approved.png` against its own capture as for raster captures.
 
 For native comp-led runs, a verified assembled-page review can resolve a text-style contradiction against the original comp. The renderer reads the private native review session, binds the approved screenshot (verified receipt, capture digest and blob hash) and the comp bytes, and compares the disputed text region against that human-approved rendering at the current desktop breakpoint. The original comp scores remain in the report; accepted region IDs and the review revision are recorded separately under `humanTextReview`.
 
@@ -2391,7 +2482,7 @@ The responsive gate compares the desktop first viewport with the comp: the nativ
 
 A failed responsive gate sets the same repair crops as the hero: the regions with blocking reasons, lowest score first, at most three, so `advance` prints the `LOOK FIRST` list (`.impeccable/review/diff/desktop/regions/<id>.png` with verdict and scores) and the remedy paragraph, plus one line for a `displaced` crop. Each `advance` from the responsive phase appends `{at, score, worstIds, blockingReasons}` to `phases.responsive.history` (last six kept). After three failed attempts in a row the refusal leads with `The responsive gate has failed 3 attempts in a row.` and the route: with no first viewport accepted, present the first-viewport review (stage hero) with the current page; with one accepted (locally or in a session the host names), show the user the desktop side-by-side with the blocking regions and ask them to choose between restoring them and keeping the desktop first viewport; keeping it downgrades the comp at desktop width and is recorded only by quoting their words saying so in `advance --force --reason` (the refusal gives an example `force` accepts). Both say the phase stays open and that a finish recorded over it is an unfinished build, not a fix round.
 
-The responsive `NEXT` line names what the gate diffs: under native capture, the gate's own desktop first viewport at 1440 wide (the frame size computed from the breakpoint) and a 390-wide mobile frame; otherwise the first viewport of `desktop.png` at that size.
+The responsive `NEXT` line names what the gate diffs: for a landscape comp, under native capture, the gate's own desktop first viewport at 1440 wide (the frame size computed from the breakpoint) and a 390-wide mobile frame (otherwise the first viewport of `desktop.png` at that size); for a portrait comp (`orientation: "portrait"` in `spec.json`, or `compSize.height > compSize.width`), the gate scores the mobile first viewport (390 wide at the comp's aspect, e.g. 390x845 for an 876x1898 comp; diffs under `.impeccable/review/diff/mobile/`) against the portrait comp with the same region, displacement, human-review carry, and native raster-integrity rules, while still capturing desktop (1440x900 natively, or `desktop.png`) and verifying capture/render integrity (valid decodable non-blank frame, plus snapshot, forbidden-content, and `<15%` undeclared raster-coverage checks under native capture) recorded under `desktopCheck` without requiring pixel agreement with the phone comp.
 
 ### Visual approval carry-forward
 
@@ -2406,6 +2497,14 @@ carrying a visual decision never creates a submitted receipt or accepts stale fi
 this rule to an existing unsubmitted draft. It verifies stored image blobs and
 current source integrity, preserves any new reviewer decisions, records the
 prior approval revision, and leaves packet revisions and old receipts unchanged.
+
+### `design-sidecar stamp [--target <path>]`
+
+After `document` writes or reviews the sidecar, this engine step records the source `DESIGN.md` content fingerprint in `.impeccable/design.json` as `designMdFingerprint`. It resolves unique short workspace names (for example `--target web` for `apps/web`) before context lookup and writes only the canonical sidecar in that project. A missing or ambiguous explicit target exits 1 without falling back to the caller's project. It requires an existing schemaVersion 2 JSON object and a readable `DESIGN.md`. Missing files, malformed JSON, unsupported schemas, concurrent edits during stamping, and invalid arguments exit 1 without stamping. `--help` exits 0 without writing. A successful stamp exits 0 and preserves other JSON fields and `DESIGN.md` bytes.
+
+The fingerprint is `{ "algorithm": "sha256", "normalization": "lf-v1", "digest": "<64 hex digits>" }`. `lf-v1` converts CRLF to LF only; lone CR, BOM, Unicode bytes, whitespace, and the final newline remain significant. Checking accepts either hex case. Identical content remains current regardless of file modification times; a content mismatch reports `design-sidecar-stale`. Missing, malformed, or unsupported fingerprints fall back to the legacy mtime comparison in both boot and doctor (agreement across surfaces, without emitting a separate unverified finding). Read-only checks never stamp or modify a sidecar. Legacy sidecars are stamped on their next write via `document`.
+
+Live returns `sidecarStatus` (`missing`, `current`, or `stale`). The legacy `mdNewerThanJson` response key is retained for compatibility and is true when `sidecarStatus` is `stale`. Without a supported fingerprint, Live and the edit hook retain their legacy mtime comparison with a 1,000 ms tolerance.
 
 ## `shot` (skill-internal)
 
@@ -2519,11 +2618,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   first), then `Impeccable lines in your agents' rule files:`
   followed by `impeccable switches`'s lines (read on this machine, REN-2056), then
   the setup lines below, so `Next:` stays last. `--json` prints
-  the service's answer as it came. Exit 1, with one line on stderr, when not
-  signed in, when the service has no such read (404: `this account service
+  the service's answer as it came. Exit 1, with one line on stderr, when the
+  service has no such read (404: `this account service
   doesn't offer it yet`), or when the answer isn't `version: 1` with a
   `places` list. Signed out, the one stderr line is `Not signed in. Detection and
-  the skill work without an account.`, with no sign-in or Pro line (REN-3177).
+  the skill work without an account.`, with no sign-in or Pro line (REN-3177),
+  and the exit is 0, since being signed out is an answer here; with `--json`
+  it is 4, as below.
 - The setup lines are at most four: `Connected: ...` (places `on`, and
   `quiet` marked so), `Not connected yet: ...` (`off`; a `needs-pro` place
   is left out while Pro isn't on sale), the agent place's `fix.line` when the service sets one
@@ -2548,15 +2649,51 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   while holding the install lock (waiting up to 2 s for it, else `Another Loop install
   or update is in progress.` and exit 1), so it never restarts a Loop an update is
   replacing. A launch that fails adds `Couldn't open Loop (<why>). Open it from <path>.`
-  and still exits 0.
+  and still exits 0. An installation macOS blocks (as `loop status`'s `blocked`: the
+  helper's quarantine flag without the user-approved bit) is instead replaced in place,
+  in whichever Applications folder holds it, exactly as `loop update` replaces a blocked
+  app below, and says `Reinstalled Loop <version> in <path>.`; the didn't-quit message
+  then names `loop install`.
 - `impeccable loop update [--no-open]` replaces an installed app with the highest
   pinned version. An already current app exits 0, unless macOS blocks it (as
   `loop status`'s `blocked`): then the same release is downloaded again and swapped
   in. A swapped-in app still blocked is not opened and exits non-zero. A running Loop is asked to quit
-  (SIGTERM to the processes whose executable is exactly this bundle's, never by name)
+  (SIGTERM to the processes whose executable is exactly this bundle's, never by name,
+  each re-checked against its kernel-recorded path just before the signal)
   once the new build is downloaded and verified, waiting up to 10 s; one still running
   keeps the old app and exits non-zero with `Impeccable Loop didn't quit. Quit it
   yourself, then run impeccable loop update again.` The updated Loop reopens unless `--no-open`.
+- Replacing (update, or install over a blocked app) never downgrades: only an installed
+  plain release `X.Y.Z` no newer than the target, packaged for production (an
+  `ImpeccableServer` in its Info.plist, when present, of `https://api.impeccable.style`),
+  is replaced. A newer release, a development, staging or rehearsal build (another
+  `ImpeccableServer`, a pre-release or build suffix, or not `X.Y.Z`) or an unreadable
+  version is left as it is: update exits 0 saying so when the app is not
+  blocked, and install and update exit non-zero naming what to do when it is. The
+  version is read before downloading and again just before Loop is quit, so a Loop that
+  updated itself during the download is kept. A folder
+  this account can't write is reported before anything is downloaded or quit, with the
+  steps to take (never `sudo`). The swap exchanges the old and new bundles in one atomic
+  step (`renamex_np` with `RENAME_SWAP`); a volume without it falls back to moving the
+  old app aside, which the next run restores if interrupted; an old bundle left beside
+  the new one is removed by the next run before anything else, so no second copy stays (one
+  that can't be removed stops the run, naming its path and saying to delete it in Finder). Only the `.app` bundle is
+  changed, never Loop's settings, Application Support folder or Keychain. Replacing
+  never runs while a second copy sits in the other Applications folder (two copies
+  share a bundle id and one Keychain item, which breaks sign-in): it lists both, changes
+  neither, and exits non-zero. Nor while Loop's own updater is mid-update
+  (`.Impeccable Loop.update/helper.lock` or `awaiting` beside the app, touched in the
+  last 180 s): checked before downloading, again before quitting, and once more after
+  Loop has quit, it exits non-zero. After that last check the run takes
+  `helper.lock` itself (`mkdir`, as Loop's helper does, which exits when it can't) and
+  holds it through the swap, so the two never move the bundle at once. Once the new app is
+  in place (also when the old copy then couldn't be deleted) it removes the whole update folder (renamed aside first, swept by the next run if
+  interrupted), so a helper that comes later fails its `mkdir` too and never puts its staged
+  build over the new app; Loop makes the folder again for its next update. An update folder
+  that isn't this account's alone (a symlink, another owner, or group or other write) is one
+  Loop ignores, and so does the run. While a helper holds the lock the run exits non-zero
+  with `Loop is finishing an update of its own right now, so it was left as it is. Wait
+  a minute, then run this again.`
 - **The agents' server (REN-2507):** every agent's `impeccable` entry is the local server,
   `<IMPECCABLE_HOME>/bin/mcp mcp` with `env: {IMPECCABLE_ACCOUNT_URL: <account>}`, in the shape
   its own CLI writes: Claude `{type: "stdio", command, args, env}` (`claude mcp add-json --scope
@@ -2574,8 +2711,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   judge entries against production. The account is pinned in every entry, production included.
   `<IMPECCABLE_HOME>/bin/mcp` (macOS and Linux) is a launcher connect writes: the newest verified
   engine in the version cache, unless the engine that ran connect is at least as new and still
-  there, so it never runs an engine older than the one that connected. On Windows the entry
-  names the engine itself, from the version cache when it's there. An existing `impeccable`
+  there, so it never runs an engine older than the one that connected. It runs that engine with
+  `IMPECCABLE_HOME` set to the home written into it, unless the caller already set a non-empty
+  `IMPECCABLE_HOME`, which is kept so an isolated home stays isolated (its own sign-in, and the
+  browser relay socket under that home, not the one Chrome's host opens). The engine still comes
+  from the launcher's home. Launchers written before this pinned the home over the caller's; the
+  next `loop connect` rewrites them. On Windows the entry names the engine itself, from the
+  version cache when it's there, with `IMPECCABLE_HOME` pinned in the entry's `env`. An existing `impeccable`
   entry of connect's own (one of the web servers `https://api.impeccable.style/mcp` or
   `https://api.impeccable-staging.style/mcp`, or a command whose last argument is `mcp` run
   through the launcher, an `impeccable` binary or `impeccable` in its arguments) is replaced; a
@@ -2589,10 +2731,11 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   untouched; they also register Chrome's native-messaging host when a verified engine is cached. `loop status`
   reports an entry that isn't exactly the local server for today's account as `different`, so Loop
   shows the agent as not connected, and adds `account` and `signedIn` to its object.
-- **Loop is full or nothing** (REN-3045): it is offered only where its whole lifecycle works, Claude Code, Codex and
-  Antigravity (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's `loop.offered`). Antigravity is back under
-  REN-3139: Loop's helper waits in the background and wakes agy through its permission prompt, so Stop no longer holds
-  its TUI. Cursor, GitHub Copilot CLI and opencode get none of Loop:
+- **Loop requires non-blocking wake**: it is offered only where its whole non-blocking lifecycle works: Claude Code,
+  Codex, Antigravity, Grok Build (Cursor), and opencode (`FULL_LIFECYCLE` in `loop_connect.rs`; the catalog's
+  `loop.offered`). Antigravity wakes through a background wait and its `permit` hook; opencode wakes non-blocking
+  through `plugin/impeccable-loop.ts` (`client.session.promptAsync` on `session.idle`). GitHub Copilot CLI gets none
+  of Loop:
   - `loop connect --agent <one of them>` prints `Loop doesn't support <label> yet.` (the `--json` form as its
     `error`), exits 1 and writes nothing; connecting every agent prints that line for each one installed and writes
     none of Loop's hooks, line or record there (`result: "unsupported"` in `--json`).
@@ -2600,14 +2743,16 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     `supported` (false for these, with no other fields), and login's Loop offer never names them.
   - `switches-refresh` first takes out what an earlier connect wrote there, signed in or not: the Loop line in its
     rule files, Loop's hooks and wake plugin, and Loop's record for that folder; its `impeccable` MCP server stays.
-    No rule file those harnesses read (Copilot's, opencode's, `~/.gemini/GEMINI.md`, Cursor's personal rule) gets
+    No rule file an unoffered harness reads (Copilot's `copilot-instructions.md`) gets
     the Loop line from the page's set. Claude Code is strictly hook-only: `login`, `loop connect` and
     `switches-refresh` wire our user-level `SessionStart` hook in `<config-dir>/settings.json` for every Claude
     config folder touched (`$CLAUDE_CONFIG_DIR`, `~/.claude`, and sibling `~/.claude*` folders), never write a
     block to `CLAUDE.md`, and strip any legacy Impeccable block from `CLAUDE.md` once the hook is wired.
-  - `loop connect --mcp-only` and login still give them the `impeccable` MCP server; `impeccable mcp` lists and forwards
-    Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either spelling) to every MCP client regardless of
-    `clientInfo.name`, so cloud, remote, and non-hooked harnesses can use Loop via `loop.answer` long-poll.
+  - `loop connect --mcp-only` and login still give unoffered harnesses the `impeccable` MCP server (Impeccable's
+    other tools); `impeccable mcp` lists and forwards Loop's tools (`loop.*`, `needs_you.*`, `inbox.*`, either
+    spelling) only to clients with proven non-blocking wake (`LOOP_CLIENTS`, Antigravity `agy`/`antigravity*`, and
+    Grok Build `grok*`), or when `IMPECCABLE_LOOP_WAKE=1` is set alongside `impeccable loop listen`. Blocking-only
+    and unknown clients keep Impeccable's other tools and get a one-line refusal if they call a Loop tool directly.
   - A supported agent on a Loop too old to wake it (Codex below 0.1.4, Antigravity and Cursor below 0.2.6) is
     connected not at all: no MCP entry, record, Loop line or hooks (Paul, 4 Dec: "Pull Loop from them until they
     can be woken"). Connect prints `<label>: not connected. Update Loop to use it with <label>: impeccable loop
@@ -2618,7 +2763,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
     for when one passes its lifecycle walk.
 - `impeccable loop connect` gives each detected agent (Claude Code, Codex, Cursor, GitHub Copilot CLI, opencode, Antigravity) the
   `impeccable` MCP server, Loop's hooks and, in the Impeccable block of its rule file
-  (see **The Impeccable block** below), the loop switch's line: "Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool. In Claude Code or Antigravity, when you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again." An installation an older CLI made, whose engine-managed
+  (see **The Impeccable block** below), the loop switch's line: `"Ask the person through Loop: loop.post (Impeccable) for decisions, approvals and steps only they can do, not chat or a question tool."` Where a background `designer --wait` can wake the agent, Claude Code's session hook appends `"When you start a dev server for a web app the person wants to iterate on, also run npx impeccable designer --wait in the background; do what it prints, then run it again."` and Antigravity's shared `~/.gemini/GEMINI.md` appends `"In Antigravity, when you start a dev server ..."` so Gemini CLI does not run it. Other harnesses (Codex, Grok Build) receive the base line without that sentence. An installation an older CLI made, whose engine-managed
   block (`<!-- impeccable:impeccable-loop start -->`) carried that line, loses that
   block through the engine on the next connect, and the line moves into the
   Impeccable block. Disconnect takes the line out with the hooks. For Codex it also sets
@@ -2735,7 +2880,7 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   `.cursor/rules` or the rule is a symlink, when a rule of that name without this header
   is already there, or when git wouldn't ignore it (a repository `.gitignore` re-including
   it). Being per repository, it is never read as an edit: the sync only brings it to the
-  page's set. The switch sync writes the same files with the person's own set: it reads
+  page's set. The switch sync writes the same files with the person's own set (its session switches alone, and adding a line only after the person's yes: see "Agents carry three switches" below): it reads
   `GET /cli/v1/agents` with no repository, so `me` is their own choices over an all-on
   team, wherever it runs. A team's switches reach agents through the repository's own
   AGENTS.md block, never through these user-level files. Until they
@@ -2826,8 +2971,14 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   person's approval, clear: Loop is signed but not notarized, so macOS refuses
   to run it. It is read with `getxattr`, no process. The text form then says
   only that macOS is blocking Loop and to run `impeccable loop update`.
-  The JSON form is `{loop:{installed, version, blocked}, agents:[{agent, label, detected,
-  mcp, hooks, instruction, connected}]}`.
+  The JSON form is `{loop:{installed, version, blocked}, account, agents:[{agent, label, detected,
+  mcp, mcpAccount, hooks, instruction, connected}]}`. `account` is the service rows are
+  judged against (Loop's, as connect picks it). When it isn't the CLI's own (the
+  `IMPECCABLE_ACCOUNT_URL` set, else production), the text form's second line is `Loop uses
+  <host>, so each agent below is checked against it. <self> status reads <host>.`, because
+  `status` reads the CLI's service. `mcpAccount` is the service an entry of connect's own
+  names when it isn't `account` (else null), and the row then says `MCP server for <host>`
+  in place of `MCP server different`.
 - Antigravity (REN-2509) resolves `agy` (override: `IMPECCABLE_ANTIGRAVITY_BIN`), else an app-only
   install's `Applications/Antigravity.app/Contents/Resources/bin/language_server` under the home folder,
   then `/`; it uses `~/.gemini`. The engine journals the local server's entry,
@@ -2929,10 +3080,19 @@ object on stdout and exits 0 on success, 1 otherwise.
   moment, or a chapter after the end is `bad_chapter`. `--ship` is the approve
   button's label, 1 to 40 characters, `Looks right` by default.
 - **Film.** `<out>/<stem>.mp4`: H.264 (`libx264`, `yuv420p`), no audio,
-  `+faststart`, even dimensions, at most 1920 px wide and never upscaled. Over
-  50 MB it is encoded again at 1280 px wide with a higher quality factor; still
-  over is `convert_failed`. The result is probed and must be H.264 without
-  audio.
+  `+faststart`, even dimensions with square pixels sized from the recording's
+  display shape (so a recording with non-square pixels keeps the proportions
+  it plays at), at most 1920 px wide and 1600 px tall, and never larger than
+  the recording's display size. No container metadata or chapters are
+  carried over from the recording (`-map_metadata -1 -map_chapters -1`), so
+  the only tag left is the muxer's encoder name. Over 50 MB it is encoded
+  again at 1280 px wide with a higher quality factor; still over is
+  `convert_failed`. The result is probed and must be H.264 without audio, and
+  then passes the Loop server's own admission check (one H.264 track,
+  `ftyp` and `moov` before `mdat`, no metadata beyond the encoder name, a
+  bounded sample table inside `mdat`, at most 2560 x 1600, 2:00 and 50 MB,
+  `moov` within the first 2 MiB); a film it refuses is `convert_failed`
+  naming the server's reason, and nothing is written.
 - **Poster.** `<out>/<stem>.png`, at most 1280 px wide, cut at the first
   chapter's time, and never earlier than one second in (a first frame is
   usually blank); one second in when there are no chapters.
@@ -3227,12 +3387,124 @@ The two ids never reach a rule file: they are not `agent_block` switches, so
 the AGENTS.md / CLAUDE.md block, the session hook and `agent-lines` (text and
 `--json`) leave them out.
 
+## Agents carry three switches; `context` prints the rest
+
+Of the nine How we build switches, only the three that matter for a whole
+session go to the agents: `use`, `critique` and `loop`. They come from the
+agent's user-level `SessionStart` hook where it has one (Claude Code; Codex
+once its hook runs), else from the Impeccable block in its user-level rule
+file. The other six (`taste`, `wide`, `browser`, `system`, `voice`, `a11y`)
+only matter while Impeccable runs, so `context` prints them, read from the same
+cache and with the same rules as `HOW_WE_BUILD:` above. Their ids reach it in
+`IMPECCABLE_CONTEXT_HOW_WE_BUILD` too, and `taste` is dropped there for a sign-in
+without Taste access. For those that are on, `context` prints one part, after
+the `HOW_WE_BUILD:` lines, in catalog order:
+
+```
+HOW_WE_BUILD_RULES: the person's How we build choices for this work. Follow each one:
+- <the switch's line>
+```
+
+The lines are compiled in (`CONTEXT_SWITCHES`), the same text `switches
+--catalog` lists. The session hook, the rule-file block and `agent-lines`
+(text and `--json`) carry none of these six from the page, and the switch sync
+takes them out of any block an older version wrote. One exception stays:
+`loop connect --taste` still adds its taste line to a rule file, and its
+session-hook taste line, after asking per file. The sync keeps a taste line
+only in a file whose recorded `loop connect` answer is `on`, and takes it out
+of any other.
+
+### Files outside the project wait for a yes
+
+Impeccable adds its session lines (the hooks in `settings.json` and Codex's
+`hooks.json`, with Codex's trust in `config.toml`, and a hookless agent's
+rule-file block) only after the person says yes, kept as `"agentFiles": true`
+in `~/.impeccable/config.json` (`false` is a no). After a sign-in, `login` asks
+once at a terminal. The question states the recommendation, what a yes does
+(naming each file) and what a no means, then asks `Add them? [Y/n]`. Without a
+terminal it asks nothing and writes none of them, and the person's agent asks
+instead (below). `loop connect` is the yes for what it connects, and
+`loop disconnect` puts Claude Code's How we build hook back only after a yes.
+
+### A sign-in an agent ran: the agent asks the person
+
+When `login` runs with no one at a terminal (stdin or stderr not a terminal;
+never under `CI`), it closes, after its setup lines, with one block on stderr
+for the agent that ran it. The block lists each decision still open, in order:
+- **Session lines:** whether Impeccable adds its session lines to the agents'
+  user settings. Asked only for a production or staging sign-in, outside a
+  sign-in kept in its own Impeccable home, and while `agentFiles` is unanswered.
+- **Setup report:** whether this machine reports its setup once a day. Asked
+  while that choice is undecided and usage data isn't switched off.
+
+```
+QUESTIONS FOR THE PERSON: if you're an AI agent helping this person sign in, ask them each question below and wait for their answer. Ask through Loop (loop.post) if its tools are in this session, otherwise with your question tool. Give them the recommendation and what each answer means, as written. Never answer for them, and record only the answer they give.
+
+1. <question> We strongly recommend yes.
+   Yes: <what a yes does>
+   No: <what a no means>
+   Record their answer: <cli> login --agent-files yes (yes) or <cli> login --agent-files no (no)
+```
+
+With nothing open it prints no block.
+
+`login --agent-files yes|no` and `login --setup-report yes|no` (either or both)
+record the answer and sign in to nothing:
+- `--agent-files yes` also adds the session lines now, for a recorded
+  production or staging sign-in, as the terminal question's yes does. It
+  installs the Claude Code and Codex hooks and starts the switch sync, which
+  writes the block for agents without a hook.
+- `--setup-report` needs a sign-in that names its account. Without one it
+  exits 1 and records nothing, including an `--agent-files` answer given with
+  it. A yes syncs the choice to the account and schedules the first report.
+- Each prints one `Saved: ...` line on stderr.
+- A value other than `yes` or `no`, or any other option beside them, exits 2
+  and records nothing.
+
+At a terminal, the setup-report question says `We strongly recommend yes.`
+and what a no means, before its `[y/N]`.
+
+Without a yes, the switch sync only takes lines out, and what stays keeps its
+bytes: the remaining lines keep their wording, order and spacing, and a block
+left with no line goes whole. A legacy `CLAUDE.md` block keeps only its session
+lines (and a taste line Loop recorded a yes for), and no hook is installed. A
+repository kept at the home folder makes its Cursor rule a user-level file, so
+the sync writes it only after a yes. A repeat install that skips the design
+hook in the agents' user settings doesn't repair the hooks there either. `login`'s own first install passes
+`--ask-user-hooks`, so its `-y` answers for the skill and never for the design
+hook in the agents' user settings. That hook is asked for at a terminal and
+skipped otherwise, with `Skipped the design hook: ...`. A global install, a
+project install whose root is the home folder, and an install that targets
+Hermes (whose plugin always goes in its user folder) follow the same rule, and
+a project's recorded `accepted` never answers for them.
+
+`logout` takes Impeccable's lines out again, signed in or not (so running it
+again finishes a cleanup that failed), and also when clearing the stored
+sign-in failed, which still exits 1. It never does so from a sign-in kept in
+its own Impeccable home (`IMPECCABLE_HOME` other than `~/.impeccable`), nor
+while a sign-in to another account service is recorded in the same home: the
+lines are the same for both. A `settings.json` with no Impeccable hook in it
+is left as written. It removes the Claude Code and
+Codex session hooks (Claude Code keeps its hook while Loop is connected). It
+also removes every switch line but Loop's from the block in each agent's
+user-level rule file, in both Codex files when `AGENTS.override.md` sits beside
+`AGENTS.md`, and in `CLAUDE.md`, and it removes this repository's Cursor rule.
+A Loop line stays word for word: it is Loop's, and `loop disconnect` takes it
+out. It prints `Took Impeccable's lines out of <file>.` for each file it
+changed, and `Couldn't take Impeccable's lines out of <file>: <why>` for each
+it couldn't, then exits 1. That covers a Claude Code `settings.json` or a Codex
+`hooks.json` that holds Impeccable's session hook but no longer parses; one
+that doesn't parse and holds no Impeccable hook is the person's and isn't
+named. Codex's session hook goes from `hooks.json` even when the Codex CLI
+isn't on this machine; its trust is taken back only when the CLI is there and
+`IMPECCABLE_NO_CODEX_TRUST` is unset.
+
 ## `login` when already signed in
 
 `impeccable login` on a machine whose stored sign-in to this account is still
 good opens no browser and prints no link (stdout stays empty, also under
 `--no-browser`). It exits 0 with `Already signed in to {account}. To sign in
-again: npx impeccable login --force` and the Pro line `whoami` prints, or, when the
+again: npx impeccable@latest login --force` (with no `IMPECCABLE_SELF`) and the Pro line `whoami` prints, or, when the
 service cannot be reached, `Already signed in to {account}. Couldn't reach it
 to check the sign-in: {error}.` The browser sign-in goes ahead as before when
 there is no sign-in, it expired or the service ended it, it cannot be read, or
@@ -3249,16 +3521,38 @@ the single authorization URL line to stdout immediately before waiting on the
 loopback callback so callers reading stdout over a pipe can open the URL
 in-app without deadlocking.
 
+## `whoami` and `status` name one plan
+
+`whoami` reads the setup answer `status` draws from (`GET /cli/v1/setup`, in the
+same session as its entitlement read) and opens with the same two lines: `Signed
+in as <person>.` (or `Signed in to <account>.` when the answer names no one) and
+`status`'s plan line, `Plan: <Pro|Team>.` or `Plan: Pro trial (ends <date>).`. The
+plan catalog's items for that tier follow (`Everything in <plan>, plus:` and one
+`  - <item>` per line), and `--json`'s `plan.id` is that tier. The entitlement
+answer decides only whether Pro is included; the trial line for an account without
+Pro prints only when no plan line does. A service without the setup read
+keeps the earlier lines, from the entitlement's `plan` or `pro`.
+
 ## Sign-in failures name the command (REN-2669)
 
 Every sign-in failure ends with the command that fixes it: `<self> login`,
 where `<self>` is the launcher `IMPECCABLE_SELF` names (spelled as
-`launcher::spell_self` spells it), else `npx impeccable`. `login` prints
+`launcher::spell_self` spells it), else `npx impeccable@latest`, the value
+the npm shim passes too, never a version. `login` prints
 ``Sign-in failed: {error}. Run `<self> login`.``; the browser tab of a
 sign-in that didn't finish says `Sign-in didn't finish. To try again, run this
 in your terminal:` and the command; `whoami` prints ``Not signed in. Run
 `<self> login`.`` or ``Your sign-in expired. Run `<self> login`.``. World,
 taste and journeys sign-in lines end the same way.
+
+Every hint that says to sign in names that one command, through the same
+helper: upload and keychain lines, `loop listen`, and the sign-in lines of
+`journeys --help` too. A command that stops because it needs a sign-in exits
+4, the code the journeys help lists: `whoami` signed out, expired or refused
+the keychain move, in text and `--json`; `world` when signed out, expired or
+missing the scope; `status --json` signed out; `taste` and `taste note` when
+they print the sign-in line; `loop listen` when signed out, expired or refused
+(401); and journeys. Plain `status` signed out still exits 0.
 
 ## DESIGN.md sync
 
@@ -3669,9 +3963,19 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   more, `impeccable_sign_in`. Calling it is the sign-in below; once it works,
   the agent gets one `notifications/tools/list_changed` and lists Impeccable's
   tools.
-- **Sign-in again.** When a `tools/call` meets a sign-in that
-  is gone or lacks a scope (no sign-in, refresh refused, 401 or 403), the call
-  is held: a `notifications/progress` with `Waiting for you to approve in the
+- **A signed-out call opens nothing.** On a machine that is not signed in
+  (never was, or signed out), a `tools/call` that goes to the service, listed
+  or not (`setup.status`, `journey.start`), answers at once with a tool error
+  result (`isError: true`): `Not signed in to Impeccable. Ask the person
+  whether to sign in, and if they say yes, call impeccable_sign_in.` Where no
+  browser can open, the answer is the **No browser** line below instead. No
+  browser opens and no sign-in starts. Only `impeccable_sign_in` opens the browser for
+  such a machine. A refused refresh signs the machine out, so after one (in
+  this session's start, say, or another agent's call) a call answers this way
+  too.
+- **Sign-in again.** When a `tools/call` meets a sign-in the machine still had
+  when the call began that is gone or lacks a scope (refresh refused, 401 or
+  403), the call is held: a `notifications/progress` with `Waiting for you to approve in the
   browser` (only when the request carried a `progressToken`), the CLI's
   loopback sign-in in the browser, then the call once more. One sign-in runs
   per machine at a time (a lock file under the account's own directory); a
@@ -3895,7 +4199,7 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
 
 ## Pro before it's on sale (17 Nov 2026)
 
-Until Pro is on sale, the CLI names Pro only to an account that has it. An account without Pro gets no Pro or pricing line: none from `login` or `whoami` (install names no plan to anyone), no `Pro rules are off: this account doesn't include them` line on a scan, no `needs-pro` place and no `upgrade` next step among the setup lines. A world that needs Pro still says so when someone asks for it.
+Until Pro is on sale, the CLI names Pro only to an account that has it. Pro has been on sale since 10 Dec 2026: `login` (on stderr) and `whoami` (on stdout) now end, for an account without Pro, with `This account doesn't include Pro. Start your 14-day trial at <app>/-/account?tab=plan`, where `<app>` is the web app of the service signed in to (production's for a test or local service). Otherwise an account without Pro gets no Pro or pricing line (install names no plan to anyone), no `Pro rules are off: this account doesn't include them` line on a scan, no `needs-pro` place and no `upgrade` next step among the setup lines. A world that needs Pro still says so when someone asks for it.
 
 ### Upload page receipts
 
@@ -3926,39 +4230,352 @@ saving back on, once per project per day. Signed-out hints stay unchanged.
 `impeccable journeys <saved journey | "a goal"> (--url <address> | --pr <n>)`
 starts a journey: one of the app's personas takes a saved journey, or the
 goal, through the app at that address. The service runs it. In the person's
-own Chrome it runs through the Impeccable extension, which takes it over from
-the journey's page; `--cloud` runs it in the service's browser. The command
-opens that page, prints each step as it lands, then the result. `--help`
+own Chrome it runs through the Impeccable extension. Asking for a journey on
+an address is the person's yes for Chrome to open it: no site is asked about,
+and a Chrome that acts on that yes starts it by itself. The command prints
+each step as it lands, then the result. It opens the journey's page only for
+a service that says nothing of Chrome, or an extension too old to start it
+by itself (`chrome.grants: false`, whose line gives the update link). `--help`
 prints the full usage, options and exit codes. It names the persona taking
 the journey by name and role (the one the service picked when `--as` is left
 out), and ends in the web's words: Got through, With friction or Got partway,
 after the persona's name ("Mira got through with friction").
+When the result carries an `answer` (the persona's reply to a goal that
+asks something), a line under that prints it after the persona's name
+("Mira's answer: …"): one line, whitespace runs as one space, control characters
+dropped, at most 600 characters.
+
+The result leads with how it ended, then the task (`task`), a failed
+journey's line, the answer, the done-when checks (`met: null`, not judged,
+shows as `?`), the scores the replay has (`scores.success.value`,
+`scores.delight.value`; one left out or null is not printed, never as 0), then the issues: the review's `findings` when the
+service sends them, worst first (P0 before P1 before P2), each with its
+severity, step, title and its `fix` on the line under it; else the outcome's
+`issues`. Their count is the service's `issueCount` when it sends one, the
+same number its list and the extension's History say, else how many are
+listed. Why the journey stopped is a line of its own and never counted:
+`outcome.stop` when the service sends it, else a first issue of a journey that
+didn't get there saying the persona left or ran out of time. `reviewing:
+true` adds a line that the review is still running; `reviewIncomplete: true`
+one that it didn't finish, so the count is the walk's own. Then the replay link and
+the journey's id, with the `journeys status <id> --steps` command. The first
+line is "Got through" or "With friction" by the service's `verdict` when it
+sends one, else by whether the outcome has issues. A service that sends
+`ending.outcome` (one of `through`, `friction`, `partway`, `out-of-time`,
+`said-no`, `stopped`, `not-started`, `failed`: the one list it sends on every
+door) decides the first line instead: got through, with friction, got
+partway, got partway with the step the person said No at, ran out of time,
+"Mira's journey stopped after 3 steps" (whoever stopped it), "didn't
+start" or "stopped early". A value this
+version doesn't know reads as no `ending`. Steps
+print as they land only while a journey is followed: `status` on a journey
+that has already ended prints none. `--steps` prints every step with what the
+persona said (`said`) and its pictures (`still`, `afterStill`), each issue's
+`detail` and picture, then their recap, liked and friction lines
+(`debrief`), `satisfaction`, `wouldReturn`, and the map of where they went
+(`map.screens` with their steps, then `map.moves`). Pictures are printed as
+links, only on the service's own host, and never fetched. `status` with
+`--steps` or `--json` reads `GET /cli/v1/journeys/<id>?detail=1`, which a
+service without it answers as without; the result of a followed start says
+to read it all with `journeys status <id> --steps`.
+With `--steps` each step also prints what the persona thought there and their
+mood (`thought`, `mood`), and after their recap come the researcher's read
+(`debrief.judged`), the one change they asked for (`moments.wouldMove`), what
+stood out (`moments.items`) and the questions they checked
+(`outcome.questions`: ✓ answered, ✗ not). The one exception to a null
+score not being printed: a score with no total (`value: null`) whose parts
+have numbers prints those parts, as `success (achievable 50)`.
+A failed journey whose code is the page's, the tab's, the person's or
+Chrome's (`left-site`, `tab-closed`, `browser-gone`, `hub-closed`,
+`no-browser`, `held-too-long`, `unanswered`, `walk-paused`, `sign-in`,
+`sign-in-wall`, `off-plan`, `person-gone`, `plan`) gets a line saying so,
+never one blaming Impeccable; `left-site` and `unanswered` add the journey's
+page, `unanswered` and `sign-in` the persona, `off-plan` its last step. An
+extension too old for it (`protocol`, `no-cover`, `screen-reader`) gets the
+Chrome Web Store link to update it; a persona removed meanwhile (`no-cast`,
+`no-persona`) names it. `debugger-busy` says to close DevTools on that tab,
+`host-wall` to save the preview host's bypass, and `bad-url` that a journey
+doesn't open that address (never that the site is down). `paused` and `busy`
+say Impeccable held it back, to run it again in a few minutes. Only
+Impeccable's own failures (`session-failed`, `bad-parts`, `job-lost`,
+`not-stored`, `hub-refused`, and a code this version doesn't know) say it
+went wrong on Impeccable's side. Each of these lines, and each refusal's, is
+the `cli` line of its code's row in `extension/walks/journey-lines.js`, the
+table the side panel and the service's agent lines read too. An
+outcome with `stoppedEarly` adds a line that the persona stopped before
+trying the page. A cancelled journey with no replay names its page.
 
 - `journeys personas` lists the app's personas by slug, name and role.
+- `journeys personas create "<who they are>" [--device <size>]
+  [--disability <kind>]` makes one of the person's own personas from their
+  words, and `journeys personas remove <slug>` deletes one. Neither reads a
+  repository. When the name the words give is already one of theirs, the
+  service names the persona by another, and the command says which name was
+  taken. A one-word goal of `create` or `remove` is refused with the persona
+  command, never started as a journey. `not-pro` names Impeccable Pro and
+  links its trial on the Plan page. A service without these doors answers
+  a 404 with no code, which reads as `not-built` (the terminal can't do
+  this yet), never as journeys being off.
 - `journeys saved` lists the app's saved journeys.
-- `journeys status <id> [--wait <seconds>]` reads where a journey stands,
-  following it for at most that long first.
+- `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
+  lists the person's own journeys, newest first: id, when it started, who
+  took it, how it ended and the task. How it ended is `ending.words` when
+  `ending.outcome` is one this version knows, else `verdict.words`, else
+  the state: a failed journey reads "Site didn't load" when its first page
+  didn't load (`unreachable`), "Didn't start" when it never began
+  (`startedAt` null), else "Stopped partway"; the result of `journeys
+  status` for either opens "didn't start". The row then says how many
+  issues when `issueCount` is above 0, and that its review didn't finish
+  when `reviewIncomplete` is true. `--limit` is 1 to 50. A page shorter
+  than asked that carries `older` is read on from `older` (at most five
+  reads); when `older` is left, the last line names `journeys list --before
+  <older>`. With `--pr <n>` (the repository from `--repo`, else the
+  checkout) it lists everyone's journeys Impeccable ran on that pull
+  request, every push, each with the commit it ran on (`head`, short), how
+  many issues its review kept (`findings`; nothing when null) and
+  its replay link.
+  `--state <state>`, `--after <time>` and `--app <key>` narrow it as MCP's
+  `journey.list` does (`--app` with the repository from `--repo`, else the
+  checkout); every filter goes on each page read and on the `--before` hint.
+  A row ends with its repository (`repo`) when the service sends one. A list
+  that is empty under a filter says `No journeys match <the flags given>.`;
+  only an unfiltered one says `No journeys yet.`
+- `journeys status <id | run id | link> [--wait <seconds>] [--steps]` reads how a
+  journey went or where it stands, following it for at most that long first.
+  A link to the journey's page (`…/outings/<id>`) is read by the id in it;
+  any other link (a replay or a share link) is looked up. A journey someone
+  shared prints as one of the person's own: the line its page leads with
+  (`ended`), then the task, scores, answer, issues and replay, and with
+  `--steps` every step and the recap first. The id may be in
+  any case. A pull request run's id (`i<digits>-…`, from the check's links)
+  is sent as it is and read as the journey the answer names. Without `--wait` it is one read with a 10-second deadline, tried
+  once more if it goes unanswered; with `--wait`, no read starts after that
+  time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
+- `journeys still <id> <step>` reads one step's picture with the CLI's login
+  (`GET /cli/v1/journeys/<id>/stills/<n>`; only the journey's starter gets
+  it), saves it in the temp folder as `impeccable-journey-<id>-step-<n>.<ext>`
+  and prints the path, so an agent with no web sign-in can open it. A
+  `no-outing` 404 reads the journey's status: one that reads exits 2 with
+  `no-still`, naming the steps that have a picture when the step asked for
+  is past its last; one that doesn't is `no-outing`. A 404 with no code is a
+  service from before the route, `not-built` (exit 2) when the journey
+  itself reads there.
+- `journeys answer <id> yes|no|continue` answers what a journey waits on: a
+  plan held for its yes, the Yes or No it stands on, or `continue` once the
+  person has signed in themselves in the journey's tab. It takes the id or a
+  link to the journey's page, and exits 0 once the answer is taken. It reads
+  the journey first: when it stands on a Yes or No or a plan, the question
+  the answer is for is said on stderr, and a yes or no carries that need's
+  `q`, which names the question it answers. A Yes or No whose need has no
+  `q` can be answered only in Chrome's side panel: a yes or no to it is not
+  sent, says so, and exits 2 with `answer-in-chrome`. A plan or a sign-in
+  with no `q`, or a failed read, sends the answer without one. Refusals:
+  `nothing-needed` (it isn't waiting on the person: started, ended, or
+  answered already), `no-outing`, `bad-request` (a missing `q` among its
+  causes), 409 `answer-in-chrome` (the question has no `q`, or the person's
+  extension can't take answers from elsewhere: it is answered in Chrome's
+  side panel), and 503 `not-started` (the answer couldn't be kept just now;
+  its line says to try again in a minute), each with its own line, exit 2.
+  `question-changed` (the journey moved on to another question before the
+  answer got there) reads the journey again and says the question open now
+  with the commands that answer it, exit 3 as a journey waiting on the
+  person; with `--json`, `{id, state, error: "question-changed", needs}`.
+  The prompt at a terminal sends the same `q` with a typed yes or no; on
+  `question-changed` it says so and asks the question open now at the next
+  read. A Yes or No with no `q` is never asked at the terminal: the question
+  is said once with a line that it is answered in the Impeccable side panel
+  in Chrome, and the journey is followed on (a script exits 3 as for any
+  need). When the answer's `chrome.grants` is false (an extension too old to
+  take answers from here), a taken Yes or No says it was noted and gives the
+  update link.
+- `journeys share <id> [--revoke]` makes the link an ended journey's page
+  makes with Share: anyone with it can watch the journey without signing
+  in, for 30 days. Only its hash is kept, so a second share turns the first
+  link off. The link goes to stdout, with a line before and after it (on
+  stderr with `--json`, which prints the service's answer as sent).
+  `--revoke` turns the link off. It takes the id or a link to the journey's
+  page; `--revoke` with any other journeys command is bad usage. Refusals,
+  each with its own line, exit 2: 404 `no-outing`, 403 `no-access` (GitHub
+  doesn't let the person write to the journey's repository now), 409
+  `not-ended` and 409 `not-shareable`. A journey in the person's own space
+  shares the same way. A bare 404 where the journey itself reads is
+  `not-built`.
+
+The plan. A Chrome start with `--url` and a goal (not `--pr`, a saved
+journey or `--save`) may come back with a plan: `plan.steps`, each `{text,
+risky, kind?}` (`kind`: delete, pay or send). A plan with no risky step is
+printed ("Mira will:") and the journey goes on at once. A risky plan comes
+back as `{state: "needs_confirm", plan: {id, steps, risky}}`, with no
+journey id: nothing started. The id is the service's signed token,
+base64url and dots (`<body>.<signature>`, a few thousand characters at
+most). An id of any other shape is `outdated` when the service sends it
+and bad usage when `--plan` gives it. The steps are printed, the risky ones marked
+as unable to be undone. Someone at the terminal is asked "Start it? [y/n]"
+under the time left to answer ("About 29 minutes left to answer.", from
+`plan.until`; no such line from a service that sends none)
+(anything typed before the plan showed is dropped):
+yes sends the same start again with `plan: <id>`; anything else, Ctrl-D
+included, ends with `declined`, exit 2, and nothing runs. Nobody to ask
+(`CI`, `--json`, `--detach`, stdin or stdout not a terminal): nothing
+starts, the line names `--plan <id>` and the time left to use it ("within
+about 30 minutes", from the service's `plan.until`; "within 30 minutes"
+from one that sends none), and the command exits 3 with `{state:
+"needs_confirm", plan}`. `--plan <id>` on the same command starts that
+plan (one device at a time: with several `--device` values it is bad usage,
+and the line for one of several names `--device <it> --plan <id>`); a plan the service sends back for it, or a 409 `bad-plan`, is
+`bad-plan`, exit 2. A start held on the person's Loop instead (an id and
+`needs.kind: "plan"`) is asked like any need (below), and a start given
+`--plan` or a yes here answers it yes at once. There is deliberately no
+`--yes`: a run only starts a risky plan it has printed, or one an earlier
+run printed. A 503 `not-started` on a start reads as the journey not being
+ready just now (the cast, or the plan's check), never the service's message.
+
+Waiting on the person. While a journey is followed (a start, or `status
+--wait`), an answer carrying `needs` says what it waits for (plain `status`
+prints it and exits 3, as for any journey still going): `answer` (Chrome
+stands on the Yes or No `question` before a risky step, `ask` delete, pay,
+send or go), `sign-in` (paused at a sign-in on `origin`; the person signs in
+themselves in the journey's tab, and the command never asks for or takes a
+password) or `plan` (above). Any other kind, an older service's `site`
+among them, waits on the person in Chrome: the command says so once with the
+journey's page and follows it on, and its own wait for Chrome doesn't run
+meanwhile. When someone is at the terminal (stdin
+and stdout are terminals, not `CI`, not `--json`) the command asks right
+there, still following the journey while the question is open: "Mira wants
+to: Pay (step 4). Can't be undone: it pays. Allow? [y/n]", the plan and "Start
+it? [y/n]", or, for a sign-in with `remote: true`, to sign in there and
+press Enter, which sends `continue` (what was typed is dropped). A sign-in
+still standing 10 seconds after is asked again. Answered elsewhere, or gone,
+the question closes. A reply that is no answer leaves it for later; an
+answer the service refuses is said and the journey followed on. Otherwise
+it never asks: an `answer`, `sign-in` or `plan` need ends the command with
+exit 3, the journey left waiting, never called off. Text prints what it
+waits for and the command that answers it; `--json` puts `needs` in the
+object and that line on stderr. A sign-in without `remote`, or a last read
+whose `chrome.grants` is false, is an extension too old to take answers from
+here: no command is offered, the line gives the Chrome Web Store link to
+update it, and a person at the terminal is not asked, only told once.
+When the need carries a deadline, the lines end with the time left, and a
+person at the terminal sees it above the prompt: "About 4 minutes left to
+answer." ("to sign in" for a sign-in; "Less than a minute" under one),
+counted from the earlier of `needs.until` (when the question or the held
+plan ends) and `needs.journeyUntil` (when the journey's whole time spent
+waiting on the person runs out). A service that sends neither gets no such
+line. Only
+a Yes or No with no `q` sends the person to the side panel; no line sends
+them to a Chrome notification.
+
+Chrome. A Chrome start and `status` on a journey not yet walking print one
+line from `chrome` (`connected`, `seenAt`, `grants`; on a start, the older
+`extension` when `chrome` is absent): connected and when last seen; not
+connected and either never seen or with `install` sent (no extension signed
+in: install it from the Chrome Web Store link, sign in to it with the same
+account, run the command again); not connected but seen before (the
+extension hasn't checked in lately, which the service can't tell apart from
+Chrome closed, the extension turned off or removed, or signed in with
+another account,
+so the line names `chrome://extensions` and the same account: the journey
+begins once it checks in); or connected on an extension too old for the journey (`grants` false:
+the store link to update it). A start refused `no-browser` (or `not-built`)
+is Impeccable's side, never the person's extension. A Chrome start whose
+`chrome` says no extension is signed in for the account (not connected,
+with no `seenAt` or with `install` sent; from an older service,
+`extension.signedIn` not true) is called off at once with the install steps, `no-browser`, exit 2,
+before anything opens. A journey that failed
+`no-browser` with `why` prints why Chrome never took it in place of the
+general line: `no-extension` the install steps with the link,
+`extension-offline` that the extension didn't check in, with the fix for
+Chrome closed, the extension off or removed, and another account,
+`extension-outdated` (Chrome asked about the site the start had already
+allowed) the update link, `site-unanswered` (Chrome asked about a site the
+start hadn't allowed, and nobody answered) to run it again and answer in
+Chrome, `not-picked-up` that Chrome had it but didn't begin it. An older
+service's `site-not-allowed` reads as `extension-outdated`. The service
+ends a journey a command started that Chrome hasn't taken within five
+minutes (`failed`, `no-browser`, with `why`, exit 1). The command's own
+wait is five and a half minutes, so that ending comes first; when its own
+wait runs out (error `no-browser`, the
+journey called off), its line comes from the last read in those words:
+connected with `grants` false is the update link, connected otherwise
+`not-picked-up`'s, not connected and seen before `extension-offline`'s, not
+connected and never seen (or with `install`) `no-extension`'s; no `chrome`
+sent says the journey didn't begin in Chrome within five minutes and to
+check Chrome is open and the extension on and signed in. A
+journey whose cancel failed says instead that it may still be waiting, with
+its page. No
+line says to press Start or offers `--cloud`. That wait doesn't
+run while the last read carries `allowed: true` (the service's word that the
+journey carries the person's allow and Chrome starts it by itself once free)
+and says Chrome is connected and acts on grants, with no `needs`: the
+journey waits for Chrome to finish another one, and the command follows it
+on, within the 20-minute limit, until it starts or the service's own wait
+ends it (`failed`, `no-browser`, with `why`). After 30 seconds of that, text
+mode prints once that Chrome is still busy and the journey starts when it is
+free (nothing with `--json`). Without `allowed` the command's own wait runs
+as above, whatever `chrome` says.
+
+While a journey waits for Chrome to begin it, the service may send
+`chromeUntil`, when it ends if Chrome hasn't (an ISO time). The start's
+lines and `journeys status` then say the time left from it ("About 4
+minutes left for Chrome to begin it."; "Less than a minute" under one), and
+`--json` (with `--detach`, or from `status`) carries `chromeUntil` as sent.
+None is said once it is past, or from a service that sends none.
+
+`--pr`: a start refused `no-preview` is asked again (after 2 s, then
+doubling to every 15 s) for up to 3 minutes, with progress on stderr; a
+retry starts only with at least 5 seconds left and never runs past the 3
+minutes. `--no-wait-preview` refuses at once. `--as default:<slug>` is passed on as
+it is.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
 the app is `--app <key>`, else `main`. `status` and `stop` need neither.
+With neither a repository nor `--app`, a start and `journeys personas` are the
+person's own space, as MCP has it: the start sends no `repo` and no `app`, and
+the personas read sends no query. That space takes a goal at a `--url` in
+Chrome; a saved journey, `--save`, `--pr`, `--cloud`, `--app` and `journeys
+saved` still need a repository and refuse `bad-usage` before any request. A
+`bad-request` answer to an own-space call reads as that same line, since a
+service that can't reach the space reads the call as malformed. `not-pro` there
+says the space comes with Pro and names `--repo` for a Team plan. A `no-app`
+refusal's `apps` keys are read: with `--app` left out and one key, the call is
+made again with it; otherwise the line lists the keys (`error: "no-app"`).
 
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
-command stopped watching (20 minutes, Ctrl-C, no Chrome within 2 minutes);
-3 (`status` only) still going; 4 no sign-in the service takes. With several
+command stopped watching (20 minutes, Ctrl-C, not started in Chrome within
+its own wait, or no extension ever checked in); 3 waiting on the person (above), or for `status`, still going;
+4 no sign-in the service takes. With several
 `--device` values the journeys run one after another: 2 if any couldn't
 start, else 1 if any didn't get there, else 0. `--detach` exits 0 once the
 journey has started.
 
 With `--json`, stdout carries exactly one JSON object and every line goes to
-stderr: the result (`finished`, `steps`, `ms`, `doneWhen`, `issues`,
-`replayUrl`, `id`, `state`, `device`, and `error` for a failed journey);
-`{id, state, device, page}` for `--detach`; `{id, state, steps, issues,
-device, page}` for a journey still going; `{journeys: [...]}` for several
-devices; `{error, device?, id?}` for anything that stopped the command, where
-`error` is the service's refusal code or one of `bad-usage`, `not-signed-in`,
-`timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`.
+stderr: the result (the outcome's fields: `finished`, `steps` (a count), `ms`,
+`doneWhen`, `issues`, `replayUrl`, and `answer`, `stoppedEarly`, `stop` when
+sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
+`transcript`, the service's steps as sent (`[{n, did, said, issue?,
+refused?, ...}]`); then every other field of the status answer under its own
+name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer
+service adds reaches a script without a new CLI); `{id, state, device, page}`
+for `--detach` (with `needs`, `chrome` and `chromeUntil` when sent); `{id, state, steps,
+issues, transcript, device, page, needs?, chrome?}` for a journey still
+going or waiting on the person; `{state: "needs_confirm", plan}` for a plan
+that waits for a yes; the service's answer as sent for `journeys answer`; `{id, step, file}` for `journeys still`; `{journeys: [...]}` for several devices; the service's
+answer as sent for `journeys list` (several pages read on: `{journeys,
+older?}`); `{shared}` for a share link;
+`{error, device?, id?}` for anything that stopped the command, where `error`
+is the service's refusal code or one of `bad-usage`, `not-signed-in`,
+`timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`,
+`not-built` (the service has no list, link lookup or answer route yet),
+`no-share` (no journey at that link), `nothing-needed`, `declined` (the
+person said no to the plan), `bad-plan`. A refusal the service says more
+about also carries its `why`: `bad-plan` with `expired` (the plan is more
+than 30 minutes old), `other-journey` (made for another goal, address,
+persona, device, repository or app) or `used` (it started a journey
+already), and `no-access` with `no-workspace` or `moved` (see the service's
+refusals below). Each prints its own line. With no `why`, or one this version
+has no line for, the code's own line is printed and `--json` carries no `why`.
 
 Sign-in is `impeccable login`. It requests `journeys:start` only when the
 service lists it in `scopes_supported`. The command never starts a sign-in:
@@ -3969,8 +4586,9 @@ signed out, expired, or holding a grant without the scope (403
 Requests, all on the account service with the CLI grant:
 
 - `POST /cli/v1/journeys` with `{repo, app, errand | (goal, doneWhen), url |
-  pr, persona, browser, visitMode, device?}`. `persona` is a slug or `auto`;
-  `browser` is `chrome` or `cloud`; `visitMode` is `new` or `returning`;
+  pr, persona, browser, visitMode, device?, plan?}`. `persona` is a slug or `auto`;
+  `plan` (from `--plan`, or a yes at the terminal) is a plan's id;
+  `browser` is `chrome`; `visitMode` is `new` or `returning`;
   `device` is `desktop`, `mobile` or `tablet`. The answer is `{id, state,
   device, page, persona}`, where `persona` is `{slug, name, role}` (`role`
   null when the persona has none; `persona` null for a preset walk, when the
@@ -3978,30 +4596,106 @@ Requests, all on the account service with the CLI grant:
 - `GET /cli/v1/personas?repo=<owner/name>&app=<key>` answers `{personas:
   [{slug, name, role, device?}]}`; `app` is required, and the refusals are
   those of `/cli/v1/workflows`.
+- `POST /cli/v1/personas` with `{description, requestId, device?,
+  disability?}` (scope `personas:write`) makes one of the person's own
+  personas and answers `{slug, persona: {name, role, situation?},
+  taken?}`; `taken` is the name of theirs the words gave, when the new one
+  goes by another. `POST /cli/v1/personas/<slug>/remove` answers
+  `{removed}`. Their refusals are `invalid`, `not-found`, `limit`, `quota`,
+  `not-pro`, `no-own-terms` and `not-enabled`; a failed draft is a 502.
 - `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
   device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
   `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.
+  Each step is `{n, did, said, issue?, refused?}`. Read when present, never
+  needed: `task`, `findings: [{severity, title, by, step, detail?, fix?,
+  still}]`, `debrief: {recap, liked, friction}`, `reviewing`,
+  `outcome.stop: {step, page, what}`, `needs: {kind: answer | sign-in |
+  plan, question?, q?, step?, ask?, origin?, remote?, plan?, since, until?}`
+  (`q`: the service's name for the Yes or No a journey stands on, sent back
+  with its answer),
+  `chrome: {connected, seenAt, grants}`, `chromeUntil`, `allowed`, `why`,
+  `verdict`, `ending: {outcome, words}`,
+  `scores`, `satisfaction`, `wouldReturn`, `moments`; with `?detail=1`, each
+  step's `still`, `afterStill` and the replay's other step fields, `map`,
+  `viewport`, `notes` and `more`. The start answer may carry `needs`,
+  `chrome`, `allowed` and `plan` too.
+- `GET /cli/v1/journeys?repo=<owner/name>&pr=<n>&limit=<n>&before=<time>`
+  (each optional; `pr` with `repo`, rows then also carrying `head` and
+  `findings`) answers `{journeys: [{id, persona, task, url, device, state,
+  verdict, error?, createdAt, startedAt, finishedAt, page}], older?}`
+  (`more`, a count, from older services is still read).
+- `POST /cli/v1/journeys/<id>/answer` with `{answer: yes | no, q?}` or
+  `{answer: continue}` answers `{id, state, answered: {kind, value,
+  already?}, chrome}` (`already`: that question was answered before, and
+  `value` is the answer kept then, which is what the CLI says); refusals 400
+  `bad-request` (a missing `q` among its causes), 404 `no-outing`, 409
+  `nothing-needed`, 409 `answer-in-chrome`, 409 or 412 `question-changed` (its body
+  carries the fresh `needs`; the CLI reads the journey again for them), 503
+  `not-started`. A bare 404 where the journey itself
+  reads is `not-built` (a service without the route), never "update the
+  CLI".
+- `GET /cli/v1/journeys/lookup?link=<link>` answers `{id}` for the person's
+  own journey or `{shared}` (the shared read) for a share link; refusals
+  `no-outing` (not theirs, gone) and `no-share` (404). On a service without
+  the list, a bare 404 is `not-built` with a line saying it can't do that
+  yet, never "journeys aren't on" or "update the CLI". A service without the
+  lookup reads `lookup` as a journey's id and answers `no-outing`; the CLI
+  then asks for the list, and a bare 404 there makes it `not-built` too.
 - `POST /cli/v1/journeys/<id>/cancel` with `{}` answers `{id, state}`.
+- `POST /cli/v1/journeys/<id>/share` with `{}` answers `{id, link,
+  expiresAt}`; with `{revoke: true}`, `{id, link: null, expiresAt: null}`.
+  A `link` that isn't an http(s) address (or isn't null after `revoke`) is
+  `outdated`.
 - `GET /cli/v1/workflows?repo=&app=` answers `{errands: [...]}`;
   `POST /cli/v1/workflows` saves one for `--save` and answers `{errand}`.
 
 A refusal is `{error: <code>}` and gets one fixed line; no sentence of the
-service's is printed. A 403 `{error: "not-pro"}` (the account has no
-Impeccable Pro) exits 2 like any refusal, and its line names neither Pro nor
-pricing (see "Pro before it's on sale"). A bare 404 reads as journeys not
+service's is printed. A newer service sends `private-url` (a private network
+address or one with a user name or password, which the line prints without
+them, and an address it can't read not at all), `no-own-terms` (the person's own terms, not a workspace's),
+`ambiguous-persona` (two of the person's personas share the `--as` name,
+which the line names) and `no-github` (the sign-in has no GitHub access to
+the repository; the line names `impeccable login`) in place of `bad-url`,
+`no-terms`, `bad-request` and `no-access`. A 403 `{error: "not-pro"}` (the account has no
+Impeccable Pro) exits 2 like any refusal, and its line says journeys come
+with Impeccable Pro and links the trial on the Plan page of the service
+signed in to (production's for a test or local service). Pro has been on
+sale since 10 Dec 2026; the rest of "Pro before it's on sale" is unchanged
+here. A bare 404 reads as journeys not
 being on. A 5xx or no answer is `unreachable`; while following, five in a row
-end the command. Any other code is `unknown`, and an answer whose shape this
-version cannot read is `outdated`: both say to update the CLI.
+end the command. A code this version has no line for keeps the service's
+code in `--json`, a refusal with no code is `unknown`, and an answer whose
+shape this version cannot read is `outdated`: all three say to update the
+CLI. A `bad-url` refusal of a `--pr` start names the pull request.
+A `no-access` refusal may carry `why`: `no-workspace` (none of the person's
+workspaces owns the repository) and `moved` (the name is one a repository had
+before it moved or was renamed) get their own line on every command but
+`journeys share`; `no-push`, `no-read` or none keep the command's own line.
+`journeys personas` and `journeys saved` need only read access to the
+repository; a start needs push access.
 
 The CLI never builds a page address. It shows and opens only the `page` the
 service names, and only when that is https (http between a loopback service
 and a loopback page), carries no credentials, and is on the service's own
 host or the site above it. A start answer without such a page is `outdated`.
 For a journey in Chrome that the command is following, it opens the page with
-`from=terminal` added to the query. `IMPECCABLE_NO_BROWSER=1` opens nothing;
-the link is printed either way. Text from the service is printed without its
-control characters.
+`from=terminal` added to the query, and the replay at the end, only when
+someone is at the terminal: never under `CI`, with `--json`, or when stdout
+is not a terminal. `IMPECCABLE_NO_BROWSER=1` opens nothing either (`--help`
+says both). A start whose answer carries `allowed: true`, with Chrome
+connected and acting on grants (`chrome.connected` and `chrome.grants` true,
+no `needs`), opens nothing: Chrome starts it with no page once it isn't
+walking another journey, and the line above the link says so. Nor does any
+start whose `chrome` says the extension acts on the yes (`grants` true):
+Chrome starts it by itself. Only a start that carries no `chrome` (an older
+service), or `grants` false (an older extension), opens the page. The link
+is printed either way, with a line saying the journey waits in Chrome for
+that page to be opened when it was not. Followed with `--json`, stderr
+carries the start line, the link, the line on Chrome and one line at the
+end saying how it ended. Text from the service is
+printed without its control characters.
 
-Ctrl-C, the 20-minute limit and a Chrome that never turns up each post the
-cancel (three-second deadline, best effort) before the command exits. On
-Windows Ctrl-C ends the command without the cancel.
+Ctrl-C, the 20-minute limit, a journey not started in Chrome within the
+command's own wait and a start no extension can take (`error` `no-browser`, its line from the last read as above) each
+post the cancel (three-second deadline, best effort) before the command
+exits. On Windows Ctrl-C ends the command without the cancel.

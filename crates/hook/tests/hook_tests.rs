@@ -536,7 +536,7 @@ fn check_monorepo_design_hook(mode: &str) {
             }
             "stop" => {
                 let mut cache = read_cache(&cwd);
-                touch_file(&mut cache, "s1", &file);
+                bump_edit_count(&mut cache, "s1", &file);
                 persist_cache(&r, &cwd, &cache);
                 hook::run_stop_hook(&r, &stop_event(&cwd, "s1")).stdout
             }
@@ -668,8 +668,8 @@ fn monorepo_design_batch_notes_follow_the_displayed_file() {
                 .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)).unwrap();
             let out = if mode == "stop" {
                 let mut cache = read_cache(&cwd);
-                touch_file(&mut cache, "s1", &a);
-                touch_file(&mut cache, "s1", &b);
+                bump_edit_count(&mut cache, "s1", &a);
+                bump_edit_count(&mut cache, "s1", &b);
                 persist_cache(&r, &cwd, &cache);
                 hook::run_stop_hook(&r, &stop_event(&cwd, "s1")).stdout
             } else {
@@ -682,7 +682,7 @@ fn monorepo_design_batch_notes_follow_the_displayed_file() {
                 assert!(out.is_empty(), "{mode} must print nothing on a clean edit: {out}");
             } else {
                 assert!(out.contains("apps/a/src/probe.css"), "{mode}: {out}");
-                assert_eq!(out.contains("DESIGN.md is newer"), stale_app == "a", "{mode}: {out}");
+                assert_eq!(out.contains("sidecar may be out of date"), stale_app == "a", "{mode}: {out}");
             }
         }
     }
@@ -889,7 +889,7 @@ fn stop_output_respects_small_budget_and_stale_sidecar_notice() {
         assert!(text.contains("[side-tab]"), "{text}");
         assert!(text.contains("card.css"), "{text}");
         if stale {
-            assert_eq!(text.contains("DESIGN.md is newer"), true, "{text}");
+            assert_eq!(text.contains("sidecar may be out of date"), true, "{text}");
             let cache: Value = serde_json::from_str(&t.read(".impeccable/hook.cache.json")).unwrap();
             assert_eq!(cache["sessions"]["s1"]["designNoteShown"], json!(true));
         }
@@ -1253,7 +1253,8 @@ fn cache_round_trip_and_gc() {
 fn git_excludes_land_in_info_exclude_not_gitignore() {
     let t = Tmp::new();
     let root = t.path();
-    std::fs::create_dir_all(t.0.join(".git")).unwrap();
+    std::fs::create_dir_all(t.0.join(".git/objects")).unwrap();
+    t.write(".git/HEAD", "ref: refs/heads/main\n");
     t.write(".gitignore", "node_modules\n");
     let r = rt(&root);
     let res = ensure_hook_git_excludes(&r, &root);
@@ -2256,6 +2257,27 @@ fn admin_run(r: &Runtime, args: &[&str]) -> (String, String, i32) {
 }
 
 #[test]
+fn admin_status_reads_the_dsh_profile_not_the_plugin_copy() {
+    // #1663: the bundle always ships inside the skill, so a copy on disk says
+    // nothing about coverage. The profile's bundle list is the signal, the
+    // same way the Hermes status reads `plugins.enabled`.
+    let t = Tmp::new();
+    let cwd = t.path();
+    let r = rt(&cwd);
+    let (before, _, code) = admin_run(&r, &["status"]);
+    assert_eq!(code, 0);
+    assert!(!before.contains("wiring .dsh"), "{before}");
+
+    t.write(
+        ".test-home/.dsh/profiles/web/package.json",
+        r#"{"dsh":{"profile":{"bundles":["impeccable-design-hook"]}}}"#,
+    );
+    let (after, _, code) = admin_run(&r, &["status"]);
+    assert_eq!(code, 0);
+    assert!(after.contains("wiring .dsh: wired (enabled plugin)"), "{after}");
+}
+
+#[test]
 fn admin_ignore_value_scoping_and_idempotency() {
     let t = Tmp::new();
     let cwd = t.path();
@@ -3110,19 +3132,29 @@ fn codex_stop_emits_decision_block() {
 fn hermes_harness_shapes_each_pass() {
     // #1178: the Hermes plugin sets the harness explicitly and sends
     // Claude-shaped events; its pre_verify gate reads Codex's Stop shape.
-    let forced = rt_with("/p", env(&[("IMPECCABLE_HOOK_HARNESS", "hermes")]));
+    plugin_harness_shapes_each_pass("hermes");
+}
+
+#[test]
+fn pi_harness_shapes_each_pass() {
+    // The Pi extension does the same, and reads the Stop shape itself.
+    plugin_harness_shapes_each_pass("pi");
+}
+
+fn plugin_harness_shapes_each_pass(harness: &str) {
+    let forced = rt_with("/p", env(&[("IMPECCABLE_HOOK_HARNESS", harness)]));
     let claude = json!({ "hook_event_name": "Stop", "session_id": "s" }).as_object().cloned().unwrap();
-    assert_eq!(resolve_harness(&forced, Some(&claude)), "hermes");
-    assert_eq!(payload("findings", "Stop", "hermes"), r#"{"decision":"block","reason":"findings"}"#);
-    assert_eq!(payload("  ", "Stop", "hermes"), "");
+    assert_eq!(resolve_harness(&forced, Some(&claude)), harness);
+    assert_eq!(payload("findings", "Stop", harness), r#"{"decision":"block","reason":"findings"}"#);
+    assert_eq!(payload("  ", "Stop", harness), "");
     assert_eq!(
-        payload("t", "PostToolUse", "hermes"),
+        payload("t", "PostToolUse", harness),
         r#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"t"}}"#
     );
 
     let t = Tmp::new();
     let cwd = t.path();
-    let r = rt_with(&cwd, env(&[("IMPECCABLE_HOOK_HARNESS", "hermes")]));
+    let r = rt_with(&cwd, env(&[("IMPECCABLE_HOOK_HARNESS", harness)]));
     let css = t.write("src/a.css", SIDE_TAB_CSS);
     let edit = json!({
         "session_id": "h1", "cwd": cwd, "hook_event_name": "PostToolUse",
@@ -3130,7 +3162,7 @@ fn hermes_harness_shapes_each_pass() {
     })
     .to_string();
     let quiet = hook::run_hook(&r, &edit);
-    assert_eq!(audit_str(&quiet.audit, "harness"), Some("hermes"));
+    assert_eq!(audit_str(&quiet.audit, "harness"), Some(harness));
     assert!(!quiet.stdout.contains("[side-tab]"), "side-tab is deferred to Stop: {}", quiet.stdout);
     let stop = stop_event(&cwd, "h1");
     let deep = hook::run_stop_hook(&r, &stop);
@@ -3973,7 +4005,8 @@ fn context_restores_a_missing_user_claude_manifest_with_local_consent() {
 fn context_repairs_consented_manifest_at_the_enclosing_repository_root() {
     let t = Tmp::new();
     let cwd = t.path();
-    std::fs::create_dir_all(t.0.join(".git")).unwrap();
+    std::fs::create_dir_all(t.0.join(".git/objects")).unwrap();
+    t.write(".git/HEAD", "ref: refs/heads/main\n");
     std::fs::create_dir_all(t.0.join(".claude/skills/impeccable")).unwrap();
     t.write(".impeccable/config.local.json", r#"{"hook":{"consent":"accepted"},"updateCheck":false}"#);
     t.write("app/PRODUCT.md", "# Product\n\n## Platform\nweb\n");
@@ -4092,6 +4125,81 @@ fn status_and_on_recognize_enabled_hermes_plugins() {
         assert!(out.contains("No design harness is wired"), "{out}");
         assert_eq!(t.read(&config), disabled);
     }
+}
+
+#[test]
+fn status_and_on_recognize_an_installed_pi_extension() {
+    // In the project's `.pi`, and in Pi's agent dir under the home dir.
+    for base in [".pi", "home/.pi/agent"] {
+        let t = Tmp::new();
+        let cwd = t.path();
+        let home = t.0.join("home").to_string_lossy().into_owned();
+        let extension = format!("{base}/extensions/impeccable-design-hook/index.js");
+        t.write(&extension, "");
+        t.write(&format!("{base}/skills/impeccable/scripts/impeccable"), "#!/bin/sh\n");
+        let r = rt_with(&cwd, env(&[("HOME", &home), ("USERPROFILE", &home)]));
+        let (status, _, _) = admin_run(&r, &["status"]);
+        assert!(status.contains("wiring .pi: wired (extension)"), "{status}");
+        assert!(!status.contains("not wired in any harness"), "{status}");
+        let (out, _, _) = admin_run(&r, &["on"]);
+        assert!(out.contains("Pi design hook extension is already installed"), "{out}");
+        assert!(!out.contains("No design harness is wired"), "{out}");
+        std::fs::remove_file(t.0.join(&extension)).unwrap();
+        let (status, _, _) = admin_run(&r, &["status"]);
+        assert!(status.contains("not wired in any harness"), "{status}");
+        let (out, _, _) = admin_run(&r, &["on"]);
+        assert!(out.contains("No design harness is wired"), "{out}");
+    }
+}
+
+#[test]
+fn status_and_on_recognize_enabled_claude_plugin_and_recent_hook_cache() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let home = t.0.join("home").to_string_lossy().into_owned();
+    let plugin_hooks = r#"{"hooks":{"PostToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/skills/impeccable/scripts/impeccable\" hook"}]}]}}"#;
+    t.write("home/.claude/plugins/cache/impeccable/impeccable/4.13.8/hooks/hooks.json", plugin_hooks);
+    t.write(".claude/settings.json", r#"{"enabledPlugins":{"impeccable@impeccable":true}}"#);
+    // Even if a project skill dir exists, hooks on must not double-wire .claude/settings.local.json.
+    std::fs::create_dir_all(t.0.join(".claude/skills/impeccable")).unwrap();
+
+    let e = env(&[("HOME", &home), ("USERPROFILE", &home)]);
+    let r = rt_with(&cwd, e.clone());
+    // Without the plugin launcher script on disk, the plugin must NOT count as active.
+    let (missing_launcher_status, _, _) = admin_run(&r, &["status"]);
+    assert!(missing_launcher_status.contains("not wired in any harness"), "{missing_launcher_status}");
+
+    t.write("home/.claude/plugins/cache/impeccable/impeccable/4.13.8/skills/impeccable/scripts/impeccable", "#!/bin/sh\n");
+    let (status, _, code) = admin_run(&r, &["status"]);
+    assert_eq!(code, 0);
+    assert!(status.contains("wiring .claude: wired (enabled plugin)"), "{status}");
+    assert!(!status.contains("not wired in any harness"), "{status}");
+    assert!(!status.contains("impeccable hooks on"), "{status}");
+
+    let (on_out, _, on_code) = admin_run(&r, &["on"]);
+    assert_eq!(on_code, 0);
+    assert!(on_out.contains("Claude Code design hook plugin is already enabled"), "{on_out}");
+    assert!(!on_out.contains("No design harness is wired"), "{on_out}");
+    assert!(!t.exists(".claude/settings.local.json"), "must not double-wire settings.local.json when plugin is active");
+
+    // Disabling the plugin in settings.local.json makes status report not wired unless recent cache evidence exists.
+    t.write(".claude/settings.local.json", r#"{"enabledPlugins":{"impeccable@impeccable":false}}"#);
+    let (disabled_status, _, _) = admin_run(&r, &["status"]);
+    assert!(disabled_status.contains("not wired in any harness"), "{disabled_status}");
+
+    // Fresh hook.cache.json evidence suppresses the "not wired / hooks on" advice in hooks status (#2137).
+    let fresh = now_ms();
+    t.write(".impeccable/hook.cache.json", &format!(r#"{{"version":1,"sessions":{{"s":{{"updatedAt":{fresh},"files":{{}}}}}}}}"#));
+    let (cached_status, _, _) = admin_run(&r, &["status"]);
+    assert!(cached_status.contains("wiring plugin: active (recent hook activity in hook.cache.json)"), "{cached_status}");
+    assert!(!cached_status.contains("not wired in any harness"), "{cached_status}");
+    assert!(!cached_status.contains("impeccable hooks on"), "{cached_status}");
+
+    // Stale (>7d) cache no longer suppresses the missing-wiring notice.
+    let stale = fresh.saturating_sub(8 * 24 * 60 * 60 * 1000);
+    t.write(".impeccable/hook.cache.json", &format!(r#"{{"version":1,"sessions":{{"s":{{"updatedAt":{stale},"files":{{}}}}}}}}"#));
+    let (stale_status, _, _) = admin_run(&r, &["status"]);
+    assert!(stale_status.contains("not wired in any harness"), "{stale_status}");
 }
 
 // Shell writes (D6): Codex reaches PostToolUse only through apply_patch, and
@@ -4323,7 +4431,7 @@ fn ren_2921_sidecar_stale_nag_and_full_footer_fire_at_most_once_per_session() {
 
     let a = t.write("src/a.css", ".a { color: #ff00aa; }\n");
     let first = hook::run_hook(&r, &edit_event(&cwd, &a, "captain"));
-    assert!(first.stdout.contains("DESIGN.md is newer"), "first emit shows stale note: {}", first.stdout);
+    assert!(first.stdout.contains("sidecar may be out of date"), "first emit shows stale note: {}", first.stdout);
     assert!(first.stdout.contains("ask before `ignore-file`/`ignore-rule`"), "first emit shows trimmed full footer: {}", first.stdout);
     assert!(directive_footer(&r, false).len() < 320, "trimmed full footer stays concise");
 
@@ -4337,7 +4445,7 @@ fn ren_2921_sidecar_stale_nag_and_full_footer_fire_at_most_once_per_session() {
     let b = t.write("src/b.css", ".b { color: #ee11bb; }\n");
     let second = hook::run_hook(&r, &edit_event(&cwd, &b, "captain"));
     assert!(second.stdout.contains("[design-system-color]"), "{}", second.stdout);
-    assert!(!second.stdout.contains("DESIGN.md is newer"), "sidecar nag must not repeat: {}", second.stdout);
+    assert!(!second.stdout.contains("sidecar may be out of date"), "sidecar nag must not repeat: {}", second.stdout);
     assert!(second.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."), "short footer survives eviction: {}", second.stdout);
 
     // Stop with a new deferred finding in "captain": still NO second sidecar nag, SHORT footer.
@@ -4345,7 +4453,7 @@ fn ren_2921_sidecar_stale_nag_and_full_footer_fire_at_most_once_per_session() {
     hook::run_hook(&r, &edit_event(&cwd, &c, "captain"));
     let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "captain"));
     assert!(stop.stdout.contains("[side-tab]"), "{}", stop.stdout);
-    assert!(!stop.stdout.contains("DESIGN.md is newer"), "Stop must not repeat sidecar nag: {}", stop.stdout);
+    assert!(!stop.stdout.contains("sidecar may be out of date"), "Stop must not repeat sidecar nag: {}", stop.stdout);
     assert!(stop.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."), "{}", stop.stdout);
 
     // Editing a SECOND project in the same session also does NOT repeat the
@@ -4361,7 +4469,7 @@ fn ren_2921_sidecar_stale_nag_and_full_footer_fire_at_most_once_per_session() {
     let d = t2.write("src/d.css", ".d { color: #ff00aa; }\n");
     let cross = hook::run_hook(&r2, &edit_event(&cwd2, &d, "captain"));
     assert!(cross.stdout.contains("[design-system-color]"), "{}", cross.stdout);
-    assert!(!cross.stdout.contains("DESIGN.md is newer"), "cross-project edit must not repeat sidecar nag: {}", cross.stdout);
+    assert!(!cross.stdout.contains("sidecar may be out of date"), "cross-project edit must not repeat sidecar nag: {}", cross.stdout);
     assert!(cross.stdout.contains("Fix real issues, suppress false positives via `ignore-value`, or note why left."), "cross-project edit keeps short footer: {}", cross.stdout);
 }
 
@@ -4439,7 +4547,7 @@ fn ren_2921_parallel_edits_do_not_repeat_full_footer_or_sidecar_notice() {
     for (i, out) in outputs.iter().enumerate() {
         assert!(out.contains("[design-system-color]"), "worker {i} should emit finding: {out}");
     }
-    let stale_count = outputs.iter().filter(|o| o.contains("DESIGN.md is newer")).count();
+    let stale_count = outputs.iter().filter(|o| o.contains("sidecar may be out of date")).count();
     let full_footer_count = outputs
         .iter()
         .filter(|o| o.contains("ask before `ignore-file`/`ignore-rule`"))
@@ -5104,4 +5212,384 @@ fn ren_3039_html_plus_stylesheet_in_one_patch_fails_open_and_reports_cross_file_
         "HTML+CSS multi-file patch must fail open so cross-file low-contrast is never hidden: {}",
         res.stdout
     );
+}
+
+#[test]
+fn non_ui_repo_hooks_are_silent_with_zero_disk_side_effects() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    let home = t.0.join("home");
+    let claim_dir = home.join("claims");
+    let session_dir = home.join("sessions");
+    std::fs::create_dir_all(&home).unwrap();
+    t.write(".git/info/exclude", "# original exclude\n*.log\n");
+    let readme = t.write("README.md", "# Docs repo\n");
+    let sql = t.write("migrations/001_init.sql", "CREATE TABLE users (id INT);\n");
+    let toml = t.write("Cargo.toml", "[package]\nname = \"backend\"\n");
+    let server_ts = t.write("src/server.ts", TS_SLOP);
+
+    let e = env(&[
+        ("HOME", &home.to_string_lossy()),
+        ("USERPROFILE", &home.to_string_lossy()),
+        ("IMPECCABLE_HOOK_CLAIM_DIR", &claim_dir.to_string_lossy()),
+        ("IMPECCABLE_HOOK_SESSION_DIR", &session_dir.to_string_lossy()),
+    ]);
+    let r = rt_with(&cwd, e.clone());
+
+    // 1. SessionStart in a non-UI repo emits nothing and writes nothing.
+    let (mut io, cap) = Io::captured("", t.0.clone(), e.clone());
+    let start_ev = json!({"hook_event_name": "SessionStart", "session_id": "non-ui-1", "cwd": cwd}).to_string();
+    assert_eq!(hook::run(&r, &start_ev, &mut io), 0);
+    assert!(cap.stdout.borrow().is_empty());
+
+    // 2. PostToolUse on non-UI files (docs, SQL, TOML, plain TS without Impeccable context)
+    // skips immediately without creating claim files, caches, or git excludes.
+    for (idx, (file, expected_skip)) in [
+        (&readme, "extension"),
+        (&sql, "extension"),
+        (&toml, "extension"),
+        (&server_ts, "plain-script"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ev = json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": "non-ui-1",
+            "tool_use_id": format!("toolu_{idx}"),
+            "cwd": cwd,
+            "tool_name": "Edit",
+            "tool_input": { "file_path": file },
+        })
+        .to_string();
+        let res = hook::run_hook(&r, &ev);
+        assert!(res.stdout.is_empty(), "{file}: {}", res.stdout);
+        assert_eq!(audit_str(&res.audit, "skipped"), Some(expected_skip), "{file}: {:?}", res.audit);
+        let (mut io, cap) = Io::captured("", t.0.clone(), e.clone());
+        assert_eq!(hook::run(&r, &ev, &mut io), 0);
+        assert!(cap.stdout.borrow().is_empty(), "{file}");
+    }
+
+    // 3. Stop after zero UI edits is a pure no-op.
+    let stop_ev = stop_event(&cwd, "non-ui-1");
+    let stop_res = hook::run_stop_hook(&r, &stop_ev);
+    assert!(stop_res.stdout.is_empty(), "{}", stop_res.stdout);
+    assert_eq!(audit_str(&stop_res.audit, "skipped"), Some("no-touched-files"));
+    let (mut io, cap) = Io::captured("", t.0.clone(), e.clone());
+    assert_eq!(hook::run(&r, &stop_ev, &mut io), 0);
+    assert!(cap.stdout.borrow().is_empty());
+
+    // Zero disk side effects in the repo or anywhere under the temporary home directory.
+    assert!(!t.exists(".impeccable"), "must not create .impeccable/ in non-UI repo");
+    assert_eq!(t.read(".git/info/exclude"), "# original exclude\n*.log\n");
+    assert!(!claim_dir.exists(), "must not write hook claims for non-UI files");
+    assert!(!session_dir.exists(), "must not write hook session state for non-UI repos");
+    let home_entries: Vec<_> = std::fs::read_dir(&home).unwrap().collect();
+    assert!(home_entries.is_empty(), "must not write anything under HOME for non-UI repos: {home_entries:?}");
+
+    // 4. Contrast: a UI file edit still runs the detector normally.
+    let ui_file = t.write("src/Card.tsx", TS_SLOP);
+    let ui_res = hook::run_hook(&r, &edit_event(&cwd, &ui_file, "ui-1"));
+    assert!(ui_res.stdout.contains("[gradient-text]"), "{}", ui_res.stdout);
+}
+
+#[test]
+fn hooks_and_stop_use_nearest_project_config_from_parent_folder() {
+    let t = Tmp::new();
+    let workspace = t.path();
+    // Parent workspace has its own .impeccable/config.json (which also makes
+    // resolve_cache_cwd key the session cache at the parent folder) with an
+    // ignore for overused-font only; repo-a has a closer config ignoring both
+    // overused-font and side-tab, while repo-b has no config of its own.
+    t.write(
+        ".impeccable/config.json",
+        r#"{"hook":{"perEditRules":"all"},"detector":{"ignoreRules":["overused-font"]}}"#,
+    );
+    t.write("repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "repo-a/.impeccable/config.json",
+        r#"{"detector":{"ignoreRules":["overused-font","side-tab"]}}"#,
+    );
+    t.write("repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = "body { font-family: 'Inter', sans-serif; }\n.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("repo-a/src/app.css", slop);
+    let file_b = t.write("repo-b/src/app.css", slop);
+    let r = rt(&workspace);
+
+    // PostToolUse from parent folder on repo-a honors repo-a's closer config (no side-tab/overused-font).
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-parent"));
+    assert!(
+        !res_a.stdout.contains("[side-tab]") && !res_a.stdout.contains("[overused-font]"),
+        "PostToolUse must apply repo-a's nearest config: {}",
+        res_a.stdout
+    );
+
+    // PostToolUse from parent folder on repo-b falls back to workspace's config (suppresses overused-font, keeps side-tab).
+    let res_b = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-parent"));
+    assert!(
+        res_b.stdout.contains("[side-tab]"),
+        "PostToolUse on repo-b should report side-tab: {}",
+        res_b.stdout
+    );
+    assert!(
+        !res_b.stdout.contains("[overused-font]"),
+        "PostToolUse on repo-b should fall back to parent config for overused-font: {}",
+        res_b.stdout
+    );
+
+    // Stop hook from parent folder (using default tiering so side-tab is deferred to Stop)
+    // also applies each file's nearest config.
+    t.write(
+        ".impeccable/config.json",
+        r#"{"detector":{"ignoreRules":["overused-font"]}}"#,
+    );
+    let res_a2 = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-stop"));
+    assert!(
+        !res_a2.stdout.contains("[side-tab]") && !res_a2.stdout.contains("[overused-font]"),
+        "{}",
+        res_a2.stdout
+    );
+    let res_b2 = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-stop"));
+    assert!(
+        !res_b2.stdout.contains("[side-tab]") && !res_b2.stdout.contains("[overused-font]"),
+        "{}",
+        res_b2.stdout
+    );
+
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "sess-stop"));
+    assert!(
+        !stop_res.stdout.contains("repo-a"),
+        "Stop hook must apply repo-a's nearest config and report nothing for repo-a: {}",
+        stop_res.stdout
+    );
+    assert!(
+        stop_res.stdout.contains("repo-b") && stop_res.stdout.contains("[side-tab]"),
+        "Stop hook must still report unignored findings for repo-b: {}",
+        stop_res.stdout
+    );
+    assert!(
+        !stop_res.stdout.contains("[overused-font]"),
+        "Stop hook on repo-b must fall back to parent config for overused-font: {}",
+        stop_res.stdout
+    );
+}
+
+#[test]
+fn hooks_and_before_edit_from_bare_parent_folder_honor_nested_repo_config() {
+    let t = Tmp::new();
+    let e = home_env(&t);
+    let workspace = jsp::join(&[&t.path(), "work"]);
+    // Exact #2143 shape: bare parent folder with no .git / package.json / .impeccable,
+    // holding multiple git repos where repo-a ignores side-tab and overused-font.
+    t.write("work/repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "work/repo-a/.impeccable/config.json",
+        r#"{"detector":{"ignoreRules":["overused-font","side-tab"]}}"#,
+    );
+    t.write("work/repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = "body { font-family: 'Inter', sans-serif; }\n.card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("work/repo-a/src/app.css", slop);
+    let file_b = t.write("work/repo-b/src/app.css", slop);
+    let r = rt_with(&workspace, e);
+
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "bare-sess"));
+    assert!(
+        !res_a.stdout.contains("[side-tab]") && !res_a.stdout.contains("[overused-font]"),
+        "bare parent PostToolUse on repo-a: {}",
+        res_a.stdout
+    );
+    let _ = hook::run_hook(&r, &edit_event(&workspace, &file_b, "bare-sess"));
+
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "bare-sess"));
+    assert!(
+        !stop_res.stdout.contains("repo-a"),
+        "bare parent Stop must honor repo-a ignores: {}",
+        stop_res.stdout
+    );
+    assert!(
+        stop_res.stdout.contains("src/app.css") && stop_res.stdout.contains("[side-tab]"),
+        "bare parent Stop must still report repo-b findings: {}",
+        stop_res.stdout
+    );
+
+    // hook-before-edit from the bare parent folder also honors repo-a's nearest config.
+    let before_a = json!({
+        "cwd": workspace,
+        "tool_name": "Write",
+        "tool_input": { "file_path": file_a, "content": slop },
+    })
+    .to_string();
+    let (mut gate_io, gate_cap) = Io::captured("", t.0.clone(), HashMap::new());
+    assert_eq!(before_edit::run(&r, &before_a, &mut gate_io), 0);
+    let gate_out = String::from_utf8(gate_cap.stdout.borrow().clone()).unwrap();
+    assert!(
+        gate_out.contains("\"permission\":\"allow\""),
+        "before-edit must honor repo-a nearest config: {gate_out}"
+    );
+}
+
+#[test]
+fn nested_repo_hook_enabled_and_per_edit_rules_override_parent_config() {
+    let t = Tmp::new();
+    let workspace = t.path();
+    // Parent workspace disables hooks and uses default tiering.
+    t.write(".impeccable/config.json", r#"{"hook":{"enabled":false}}"#);
+
+    // repo-a enables hooks and requests perEditRules: "all".
+    t.write("repo-a/.git/HEAD", "ref: refs/heads/main\n");
+    t.write(
+        "repo-a/.impeccable/config.json",
+        r#"{"hook":{"enabled":true,"perEditRules":"all"}}"#,
+    );
+
+    // repo-c enables hooks with default tiering (side-tab deferred to Stop).
+    t.write("repo-c/.git/HEAD", "ref: refs/heads/main\n");
+    t.write("repo-c/.impeccable/config.json", r#"{"hook":{"enabled":true}}"#);
+
+    // repo-b has no config of its own, so it inherits parent's hook.enabled: false.
+    t.write("repo-b/.git/HEAD", "ref: refs/heads/main\n");
+
+    let slop = ".card { border-left: 4px solid #6366f1; border-radius: 8px; }\n";
+    let file_a = t.write("repo-a/src/app.css", slop);
+    let file_b = t.write("repo-b/src/app.css", slop);
+    let file_c = t.write("repo-c/src/app.css", slop);
+    let r = rt(&workspace);
+
+    // PostToolUse on repo-b inherits parent's hook.enabled: false.
+    let res_b = hook::run_hook(&r, &edit_event(&workspace, &file_b, "sess-ov"));
+    assert!(res_b.stdout.is_empty(), "{}", res_b.stdout);
+    assert_eq!(audit_str(&res_b.audit, "skipped"), Some("config-disabled"));
+
+    // PostToolUse on repo-a honors repo-a's enabled: true AND perEditRules: "all" immediately.
+    let res_a = hook::run_hook(&r, &edit_event(&workspace, &file_a, "sess-ov"));
+    assert!(
+        res_a.stdout.contains("[side-tab]"),
+        "nested perEditRules: all must report side-tab immediately: {}",
+        res_a.stdout
+    );
+
+    // PostToolUse on repo-c honors repo-c's enabled: true with default tiering (defers side-tab),
+    // and Stop still runs for repo-c despite parent's hook.enabled: false.
+    let res_c = hook::run_hook(&r, &edit_event(&workspace, &file_c, "sess-ov-stop"));
+    assert!(
+        !res_c.stdout.contains("[side-tab]"),
+        "repo-c default tiering should defer side-tab: {}",
+        res_c.stdout
+    );
+    let stop_res = hook::run_stop_hook(&r, &stop_event(&workspace, "sess-ov-stop"));
+    assert!(
+        stop_res.stdout.contains("repo-c") && stop_res.stdout.contains("[side-tab]"),
+        "Stop must honor nested repo-c enabled: true even when parent disables hooks: {}",
+        stop_res.stdout
+    );
+}
+
+#[test]
+fn design_sidecar_notice_uses_content_instead_of_checkout_timestamps() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let source = "---\nname: Test\n---\n";
+    let design = t.write("DESIGN.md", source);
+    let sidecar = json!({
+        "schemaVersion": 2,
+        "designMdFingerprint": impeccable_common::design_fingerprint::fingerprint(source.as_bytes()),
+    });
+    t.write(".impeccable/design.json", &sidecar.to_string());
+    let set_time = |seconds| {
+        std::fs::File::options()
+            .write(true)
+            .open(&design)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap()
+    };
+    set_time(2_000_000_000);
+    assert!(
+        !design_system_options(&read_config(&cwd), &cwd).md_newer_than_json(),
+        "unchanged checkout must not be flagged stale"
+    );
+    t.write("DESIGN.md", &format!("{source}\nChanged guidance.\n"));
+    set_time(100);
+    assert!(
+        design_system_options(&read_config(&cwd), &cwd).md_newer_than_json(),
+        "changed bytes with older mtime must be flagged stale"
+    );
+    t.write("DESIGN.md", source);
+    assert!(
+        !design_system_options(&read_config(&cwd), &cwd).md_newer_than_json(),
+        "restoring original bytes clears stale"
+    );
+    t.write(".impeccable/design.json", "{}");
+    set_time(2_000_000_000);
+    assert!(
+        design_system_options(&read_config(&cwd), &cwd).md_newer_than_json(),
+        "legacy unstamped sidecar retains timestamp fallback"
+    );
+    set_time(100);
+    assert!(
+        !design_system_options(&read_config(&cwd), &cwd).md_newer_than_json(),
+        "older legacy source stays current"
+    );
+}
+
+#[test]
+fn design_sidecar_fingerprint_compares_raw_source_bytes() {
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let source = b"---\nname: Test\n---\n\xff\n";
+    std::fs::write(std::path::Path::new(&cwd).join("DESIGN.md"), source).unwrap();
+    t.write(
+        ".impeccable/design.json",
+        &json!({
+            "schemaVersion": 2,
+            "designMdFingerprint": impeccable_common::design_fingerprint::fingerprint(source),
+        })
+        .to_string(),
+    );
+    assert!(!design_system_options(&read_config(&cwd), &cwd).md_newer_than_json());
+}
+
+#[test]
+fn dsh_harness_uses_the_advisory_shape_and_reports_findings() {
+    // #1663: `IMPECCABLE_HOOK_HARNESS=dsh` names the harness, and its plugin
+    // forwards whatever this returns. A clean pass says nothing, a finding
+    // arrives in the Claude-shaped advisory payload, and editing the file
+    // again returns the pending reminder instead of a second copy.
+    let t = Tmp::new();
+    let cwd = t.path();
+    t.write("package.json", "{}");
+    let r = rt_with(&cwd, env(&[("IMPECCABLE_HOOK_HARNESS", "dsh")]));
+    assert_eq!(
+        resolve_harness(&r, Some(&json!({"hook_event_name": "PostToolUse"}).as_object().unwrap().clone())),
+        "dsh"
+    );
+    assert_eq!(
+        payload("t", "PostToolUse", "dsh"),
+        r#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"t"}}"#
+    );
+    assert_eq!(
+        payload("t", "Stop", "dsh"),
+        r#"{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"t"}}"#
+    );
+
+    let clean = t.write("src/Clean.tsx", "export const A = () => <p>hi</p>;\n");
+    let quiet = hook::run_hook(&r, &edit_event(&cwd, &clean, "dsh1"));
+    assert_eq!(audit_str(&quiet.audit, "harness"), Some("dsh"));
+    assert!(quiet.stdout.is_empty(), "a clean edit says nothing: {}", quiet.stdout);
+
+    let css = t.write("src/slop.css", GRADIENT_CSS);
+    let first = hook::run_hook(&r, &edit_event(&cwd, &css, "dsh1"));
+    assert!(first.stdout.contains("[gradient-text]"), "{}", first.stdout);
+
+    // The plugin repeats nothing: an edit whose findings this session already
+    // saw is silent, and the Stop pass after it has nothing to add.
+    let again = hook::run_hook(&r, &edit_event(&cwd, &css, "dsh1"));
+    assert_eq!(audit_str(&again.audit, "skipped"), Some("already-reported"));
+    assert!(again.stdout.is_empty(), "{}", again.stdout);
+    let stop = hook::run_stop_hook(&r, &stop_event(&cwd, "dsh1"));
+    assert!(stop.stdout.is_empty(), "{}", stop.stdout);
 }

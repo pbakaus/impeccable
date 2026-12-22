@@ -46,6 +46,7 @@
   let uiPromise = null;
   let scanGeneration = 0;
   let scanId = null;
+  let scanUrl = '';
   let capture = null;        // the last capture (elements by snapshot id)
   let visualIO = null;
   const groupMap = new Map(); // Element -> findings[]
@@ -151,6 +152,7 @@
     chrome.runtime.sendMessage({
       action: 'findings',
       scanId,
+      url: scanUrl,
       scanComplete,
       findings: serialized,
       count: serialized.length,
@@ -326,6 +328,8 @@
     for (const own of document.querySelectorAll?.('.impeccable-spotlight-backdrop') ?? []) own.style.clipPath = '';
     const cap = snapshot.capture({ exclude: isOwn });
     if (cap.error) throw new Error(cap.error);
+    scanUrl = location.href;
+    lastUrl = pageUrl();
     capture = cap;
     visualIO = snapshot.visualIO(cap);
     lastStats = { elements: cap.stats.elements, bytes: cap.stats.bytes, captureMs: cap.stats.ms, coreMs: null, visualMs: null, rounds: 1, hitTests: 0, ioAsks: 0, unknownStyleProps: [], startedAt: performance.now(), findingsAtMs: null, visualAtMs: null };

@@ -32,5 +32,7 @@ export const ready = (async () => {
   const [{ view: kept }, { linked }] = await Promise.all([chrome.storage.session.get('view'), chrome.storage.local.get('linked')]);
   view = kept?.v === 1 ? kept : emptyView(linked === true);
   if (ON_TAB.includes(view.state)) view = reduce(view, { type: 'fail', reason: 'connection' });
+  // So has a question for the person's agent before its tab opened: nobody is left to hear the answer.
+  view = reduce(view, { type: 'unwait' });
   keep();
 })();
