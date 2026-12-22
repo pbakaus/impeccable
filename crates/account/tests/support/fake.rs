@@ -55,6 +55,8 @@ pub struct Knobs {
     pub sign_in_closed: bool,
     /// Journeys switched on: `scopes_supported` lists `journeys:start` and `journeys:share`.
     pub journeys: bool,
+    /// The person left Share journeys publicly unticked: the grant lacks `journeys:share`.
+    pub share_denied: bool,
     /// The grant lacks `health:write` (the person unchecked it): uploads 403.
     pub health_denied: bool,
     /// Extra routes, answered before the built-in ones:
@@ -651,6 +653,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                                         "design:write" => !k.design_denied,
                                         "design:read" => !k.design_read_denied,
                                         "critiques:write" => !k.critiques_denied,
+                                        "journeys:share" => !k.share_denied,
                                         _ => true,
                                     })
                                     .collect();

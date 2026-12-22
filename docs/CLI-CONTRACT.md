@@ -4577,10 +4577,12 @@ refusals below). Each prints its own line. With no `why`, or one this version
 has no line for, the code's own line is printed and `--json` carries no `why`.
 
 Sign-in is `impeccable login`. It requests `journeys:start` and
-`journeys:share` each only when the service lists it in `scopes_supported`. The command never starts a sign-in:
-signed out, expired, or holding a grant without the scope (403
-`insufficient_scope`), it prints one line naming `impeccable login` and exits
-4 without retrying.
+`journeys:share` each only when the service lists it in `scopes_supported`. The
+command never starts a sign-in: signed out, expired, or holding a grant without
+`journeys:start` (403 `insufficient_scope`), it prints one line naming
+`impeccable login` and exits 4 without retrying. Making a link without
+`journeys:share` is the exception: its line names `login --force`, since a plain
+`login` keeps a sign-in whose person left sharing unticked, and it exits 2.
 
 Requests, all on the account service with the CLI grant:
 
