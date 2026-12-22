@@ -47,6 +47,19 @@ function runnable(p) {
   if (OS === 'windows') return true;
   try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; }
 }
+// Extractors that preserve tarball modes (e.g. mise) can leave a platform
+// binary 0644. Repair the bit in place when writable; return false on a
+// read-only install tree so locate() falls back to the verified 0755 cache.
+function ensureExecutable(p) {
+  if (runnable(p)) return true;
+  if (!exists(p) || OS === 'windows') return false;
+  try {
+    fs.chmodSync(p, 0o755);
+    return runnable(p);
+  } catch {
+    return false;
+  }
+}
 // A stamp counts only while it holds an accepted digest and the binary's size,
 // and the binary has not changed since it was written.
 function stampValid(accepted) {
@@ -160,15 +173,15 @@ async function locate() {
   const fromPkg = fromPackage();
   if (exists(fromPkg)) {
     seedCacheFromPackage(fromPkg);
-    return fromPkg;
+    if (ensureExecutable(fromPkg)) return fromPkg;
   }
   if (exists(CACHED)) {
     // Windows on ARM runs x64 binaries, and the launchers fall back to that asset.
     const accepted = [expectedDigest(), TARGET === 'windows-arm64' && expectedDigest('impeccable-windows-x64.exe')].filter(Boolean);
-    if (stampValid(accepted)) return CACHED;
+    if (stampValid(accepted) && ensureExecutable(CACHED)) return CACHED;
     let digest = '';
     try { digest = createHash('sha256').update(fs.readFileSync(CACHED)).digest('hex'); } catch { /* unreadable: unverified */ }
-    if (digest && accepted.includes(digest)) {
+    if (digest && accepted.includes(digest) && ensureExecutable(CACHED)) {
       try { fs.writeFileSync(STAMP, `${digest} ${fs.statSync(CACHED).size}\n`); } catch { /* read-only cache: verified this run */ }
       return CACHED;
     }
