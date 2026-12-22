@@ -25,6 +25,7 @@ mod approve;
 mod find;
 mod lines;
 mod report;
+mod share;
 
 const JOURNEYS: &str = "/cli/v1/journeys";
 const WORKFLOWS: &str = "/cli/v1/workflows";
@@ -142,6 +143,10 @@ const USAGE: &str = "Usage:
   impeccable journeys still <id> <step> [--json]
       save a step's picture to a file and print where; its link on the
       journey's page needs a web sign-in, this uses your login
+  impeccable journeys share <id> [--revoke] [--json]
+      make the link an ended journey's page makes with Share: anyone with
+      it can watch the journey without signing in, for 30 days, and a new
+      one turns the one before off; --revoke turns it off
 
 Options:
   --url <address>      where the journey starts, such as http://localhost:5173/todos
@@ -203,8 +208,9 @@ Exit codes:
   4  not signed in: run `impeccable login`, then try again
   With several devices: 2 if any couldn't start, else 1 if any didn't get
   there, else 0. --detach exits 0 once the journey has started, journeys
-  stop 0 once it is called off (or had already ended), and journeys answer
-  0 once the answer is taken.";
+  stop 0 once it is called off (or had already ended), journeys answer
+  0 once the answer is taken, and journeys share 0 once the link is made
+  or turned off.";
 
 /// The help, naming the sign-in command as this run's sign-in lines spell it.
 pub(crate) fn usage(env: &HashMap<String, String>) -> String {
@@ -984,6 +990,8 @@ struct Args {
     detach: bool,
     json: bool,
     steps: bool,
+    /// `--revoke`: `journeys share` turns the link off.
+    revoke: bool,
     help: bool,
     words: Vec<String>,
 }
@@ -1003,6 +1011,7 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--detach" => Some(&mut a.detach),
             "--json" => Some(&mut a.json),
             "--steps" => Some(&mut a.steps),
+            "--revoke" => Some(&mut a.revoke),
             "--no-wait-preview" => Some(&mut a.no_wait_preview),
             "--help" | "-h" => Some(&mut a.help),
             _ => None,
@@ -2149,7 +2158,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
     // A workflow may be called `status` too: with somewhere to start, it is
     // that workflow.
     let sub = match a.words.first().map(String::as_str) {
-        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "answer" | "still"))
+        Some(s @ ("status" | "stop" | "saved" | "personas" | "list" | "answer" | "still" | "share"))
             if a.url.is_none() && (a.pr.is_none() || s == "list") =>
         {
             Some(s)
@@ -2209,8 +2218,24 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
     if (a.limit.is_some() || a.before.is_some()) && sub != Some("list") {
         return Err(usage("--limit and --before go with `journeys list`.".into()));
     }
+    if a.revoke && sub != Some("share") {
+        return Err(usage("--revoke goes with `journeys share <id>`.".into()));
+    }
     let mut devices = Vec::new();
     match sub {
+        Some("share") => {
+            let id = a.words.get(1).filter(|_| a.words.len() == 2).and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
+            let Some(id) = id else {
+                let example_cmd = crate::next_step::command(&io.env, "journeys share <id>");
+                return Err(usage(format!("Name the journey by the id it printed, such as `{example_cmd}`.")));
+            };
+            if starts || a.wait.is_some() {
+                return Err(usage("journeys share takes only the journey's id, --revoke and --json.".into()));
+            }
+            let mut door = Door::open(io)?;
+            ctx.id = Some(id.clone());
+            return share::command(&id, a.revoke, &mut door, say, io);
+        }
         Some("answer") => {
             let word = a.words.get(1);
             let id = word.and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
