@@ -160,12 +160,12 @@ function step(view, action) {
     // What the persona left typed as the walk ended (driver.js `rememberTyped`): the fields' names, never their text.
     // `more`: it may have typed in others too (focus that moved as it typed, or more than four), so the list isn't whole.
     case 'left': return { ...view, left: Array.isArray(action.fields) ? action.fields.slice(0, 4).map((field) => text(field, 40)) : [], leftMore: action.more === true };
-    // The server's word on how it went. It may come before or after the tab is let go. `failed`: why it ended early,
-    // where nothing here could tell (a walk held too long, which would otherwise end as a dropped connection).
+    // The server's word on how it went. It may come before or after the tab is let go.
     case 'finish': {
       if (!live && view.state !== 'done') return view;
       const outcome = action.outcome ?? {};
       const doneWhen = Array.isArray(outcome.doneWhen) ? outcome.doneWhen.slice(0, 6).map((check) => ({ text: text(check.text, 300), met: check.met === true })) : null;
+      // Why it ended early, where nothing here could tell (a walk held too long would otherwise end as a dropped connection).
       const failed = FAILURES.includes(action.failed) ? action.failed : null;
       return {
         ...view,
