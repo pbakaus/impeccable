@@ -10,8 +10,8 @@ use impeccable_core::registry::{all_antipatterns, filter_by_scopes, rule_scopes}
 use serde_json::Value;
 
 use crate::config::{
-    filter_detection_findings, find_config_root, normalize_ignore_rule, read_detection_config,
-    should_ignore_detection_file, DetectionConfig, ExtensionEntry,
+    filter_detection_findings, find_config_root, match_configured_extension, normalize_ignore_rule,
+    read_detection_config, should_ignore_detection_file, DetectionConfig, ExtensionEntry,
 };
 use crate::design_system::{load_design_system_for_target, DesignSystemCache};
 use crate::detect_text::{detect_text, ext_from_file_path, TextOptions};
@@ -1173,19 +1173,6 @@ fn detect_cli(
         io.err("Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n");
         return Err(Exit(1));
     }
-    // Resolved before the scan so stdin is never read under --changed.
-    let changed: Option<Vec<String>> = if changed_mode {
-        match crate::changed::changed_ui_files(&cwd, &detection_config.extensions) {
-            Some(files) => Some(files),
-            None => {
-                io.err(crate::changed::NOT_A_REPO);
-                return Err(Exit(crate::changed::NOT_A_REPO_EXIT));
-            }
-        }
-    } else {
-        None
-    };
-
     let stdin_tty = io.stdin_is_tty;
     let stderr_tty = stderr_is_tty();
     let home = io
@@ -1221,6 +1208,26 @@ fn detect_cli(
         design_notes: Vec::new(),
         tokens: ProjectTokens::default(),
         report_unused_ignores,
+    };
+
+    // Resolve before the scan so stdin is never read under --changed.
+    let changed = if changed_mode {
+        // Match the directory walk's project boundaries without searching for
+        // the same config once per changed file in a directory.
+        let mut extensions_by_dir = HashMap::new();
+        let files = crate::changed::changed_ui_files_with(&cwd, |rel| {
+            let extensions = extensions_by_dir
+                .entry(jsp::dirname(rel))
+                .or_insert_with_key(|dir| ctx.config_for_file(dir).1.extensions);
+            match_configured_extension(rel, extensions).is_some()
+        });
+        if files.is_none() {
+            ctx.io.err(crate::changed::NOT_A_REPO);
+            return Err(Exit(crate::changed::NOT_A_REPO_EXIT));
+        }
+        files
+    } else {
+        None
     };
 
     let mut all: Vec<Finding> = Vec::new();

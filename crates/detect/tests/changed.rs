@@ -147,6 +147,53 @@ fn honors_ignore_files_config() {
 }
 
 #[test]
+fn changed_uses_the_nearest_projects_extensions() {
+    let dir = tmp("extensions");
+    git(&dir, &["init", "-q"]);
+    write(
+        &dir,
+        "app/.impeccable/config.json",
+        r#"{"detector":{"extensions":[{"ext":".html.erb","engine":"text"}]}}"#,
+    );
+    let template = "<style>.title { background: linear-gradient(90deg, #f472b6, #a78bfa); \
+                    -webkit-background-clip: text; color: transparent; }</style>\n";
+    write(&dir, "app/views/card.html.erb", template);
+    write(&dir, "other/views/card.html.erb", template);
+
+    let (code, full, err) = run(&dir, &["--json", "."]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(files(&dir, &full), BTreeSet::from(["app/views/card.html.erb".to_string()]));
+    for stage in [false, true] {
+        if stage {
+            git(&dir, &["add", "app/views", "other/views"]);
+        }
+        let (code, out, err) = run(&dir, &["--json", "--changed"]);
+        assert_eq!(code, 2, "staged={stage}: {err}");
+        assert_eq!(out, full, "staged={stage}");
+    }
+
+    // A closer project config replaces the root's extensions, even for files
+    // that would otherwise match the root config.
+    write(
+        &dir,
+        ".impeccable/config.json",
+        r#"{"detector":{"extensions":[{"ext":".twig","engine":"text"}]}}"#,
+    );
+    write(&dir, "app/views/card.twig", template);
+    write(&dir, "other/views/card.twig", template);
+    let (_, out, _) = run(&dir, &["--json", "--changed"]);
+    assert_eq!(
+        files(&dir, &out),
+        BTreeSet::from(["app/views/card.html.erb".to_string(), "other/views/card.twig".to_string()])
+    );
+
+    write(&dir, "app/views/style.css", FLAGGED);
+    let (_, out, _) = run(&dir, &["--json", "--changed", "--no-config"]);
+    assert_eq!(files(&dir, &out), BTreeSet::from(["app/views/style.css".to_string()]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_clean_tree_is_a_clean_scan() {
     let dir = tmp("clean");
     write(&dir, "src/a.css", FLAGGED);
