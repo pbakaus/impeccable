@@ -517,6 +517,8 @@ hooks.opened.push((tab) => {
 hooks.closed.push((why, tab) => {
   // Before the end shows: what the persona left typed, so the end can say it (the tab is the person's from here).
   if (tab?.leftTyped?.length) dispatch({ type: 'left', fields: tab.leftTyped, more: tab.leftMaybeMore === true });
+  // A tab it opened that stays because the person had it (driver.js `letGo`): the end says it is left for them.
+  if (tab?.kept) dispatch({ type: 'kept', by: tab.kept });
   dispatch(why === 'stopped' ? { type: 'stop' } : detachAction(why));
   release();
 });

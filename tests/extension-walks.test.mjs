@@ -3627,36 +3627,74 @@ describe('walk worker', () => {
     }
   });
 
-  // A journey the person's agent started opens a tab of its own, and nobody else closes it: one per journey piled up.
-  it('closes the tab a journey the person’s agent started opened for itself when it ends, and no other', async () => {
-    const { ops, rearm, dispatch } = await walked();
+  // A journey opens a tab of its own, and nobody else closes it: one per journey piled up. However it ends, it goes,
+  // unless the person had it at some point, and then the end says it stays for them.
+  it('closes the tab a journey opened for itself however it ends, and leaves one the person had with a word', async () => {
+    const { ops, command, current, rearm, dispatch } = await walked();
     const driver = await import('../extension/walks/driver.js');
     page.seen = {};
     const { remove, update } = chrome.tabs;
     const removed = [];
     const fronted = [];
     Object.assign(chrome.tabs, { async remove(id) { removed.push(id); }, async update(id, how) { fronted.push([id, how]); } });
-    // `handled`: the person took the tab over or signed in on it, then gave it back (as a result arriving does) before the end.
-    const ends = async ({ agentJourney, handled = null, lost = false }) => {
+    const END = {
+      // The server's own `close`, once the journey is over.
+      done: () => ops.close(),
+      // Stop, in the panel or on the pill.
+      stop: async () => assert.equal(await command('stop'), true),
+      // The line to the server dropping, as worker.js has it.
+      dropped: async () => { dispatch({ type: 'fail', reason: 'connection' }); await ops.close(); },
+      // Take over pressed while the walk is already closing.
+      overtaken: async () => { const closing = ops.close(); assert.equal(await command('takeover'), true); await closing; },
+      // The tab seen off the walk's site: on another site, or on a page only the person can open there.
+      away: async () => { for (const listener of listeners.updated) listener(11, { url: 'https://elsewhere.example.com/' }); await settle(20); },
+      ownPage: async () => { for (const listener of listeners.updated) listener(11, { url: 'chrome://settings/' }); await settle(20); },
+      // The same, once the walk has let go and hears no more of the tab.
+      ownPageLate: async () => {
+        const { get } = chrome.tabs;
+        chrome.tabs.get = async (id) => ({ ...(await get(id)), url: 'chrome://settings/' });
+        try { await ops.close(); } finally { chrome.tabs.get = get; }
+      },
+    };
+    // `had`: the person took the tab over or signed in on it, and gave it back (`back`) or not before the end.
+    const ends = async ({ agentJourney = true, had = null, back = true, end }) => {
       await ops.close();
       rearm();
       driver.grant([SITE], { agentJourney });
       dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
       await ops.open({ url: `${SITE}/`, name: 'Mira' });
-      if (handled) { driver.drivenBy(handled); driver.drivenBy(null); }
+      if (had === 'takeover') assert.equal(await command('takeover'), true);
+      else if (had) driver.drivenBy(had);
+      if (had && back) driver.drivenBy(null);
       removed.length = 0;
-      await ops.close(lost ? { [driver.LOST]: true } : {});
-      return [...removed];
+      await END[end]();
+      return [[...removed], current().kept ?? null];
     };
     try {
       for (const [label, how, left] of [
-        ['its own tab goes at the end', { agentJourney: true }, [11]],
-        ['a tab the person took over stays', { agentJourney: true, handled: 'takeover' }, []],
-        ['a tab the person signed in on stays', { agentJourney: true, handled: 'sign-in' }, []],
-        ['a tab whose line dropped stays', { agentJourney: true, lost: true }, []],
-        ['any other walk’s tab stays', { agentJourney: false }, []],
+        ['an agent’s journey’s tab goes at the end', { end: 'done' }, [[11], null]],
+        ['and when the person stops it', { end: 'stop' }, [[11], null]],
+        ['and when the line drops', { end: 'dropped' }, [[11], null]],
+        ['a journey started anywhere else: its tab goes too', { agentJourney: false, end: 'done' }, [[11], null]],
+        ['and when the person stops it', { agentJourney: false, end: 'stop' }, [[11], null]],
+        ['a tab the person took over stays, and the end says so', { had: 'takeover', back: false, end: 'stop' }, [[], 'takeover']],
+        ['even once given back', { had: 'takeover', end: 'done' }, [[], 'takeover']],
+        ['or when the line drops', { had: 'takeover', end: 'dropped' }, [[], 'takeover']],
+        ['a tab the person signed in on stays', { had: 'sign-in', end: 'done' }, [[], 'sign-in']],
+        ['a tab taken over as the walk closes stays', { end: 'overtaken' }, [[], 'takeover']],
+        ['a tab the guard found on another site goes', { end: 'away' }, [[11], null]],
+        ['one the person opened a page of Chrome’s in stays', { end: 'ownPage' }, [[], null]],
+        ['even as the walk closes', { end: 'ownPageLate' }, [[], null]],
       ]) assert.deepEqual(await ends(how), left, label);
       assert.deepEqual(fronted, [], 'nothing is brought to the front');
+      // The person's own agent's session keeps its tab: it is no journey.
+      await ops.close();
+      rearm();
+      driver.grant([]);
+      await ops.open({ url: `${SITE}/`, name: 'Mira', allow: [SITE], [driver.AGENT]: true });
+      removed.length = 0;
+      await ops.close();
+      assert.deepEqual(removed, [], 'the agent’s own tab stays');
     } finally {
       Object.assign(chrome.tabs, { remove, update });
       driver.grant([]);
