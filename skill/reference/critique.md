@@ -42,7 +42,7 @@ Codex sub-agent gate (overrides the default above):
 - Prefer `fork_context: false` with self-contained prompts (cwd, target, live URL, references, product context, and output contract). When using `fork_context: true`, omit `agent_type`, `model`, and `reasoning_effort`.
 </codex>
 
-**Read-only or delegated run:** Where the run cannot spawn agents, write to the repo, or ask the user (subagent, CI, or headless), keep the native path above if native; otherwise read [critique-rubric.md](critique-rubric.md), run Assessment A inline under the degraded line (reason: "this delegated run can't start helper agents"), run Assessment B via `detect --json` on source plus `detect --json <url> --viewport <WxH>` at target viewports (390x844 for phone) without live-server or overlay, skip snapshot persistence, end the reply with the reference block (no archive holds it), and close with `Questions skipped: delegated run`.
+**Read-only or delegated run:** Where the run cannot spawn agents, write to the repo, or ask the user (subagent, CI, or headless), keep the native path above if native; otherwise read [critique-rubric.md](critique-rubric.md), run Assessment A inline under the degraded line (reason: "this delegated run can't start helper agents"), run Assessment B via `detect --json` on source plus `detect --json <url> --viewport <WxH>` at target viewports (390x844 for phone) without live-server or overlay, skip snapshot persistence, and close as **Close with one offer** says for delegated runs.
 
 When browser automation is available, each assessment opens its own fresh tab rather than reusing an existing tab (except desktop apps).
 
@@ -103,7 +103,7 @@ Codex final-answer note: `$impeccable critique` produces a full report artifact,
 
 #### Write it for a person
 
-**Every surviving finding from both assessments appears once**, none capped, bundled or dropped: P0 and P1 under **Fix first**, P2 under **Worth fixing**, P3 under **Polish**, so the counts equal `p0_count + p1_count`, `p2_count`, `p3_count`. Say "the design review" and "the automated scan"; name people by role ("someone on a phone who gets interrupted"), never persona names. Leave out target, viewport, method, slug and steps that went fine; mention a failed step only when it limits trust in a finding. Print this shape:
+**Every surviving finding from both assessments appears once**, none capped, bundled or dropped: P0 and P1 under **Fix first**, P2 under **Worth fixing**, P3 under **Polish**, so the counts equal `p0_count + p1_count`, `p2_count`, `p3_count`. Say "the design review" and "the automated scan"; name people by role ("someone on a phone who gets interrupted"), never by the rubric's persona names, and findings by headline, never by ID, the health table included. Leave out target, viewport, method, slug and steps that went fine; mention a failed step only when it limits trust in a finding. Print this shape:
 
 ```markdown
 ## <Page or product name>: design critique
@@ -119,10 +119,10 @@ Codex final-answer note: `$impeccable critique` produces a full report artifact,
 <One paragraph on the automated scan: what it found, where it agreed with the design review, what only it caught, each false positive and why. On native, write `not applicable (native platform)` instead. Mention the overlay only if it worked (tab labelled [Human]) or its failure changes what to do.>
 
 ### What's working
-- **<Strength.>** <Why it works.> (2 to 3)
+- **<Strength.>** <Why.> (2 to 3)
 
 ### Fix first (<count>)
-**<Headline naming the problem as the visitor meets it.>**
+**<Headline: the problem as the visitor meets it.>**
 <Why it matters, one or two sentences.>
 Fix: <concrete change>.
 Where: <file:line, selector, crop path or measurement>.
@@ -139,13 +139,13 @@ Where: <file:line, selector, crop path or measurement>.
 ### Design health: <total> of <applicable max>, <rating>
 | | Score | What would raise it |
 |---|---|---|
-| <row name> | <0-4 or n/a> | <headlines of the findings whose fixes earn the next point> |
+| <row name> | <0-4 or n/a> | <headlines of findings whose fixes earn the next point> |
 
 ### Worth thinking about
 - <2 to 4 provocative questions, including any tonal mismatch.>
 ```
 
-Omit empty groups. Visitors: Assessment A's personas plus 1 to 2 project personas from PRODUCT.md `## Users` and `## Brand Commitments` when PRODUCT.md has a `## Users` section. Health rows, heuristics 1 to 10 in order: You can tell what's happening; Speaks the visitor's language; Easy to undo and get out; Consistent; Prevents mistakes; Nothing to remember; Fast for people who come back; Nothing unnecessary; Helps recover from errors; Help when it's needed.
+A group with no findings gets no heading. Visitors: Assessment A's personas plus 1 to 2 project personas from PRODUCT.md `## Users` and `## Brand Commitments` when PRODUCT.md has a `## Users` section. Health rows, heuristics 1 to 10 in order: You can tell what's happening; Speaks the visitor's language; Easy to undo and get out; Consistent; Prevents mistakes; Nothing to remember; Fast for people who come back; Nothing unnecessary; Helps recover from errors; Help when it's needed.
 
 The applicable maximum is 4 per scored heuristic (never `of 40` over a partial set). Score honestly: 4 is genuinely excellent; most interfaces land at 20 to 32 of 40. On Persuade and Experience surfaces, heuristics 7, 10 or any genuinely inapplicable one may be `n/a` with a one-line reason, renormalizing total and band (**24 of 32**) and recording `max_score` and `na_heuristics`. The rating is the band word from [Scoring the report](#scoring-the-report), lowercase.
 
@@ -153,7 +153,7 @@ Be direct and specific: exact elements, user impact, concrete fixes (never "cons
 
 #### Reference block
 
-Append to the saved report after the reply, never to chat (except delegated runs), so polish and the next critique match findings one for one:
+Append to the saved report after the reply, never to chat (except delegated runs), so polish and the next critique match findings:
 
 ```markdown
 #### All Findings
@@ -202,7 +202,7 @@ Save the report to `.impeccable/critique/` so `{{command_prefix}}impeccable poli
 
 In the same message after the report and trend line, ask one question built from the findings, with 2 to 3 options. {{ask_instruction}} Name the work: "Want me to fix the four Fix first problems now?" with options such as those now, everything listed, or choosing which. Never ask generic audience questions, stack questions, or end on an open-ended prompt.
 
-Skipping is permitted only when the report has **fewer than 3 findings** or on a read-only or delegated run. Emit either the offer or the literal line `Questions skipped: <reason>` naming the count or delegated run.
+Skipping is permitted only when the report has **fewer than 3 findings** or on a read-only or delegated run. Emit either the offer or the literal line `Questions skipped: <reason>` naming the count or delegated run. A delegated run has no archive, so it prints the reference block, `#### All Findings` first, directly before its skip line.
 
 ### After the answer
 
