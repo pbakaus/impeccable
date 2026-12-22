@@ -59,9 +59,10 @@ const FIELD_SPECS = {
 };
 
 // Provider builds that Codex loads as a skill (it reads skills from .agents/skills,
-// and the .codex build mirrors it). For these, the Codex subagent .toml travels
-// INSIDE the skill's agents/ folder, which Codex auto-discovers once the skill is
-// installed -- so no separate .codex/agents/ sidecar copy is needed.
+// and the .codex build mirrors it for plugin packaging). Keep the nested .toml
+// copies alongside agents/openai.yaml for plugin/config_file references; live
+// Codex discovery reads the standalone `.codex/agents/*.toml` files emitted via
+// `agentFormat: 'codex-toml'` + `agentsDir: '.codex'` on the `agents` provider.
 const CODEX_SKILL_PROVIDERS = new Set(['agents', 'codex']);
 
 function humanizeSkillName(name) {
@@ -392,10 +393,9 @@ export function createTransformer(config) {
         }
       }
 
-      // Bundle the Codex subagent .toml inside the skill's agents/ folder for the
-      // variants Codex loads as a skill. Codex auto-discovers agents nested in an
-      // installed skill, so this in-skill copy is the whole delivery -- the
-      // skills/ install carries it and no .codex/agents/ sidecar copy is required.
+      // Also bundle the Codex subagent .toml inside the skill's agents/ folder
+      // for plugin packaging and manual config_file references. Runtime Codex
+      // discovery uses the top-level `.codex/agents/*.toml` files below.
       if (CODEX_SKILL_PROVIDERS.has(provider)) {
         for (const agent of skill.agents || []) {
           if (agent.providers && !agent.providers.includes('codex')) continue;
@@ -430,13 +430,14 @@ export function createTransformer(config) {
     }
 
     if (config.agentFormat) {
-      const agentsDir = path.join(providerDir, `${configDir}/agents`);
+      const agentsRootDir = config.agentsDir || configDir;
+      const agentsDir = path.join(providerDir, `${agentsRootDir}/agents`);
       for (const skill of skills) {
         const scriptsPath = `${configDir}/${skillsDirName}/${skill.name}/scripts`;
         for (const agent of skill.agents || []) {
           // Agents can declare `providers: <list>` to limit which harnesses
           // they emit to. Default (no field) ships everywhere with agentFormat.
-          if (agent.providers && !agent.providers.includes(provider)) continue;
+          if (agent.providers && !agent.providers.includes(provider) && !agent.providers.includes(placeholderKey)) continue;
           const body = renderAgentBody(agent, { providerTags, placeholderKey, allSkillNames, scriptsPath, emitDir: agentsDir, skillDir: path.join(skillsDir, skill.name) });
           const agentFile = buildAgentFile(config, agent, body);
           if (!agentFile) continue;
