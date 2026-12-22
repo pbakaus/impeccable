@@ -1476,6 +1476,31 @@ fn personas_of_your_own_are_made_and_removed_outside_any_repository() {
 }
 
 #[test]
+fn a_list_covers_every_repository_as_its_help_says() {
+    // Catches: the help promising that `journeys list` in a checkout lists only that repository, or the list narrowing
+    // itself to the checkout without a filter that asks about one. MCP's `journey.list` covers every repository too.
+    let (fake, env) = signed_in("journeys-list-everywhere");
+    let checkout = std::path::PathBuf::from(&env["HOME"]).join("storefront");
+    std::fs::create_dir_all(&checkout).unwrap();
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/acme/storefront.git"]] {
+        assert!(Command::new("git").args(args).current_dir(&checkout).status().unwrap().success());
+    }
+    let row = |id: &str, repo: Value| json!({ "journeys": [{ "id": id, "persona": "Mira", "task": "Buy the blue mug", "state": "done", "repo": repo }] });
+    answer(&fake, "GET", START, 200, row("j-elsewhere", json!("acme/docs")));
+    answer(&fake, "GET", "/cli/v1/journeys?repo=acme%2Fstorefront&app=web", 200, row("j-here", json!("acme/storefront")));
+    let run = |args: &[&str]| {
+        let out = impeccable(&env, args).current_dir(&checkout).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert!(run(&["journeys", "list"]).contains("j-elsewhere"));
+    assert!(run(&["journeys", "list", "--app", "web"]).contains("j-here"));
+    let help = run(&["journeys", "--help"]).split_whitespace().collect::<Vec<_>>().join(" ");
+    let repo_option = help.split("--repo <owner/name> the repository").nth(1).and_then(|h| h.split("--app <key> the app").next()).unwrap();
+    assert!(repo_option.contains("journeys list covers every repository"), "{repo_option}");
+}
+
+#[test]
 fn a_status_counts_issues_by_the_services_one_count() {
     // Catches: the terminal counting the findings it was sent (cut at 20, and without issues no finding says) where the
     // service sends the one count every door shows, so the status and the extension's History disagreed.

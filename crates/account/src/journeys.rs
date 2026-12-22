@@ -125,9 +125,9 @@ const USAGE: &str = "Usage:
       outside a repository, your own
   impeccable journeys list [--repo <owner/name>] [--app <key>] [--pr <n>] [--state <state>]
                            [--after <time>] [--before <time>] [--limit <n>] [--json]
-      your journeys, newest first, with the id to read each one by and its
-      repository; with --pr, everyone's journeys Impeccable ran on that pull
-      request
+      your journeys in every repository, newest first, with the id to read
+      each one by and its repository; with --pr, everyone's journeys
+      Impeccable ran on that pull request
   impeccable journeys status <id | run id | link> [--wait <seconds>] [--steps] [--json]
       how a journey went, or where it stands: the result and the things to
       fix; with --steps or --json, everything its replay shows; with --wait,
@@ -179,8 +179,11 @@ Options:
                        failed or cancelled
   --repo <owner/name>  the repository (default: this checkout's origin).
                        Outside a checkout, a journey with --url runs in your
-                       own space, with your own personas
-  --app <key>          the app (default main, or the repository's only app)
+                       own space, with your own personas. journeys list
+                       covers every repository, unless --repo, --app or --pr
+                       picks one
+  --app <key>          the app (default main, or the repository's only app;
+                       journeys list: every app)
   --json               print only the result, as one JSON object with
                        everything Impeccable sent, every step included
   -h, --help           show this help

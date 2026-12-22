@@ -4313,7 +4313,9 @@ trying the page. A cancelled journey with no replay names its page.
   this yet), never as journeys being off.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
-  lists the person's own journeys, newest first: id, when it started, who
+  lists the person's own journeys, newest first, from every repository and
+  their own space, as MCP's `journey.list` does: it never reads the checkout
+  unless `--app` or `--pr` asks about one. Each has its id, when it started, who
   took it, how it ended and the task. How it ended is `ending.words` when
   `ending.outcome` is one this version knows, else `verdict.words`, else
   the state: a failed journey reads "Site didn't load" when its first page
