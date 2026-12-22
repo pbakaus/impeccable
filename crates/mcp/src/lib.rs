@@ -5,10 +5,15 @@
 //! a stale access token under the machine-wide lifecycle lock). So an agent never signs in itself, and a new scope
 //! is asked for once, for the CLI.
 //!
-//! When the sign-in is gone (revoked, expired past refresh, or missing a scope the call needs), the call is held:
-//! the agent gets "Waiting for you to approve in the browser" as progress, the CLI's own loopback sign-in opens the
-//! browser, and the call is retried once. Without a browser (SSH, or no display) the answer is one line naming
-//! `impeccable login`. Only one sign-in runs on the machine at a time: a second agent's call waits for it.
+//! When a sign-in this machine had is gone (revoked, expired past refresh, or missing a scope the call needs), the call
+//! is held: the agent gets "Waiting for you to approve in the browser" as progress, the CLI's own loopback sign-in
+//! opens the browser, and the call is retried once. Without a browser (SSH, or no display) the answer is one line
+//! naming `impeccable login`. Only one sign-in runs on the machine at a time: a second agent's call waits for it.
+//!
+//! A machine that is not signed in (never was, or signed out) opens nothing for a call: the answer is at once, one
+//! line saying so and naming `impeccable_sign_in`, or without a browser the one line naming `impeccable login`. Only
+//! that tool opens the browser for it, when the person asks. A refused refresh signs the machine out, so only the call
+//! that meets it is held; later calls answer as signed out.
 //!
 //! stdout carries MCP frames only; diagnostics go to stderr. No token, authorization code, `state` or authorization
 //! URL is ever written to either.
@@ -38,8 +43,12 @@ pub const WAITING: &str = "Waiting for you to approve in the browser";
 pub const NOT_APPROVED: &str = "Waiting for you to approve in the browser. Approve it there, then ask again.";
 /// The answer where no browser can open (SSH, no display).
 pub const NO_BROWSER: &str = "Sign in again: run `npx impeccable login`";
-/// The sign-in tool a signed-out list always carries: the way to Impeccable's own tools. Calling it signs in (the held path), and
-/// the agent is then told its tools changed.
+/// The answer to any call but the sign-in tool on a machine that is not signed in and can open a browser: at once, and
+/// nothing opens. Where no browser can open it is [`NO_BROWSER`].
+pub const NOT_SIGNED_IN: &str = "Not signed in to Impeccable. Ask the person whether to sign in, and if they say yes, call impeccable_sign_in.";
+/// The sign-in tool a signed-out list always carries: the way to Impeccable's own tools. Calling it signs in (the held
+/// path, and the only call that opens the browser for a machine that is not signed in), and the agent is then told its
+/// tools changed.
 pub const SIGN_IN_TOOL: &str = "impeccable_sign_in";
 fn sign_in_tool() -> Value {
     json!({ "name": SIGN_IN_TOOL, "description": "Sign in to Impeccable to use its tools (Loop, taste, journeys, personas). Opens the person's browser once.",
@@ -1230,7 +1239,8 @@ fn rounded(
             Err(Failure::Auth | Failure::InsufficientScope(_)) => {
                 let mut ask_plain = request.clone();
                 ask_plain["params"]["arguments"] = Value::Object(post_plain);
-                let (reply, login) = held_with_login(&ask_plain, key, tx, upstream);
+                // Signed in when the round began: a refusal here is that sign-in lapsing, so it is renewed.
+                let (reply, login) = held_from(&ask_plain, key, tx, upstream, eager_login.is_some());
                 (None, None, reply, login)
             }
         }
@@ -1874,7 +1884,7 @@ fn answer(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstrea
             // With the caller's `_meta`: its progress token hears the wait for the person.
             let meta = request.pointer("/params/_meta").cloned().unwrap_or_else(|| json!({}));
             let probe = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": { "_meta": meta } });
-            let reply = held(&probe, key, tx, upstream);
+            let reply = held_from(&probe, key, tx, upstream, true).0;
             if let Some(result) = reply.get("result") {
                 upstream.keep("tools/list", result, upstream.signed_in_as());
                 let _ = tx.send(Msg::Frame(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })));
@@ -1933,14 +1943,25 @@ fn held(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream:
 
 /// Like [`held`], also returning the exact login id whose token sent the winning call.
 fn held_with_login(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream: &dyn Upstream) -> (Value, Option<u64>) {
+    // Read before the call: a refresh the service refuses signs the machine out on the way, and that sign-in is
+    // still one to renew.
+    let signed_in = upstream.signed_in_as().is_some();
+    held_from(request, key, tx, upstream, signed_in)
+}
+
+/// [`held_with_login`], where `may_sign_in` says a sign-in may open the browser: there was one to renew, or the person
+/// asked to sign in. Otherwise a call the sign-in refused answers [`NOT_SIGNED_IN`] at once.
+fn held_from(request: &Value, key: &str, tx: &std::sync::mpsc::Sender<Msg>, upstream: &dyn Upstream, may_sign_in: bool) -> (Value, Option<u64>) {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let prior_login = match upstream.call_recording_login(request) {
         Ok(pair) => return pair,
         Err(Failure::Unavailable(line)) => return (said(&id, request, &line), None),
         Err(Failure::Other(why)) => return (failed(&id, Failure::Other(why)), None),
+        // Where no browser can open, the sign-in tool can't sign in either, so the answer names the login command.
         Err(Failure::Auth | Failure::InsufficientScope(_)) if !upstream.browser() => {
             return (said(&id, request, NO_BROWSER), None);
         }
+        Err(Failure::Auth) if !may_sign_in => return (said(&id, request, NOT_SIGNED_IN), None),
         Err(Failure::Auth) => None,
         Err(Failure::InsufficientScope(login)) => login,
     };
@@ -2158,6 +2179,10 @@ impl Service {
                 Some(code) => format!("Impeccable refused that ({code}). Check your plan and workspace access."),
                 None => "Impeccable refused that. Check your plan and workspace access.".into(),
             })),
+            // The service answered, with more than one answer may carry (a journey's stills, say): ask for less.
+            Err(SessionError::Api(ApiError::Network(m))) if m == impeccable_account::http::TOO_LARGE => Err(Failure::Other(
+                "Impeccable's answer was too large to read here (over 1 MB). Ask for less at once, such as fewer stills.".into(),
+            )),
             Err(SessionError::Api(ApiError::Network(_))) => Err(Failure::Other("Impeccable can’t be reached right now. Try again in a minute.".into())),
             Err(e) => Err(Failure::Other(e.to_string())),
         };

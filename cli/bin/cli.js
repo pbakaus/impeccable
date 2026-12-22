@@ -47,6 +47,19 @@ function runnable(p) {
   if (OS === 'windows') return true;
   try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; }
 }
+// Extractors that preserve tarball modes (e.g. mise) can leave a platform
+// binary 0644. Repair the bit in place when writable; return false on a
+// read-only install tree so locate() falls back to the verified 0755 cache.
+function ensureExecutable(p) {
+  if (runnable(p)) return true;
+  if (!exists(p) || OS === 'windows') return false;
+  try {
+    fs.chmodSync(p, 0o755);
+    return runnable(p);
+  } catch {
+    return false;
+  }
+}
 // A stamp counts only while it holds an accepted digest and the binary's size,
 // and the binary has not changed since it was written.
 function stampValid(accepted) {
@@ -160,15 +173,15 @@ async function locate() {
   const fromPkg = fromPackage();
   if (exists(fromPkg)) {
     seedCacheFromPackage(fromPkg);
-    return fromPkg;
+    if (ensureExecutable(fromPkg)) return fromPkg;
   }
   if (exists(CACHED)) {
     // Windows on ARM runs x64 binaries, and the launchers fall back to that asset.
     const accepted = [expectedDigest(), TARGET === 'windows-arm64' && expectedDigest('impeccable-windows-x64.exe')].filter(Boolean);
-    if (stampValid(accepted)) return CACHED;
+    if (stampValid(accepted) && ensureExecutable(CACHED)) return CACHED;
     let digest = '';
     try { digest = createHash('sha256').update(fs.readFileSync(CACHED)).digest('hex'); } catch { /* unreadable: unverified */ }
-    if (digest && accepted.includes(digest)) {
+    if (digest && accepted.includes(digest) && ensureExecutable(CACHED)) {
       try { fs.writeFileSync(STAMP, `${digest} ${fs.statSync(CACHED).size}\n`); } catch { /* read-only cache: verified this run */ }
       return CACHED;
     }
@@ -177,11 +190,12 @@ async function locate() {
   return download().catch((err) => { process.stderr.write(`impeccable: ${err.message}\n`); return null; });
 }
 
-// `--version` / `-v` is answered by the shim itself: the number users mean
-// is this npm package's version, not the engine's (docs/CLI-CONTRACT.md).
+// `--version` / `-v` is answered by the shim itself, without a binary: this
+// package's version, then the engine it pins, the line the engine prints too
+// (docs/CLI-CONTRACT.md).
 const argv = process.argv.slice(2);
 if (argv[0] === '--version' || argv[0] === '-v') {
-  process.stdout.write(`${pkg.version}\n`);
+  process.stdout.write(`impeccable ${pkg.version} (engine ${VERSION})\n`);
   process.exit(0);
 }
 
@@ -193,12 +207,12 @@ if (!bin) {
   );
   process.exit(127);
 }
-// How the binary spells itself in the commands it prints. A package published
-// to the beta dist-tag names its own version, because plain `npx impeccable`
-// runs the stable package, which may not have the verb at all. Not `@beta`:
-// promotion moves `latest` to this same tarball, publishConfig and all, and a
-// stable install must never send its commands to whatever beta ships next.
-const SELF = pkg.publishConfig?.tag === 'beta' ? `npx impeccable@${pkg.version}` : 'npx impeccable';
+// How the binary spells itself in the commands it prints: always
+// `npx impeccable@latest`, the engine's own fallback too. Never a version:
+// promotion moves `latest` to this same tarball, so a pinned version would
+// outlive its release. Plain `npx impeccable` can run an older copy that a
+// project installed or npx cached.
+const SELF = 'npx impeccable@latest';
 const childEnv = { IMPECCABLE_SELF: SELF, ...process.env, IMPECCABLE_CLI_VERSION: pkg.version };
 if (process.env.IMPECCABLE_BIN) {
   const depth = Number.parseInt(process.env.IMPECCABLE_SHIM_DEPTH || '0', 10);

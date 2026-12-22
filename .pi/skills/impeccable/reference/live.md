@@ -62,7 +62,7 @@ Boot config states (load [live-setup.md](live-setup.md) only for `config_missing
 - `config_invalid` (`message`, `path`): repair only the named field at `path` via [live-setup.md](live-setup.md), keeping other fields, then re-boot.
 - `config_missing` (`path`): if `.pi/skills/impeccable/scripts/impeccable detect-csp` returns `shape: null` in a static HTML folder, write `{"files":["<page>.html"],"insertBefore":"</body>","commentSyntax":"html","cspChecked":true}` at `path` and re-boot; else follow [live-setup.md](live-setup.md).
 - Non-null `configDrift`: list uncovered HTML files once and suggest adding them or a glob; never auto-edit.
-- `no_page`: tell the user Live has no page yet and offer `/impeccable craft <what they want>`; never create a page unasked.
+- `no_page`: tell the user Live has no page yet and offer `/skill:impeccable craft <what they want>`; never create a page unasked.
 
 ## Recovery commands
 

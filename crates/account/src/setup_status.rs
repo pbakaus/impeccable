@@ -78,10 +78,9 @@ fn with_note(name: &str, note: &str) -> String {
     }
 }
 
-/// Active paid or trial plan line for plain `impeccable status` output.
-/// Free and unknown/missing tiers return `None` so free accounts are never
-/// steered toward paid plans.
-fn plan_line(v: &Value) -> Option<String> {
+/// Active paid or trial plan line for plain `impeccable status` and `impeccable whoami`,
+/// so the two name one plan. Free and unknown/missing tiers return `None`.
+pub(crate) fn plan_line(v: &Value) -> Option<String> {
     let plan = v.get("plan")?.as_object()?;
     let tier = plan.get("tier")?.as_str()?;
     let label = match tier {
@@ -157,6 +156,16 @@ pub fn account_label(account: &Account, setup: Option<&Value>) -> String {
         who
     } else {
         format!("{who} · {}", account.display_name())
+    }
+}
+
+/// The first line of `status` and `whoami`: the person by name when the setup answer
+/// names them, else the service.
+pub(crate) fn signed_in_line(account: &Account, setup: Option<&Value>) -> String {
+    if setup.and_then(person_label).is_some() {
+        format!("Signed in as {}.\n", account_label(account, setup))
+    } else {
+        format!("Signed in to {}.\n", account.display_name())
     }
 }
 
@@ -319,6 +328,11 @@ fn closing(mut v: Value, tools_added: bool, named: bool) -> Value {
     v
 }
 
+/// The setup answer through a session already loaded (`whoami`'s), when it is one this client can draw.
+pub(crate) fn read_in(session: &mut Session, io: &Io) -> Option<Value> {
+    read(session, &io.cwd.to_string_lossy(), &io.env).ok().filter(usable)
+}
+
 /// The service's setup answer for this folder, when it gave one this client can draw.
 pub fn read_for(io: &Io, account: &Account) -> Option<Value> {
     let mut session = Session::load(account).ok()?;
@@ -395,7 +409,7 @@ pub fn run_with(
                     "signInNeeded": reason.as_str(),
                 });
                 io.out(&format!("{v}\n"));
-                return 1;
+                return crate::next_step::SIGNED_OUT;
             }
             Err(e) => Err(e),
         }
@@ -416,7 +430,7 @@ pub fn run_with(
             // Not an error, and no pitch: Impeccable is whole without an account (REN-2886, REN-3177).
             io.err("Not signed in. Detection and the skill work without an account.\n");
             // --json promises the service's answer as it came; signed out there is none, so a script still sees a failure.
-            return i32::from(json);
+            return if json { crate::next_step::SIGNED_OUT } else { 0 };
         }
         Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {
             io.err("Couldn't read your setup: this account service doesn't offer it yet.\n");
@@ -424,7 +438,7 @@ pub fn run_with(
         }
         Err(SessionError::KeychainMigrationRefused(msg)) => {
             io.err(&format!("{msg}\n"));
-            return 1;
+            return crate::next_step::SIGNED_OUT;
         }
         Err(e) => {
             io.err(&format!("Couldn't read your setup: {e}.\n"));
@@ -435,11 +449,7 @@ pub fn run_with(
         io.out(&format!("{v}\n"));
         return 0;
     }
-    if person_label(&v).is_some() {
-        io.out(&format!("Signed in as {}.\n", account_label(&account, Some(&v))));
-    } else {
-        io.out(&format!("Signed in to {}.\n", account.display_name()));
-    }
+    io.out(&signed_in_line(&account, Some(&v)));
     if let Some(line) = plan_line(&v) {
         io.out(&line);
     }

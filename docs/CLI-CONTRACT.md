@@ -92,7 +92,7 @@ resolution; those frozen vectors are not regenerated.
      Compatibility:
        impeccable skills <command>       Legacy namespace; still supported.
      ```
-  2. `--version` / `-v` → `console.log(pkg.version)` read from `<cli/bin>/../../package.json`; `exit 0`. The binary run directly (the skill launcher's path) prints the installed skill's `SKILL.md` frontmatter version instead (skill dir from `IMPECCABLE_SKILL_DIR`, else the binary's path), else `<engine version>+engine`.
+  2. `--version` / `-v` → one line, `impeccable <release> (engine <engine>)`, `exit 0`, the same on every path. The npm shim answers it without a binary: `<release>` is `version` from `<cli/bin>/../../package.json` and `<engine>` the engine it pins (its `optionalDependencies` range). The binary run directly (the skill launcher's path) prints its own engine version, and as `<release>` the `IMPECCABLE_CLI_VERSION` the shim exported, else the installed skill's `SKILL.md` frontmatter version (skill dir from `IMPECCABLE_SKILL_DIR`, else the binary's path). With neither it prints `impeccable (engine <engine>)`, never a guessed release. A script that wants the number takes the first `X.Y.Z` on the line: the release when there is one, the engine otherwise.
   3. `detect` → `process.argv = [argv0, argv1, ...args.slice(1)]`; dynamic-import `../engine/detect-antipatterns.mjs`, `await detectCli()`.
   4. `ignores` or `ignore` → `./commands/ignores.mjs` `run(args.slice(1))`.
   5. `skills` → `./commands/skills.mjs` `run(args.slice(1))` (legacy namespace).
@@ -645,6 +645,7 @@ retain their local-development trust behavior. See [bundle signing](BUNDLE-SIGNI
   Already installed (and not `--force`): `Impeccable skills are already installed (found in ${provider}/).`; a provider named by `--providers`, Customize, or the direct picker that has no install of its own is installed fresh in the same run, while Detected only and `-y` leave providers without an install alone; compares tree hashes (`sha256` of file content with `\.(claude|cursor|...)\/skills\/` normalized to `.PROVIDER/skills/`); if differs → refresh + `Updated ${n} skill(s) to v${v}.`; missing hooks repaired; else `Skills are up to date (v${v}).` + `Run with --force to reinstall.`; a bundle that cannot be fetched or unpacked (offline, connect error, HTTP status, stall, size cap, a failed save) → `Could not check for skill updates: Could not download skill bundle: ${msg}` (or `Could not unpack skill bundle: ${msg}`, without the retry advice but with the sandbox advice when `${msg}` is a refused write) + `Existing skills were left unchanged.`, skills untouched, exit 0, unless a selected provider or a hook manifest is missing and needs the bundle, which stays fatal; a bundle that fails verification stays fatal over an existing install too: `Install check failed: Could not verify skill bundle: ${msg}...` → exit 1 (#1138); ends `Done!` or the above; `exit 0`. Version read from `^version:\s*(.+)$` in installed `impeccable/SKILL.md`.
   Global copy (#1784): after a project-scope install, each installed provider whose user-level skills folder holds an `impeccable` skill at a different version from its project copy gets `\n<Tool> also has Impeccable ${global} installed for all projects and may use it instead of ${here}. Update it with: npx impeccable update --user --providers=<id>` (tool and id from the provider table, e.g. `Claude Code` and `claude`), before the closing `Done!` of a fresh install and last on a repeat one. A user-level copy in another provider's folder is not named: the harness being installed never reads it.
 - **Engine binary (binary only, #1175)**: after skill dirs are written, `install` and `update` make sure each pinned engine version is in the launchers' version cache, `<IMPECCABLE_HOME or ~/.impeccable>/bin/<version>/impeccable[.exe]`, never in the skill dir. Once per version, however many harness dirs pin it: the digest comes from that skill dir's `scripts/engine-checksums.txt` (no line → `Could not download the impeccable engine v<v> for <os>-<arch>: no checksum ...`, no request); a cached binary whose `.verified` stamp holds that digest and its size, and is not older than the binary, is kept with no request; otherwise the asset is downloaded, verified, staged beside the target and renamed, and stamped `<digest> <size>`, printing `Installed impeccable engine v<v> (<os>-<arch>) into: <cache path>`. A skill dir that already stages `scripts/bin/<os>-<arch>/` (an offline bundle) is left as it is. Download failures go to stderr and never fail the install; the launcher fetches on first run.
+- **A newer engine says so**: the launcher in `<IMPECCABLE_HOME>/bin/mcp` runs the newest verified engine in that cache, so an engine another command put there (a newer `npx impeccable`, `update`) takes over from the next call. On `context`, `detect`, `doctor`, `whoami`, `login`, `logout`, `status`, `taste`, `loop`, `skills`, `install`, `update`, `check`, `journeys`, `world` and `walkthrough`, a release engine newer than the one in `<IMPECCABLE_HOME>/bin/.engine-announced` prints once on stderr `Impeccable's engine is now <new> (was <old>). Agents already running keep <old> until they restart.` and records its version. An older engine prints nothing and records nothing; the first record, with no file yet, prints nothing, so the first update onto an engine that has this check is not announced. The MCP server, hooks, live mode's helpers and workers never read or write the file.
 - **update flags**: `-y|--yes`, `--force`, `--no-hooks`, `--channel` as install, `--providers=<list>` (install's names; only those providers' installs are resolved, migrated from a prefixed name and updated, the reported version is theirs, and a list without `.agents` prints none of the `.codex/skills` lines below; unknown → stderr `Unknown provider(s): ${names}`, exit 1), scope flags as above (unknown → `Unknown update scope: ${v}. Use --project or --user.`). Resolves project vs user installs holding an `impeccable`/`*-impeccable`/`teach-impeccable` skill; none → `No impeccable skill folders found in this project or at the user level.` + `Run \`npx impeccable install\` to install first.`, exit 1 (an Impeccable skill under `.codex/skills`, which is not an install target, gets a line between the two: `Found an Impeccable skill at .codex/skills/<name>, which update does not manage: Codex reads repository skills from .agents/skills, so that copy is never loaded. Run \`npx impeccable install --providers=codex\` to install it there, then delete .codex/skills/<name>.`; the home copy reads `~/.codex/skills/<name>`, names `~/.agents/skills/impeccable` as the maintained user install, `--scope=global` on the install, and ends `so Codex loads one copy.`; `--project` and `--user` check only their root); both → prompt `Update which? [project]/user: ` (non-TTY defaults project). Prints `Updating the ${label} install: ${root} (${providers})`, linked providers note, `Checking for updates...`; up to date → `Skills are up to date (vX).` [+hooks] + `Nothing else to do.`, exit 0; else `Found skills in: ...`, prompt `Update skills in N provider folder(s)? (Y/n) ` (n/no → `Aborted.` exit 0), refresh, `Updated N skill(s) to vX.`, `Done!`. Hook manifests follow install's placement: in user scope the Claude, Codex and Cursor hooks are the home manifests above, and Copilot's and Gemini's are the current project's, all rewritten against the home skill; a written hook prunes the stale project copies as install does. Hook consent is read from (and a prompt's answer written to) the current project root in both scopes, so a project that declined hooks gets none, home manifests included, from `update --user -y`. The stale-manifest repair (`repair_stale_hook_manifests`, including the retired Cursor gate) runs on the project manifests and on `~/.codex/hooks.json` and `~/.cursor/hooks.json` regardless of hook consent; a home manifest is repaired in place, never pruned, because it is global. Retired `.grok` (Grok Build TUI) installs are removed on `update` without touching user files. When a home and a project hook (or a plugin and a project hook) both fire for one edit, the `hook` verb's event claim lets only one of them scan (see `hook`). On both success paths the same `.codex/skills` line, when it applies to the updated root, comes right before `Done!` or `Nothing else to do.`, with `Delete <path>.` in place of the install step when `.agents` is among the updated providers; an unscoped run that fell back to the user install also checks the project root, with the install wording; a `.codex/skills` entry that resolves into an updated skills dir (the entry linked, or `.codex/skills` itself linked), or to the same place as its namesake there (both linked onto one checkout), is skipped without hiding a copy beside it. Both success paths end with a blank line and the `doctor` text report for the working directory (after `Done!`, or after `Nothing else to do.`), with no fixes applied. `update` usually runs from the npm shim, where the provider detects as `source` and the hook checks are skipped, so the pass runs once per refreshed skill folder with that folder as the skill dir (an exported `IMPECCABLE_PROVIDER_ID` is ignored, so each folder's own hook manifest is checked) and merges the findings into one report (they differ only in the hook findings); the command prefix is the first folder's. After `Done!` the report is followed by a blank line and `Next step: run <prefix>impeccable doctor in your coding agent. It checks this project's setup against the version you just installed and offers the fixes.`, since the fixes it names are the agent's to offer; the up-to-date path prints no such line. A linked-only install, an abort, and a failed update print no report. A failed refresh or hook write prints `Update failed: ${msg}`, exit 1, with the sandbox advice above after a refused write.
 - **link**: `--source=<path>` (default `.impeccable`), `--providers`, `--force`, `-y`. Source must contain `dist/universal/` or provider `*/skills` dirs, else `Could not find compiled skills in ${src}. Expected dist/universal/ or provider skill folders.` Prompts `Link impeccable skills into N folder(s)? (Y/n) `; creates relative dir symlinks; existing non-link skipped with warning unless `--force`; output `Linked impeccable into: ... (N linked, N already linked, N skipped).` + submodule hint.
 - **check**: not installed → `Impeccable is not installed in this project.` + `Run \`npx impeccable install\` to install.` exit 0; else `Checking for updates...\n` then `Skills are up to date (vX).` or `Updates available.` + `Run \`npx impeccable update\` to update.`; failure → `Could not check for updates: ${msg}` exit 1.
@@ -2614,11 +2615,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   the service marks `current`, then `Impeccable lines in your agents' rule files:`
   followed by `impeccable switches`'s lines (read on this machine, REN-2056), then
   the setup lines below, so `Next:` stays last. `--json` prints
-  the service's answer as it came. Exit 1, with one line on stderr, when not
-  signed in, when the service has no such read (404: `this account service
+  the service's answer as it came. Exit 1, with one line on stderr, when the
+  service has no such read (404: `this account service
   doesn't offer it yet`), or when the answer isn't `version: 1` with a
   `places` list. Signed out, the one stderr line is `Not signed in. Detection and
-  the skill work without an account.`, with no sign-in or Pro line (REN-3177).
+  the skill work without an account.`, with no sign-in or Pro line (REN-3177),
+  and the exit is 0, since being signed out is an answer here; with `--json`
+  it is 4, as below.
 - The setup lines are at most four: `Connected: ...` (places `on`, and
   `quiet` marked so), `Not connected yet: ...` (`off`; a `needs-pro` place
   is left out while Pro isn't on sale), the agent place's `fix.line` when the service sets one
@@ -2705,8 +2708,13 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   judge entries against production. The account is pinned in every entry, production included.
   `<IMPECCABLE_HOME>/bin/mcp` (macOS and Linux) is a launcher connect writes: the newest verified
   engine in the version cache, unless the engine that ran connect is at least as new and still
-  there, so it never runs an engine older than the one that connected. On Windows the entry
-  names the engine itself, from the version cache when it's there. An existing `impeccable`
+  there, so it never runs an engine older than the one that connected. It runs that engine with
+  `IMPECCABLE_HOME` set to the home written into it, unless the caller already set a non-empty
+  `IMPECCABLE_HOME`, which is kept so an isolated home stays isolated (its own sign-in, and the
+  browser relay socket under that home, not the one Chrome's host opens). The engine still comes
+  from the launcher's home. Launchers written before this pinned the home over the caller's; the
+  next `loop connect` rewrites them. On Windows the entry names the engine itself, from the
+  version cache when it's there, with `IMPECCABLE_HOME` pinned in the entry's `env`. An existing `impeccable`
   entry of connect's own (one of the web servers `https://api.impeccable.style/mcp` or
   `https://api.impeccable-staging.style/mcp`, or a command whose last argument is `mcp` run
   through the launcher, an `impeccable` binary or `impeccable` in its arguments) is replaced; a
@@ -2960,8 +2968,14 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   person's approval, clear: Loop is signed but not notarized, so macOS refuses
   to run it. It is read with `getxattr`, no process. The text form then says
   only that macOS is blocking Loop and to run `impeccable loop update`.
-  The JSON form is `{loop:{installed, version, blocked}, agents:[{agent, label, detected,
-  mcp, hooks, instruction, connected}]}`.
+  The JSON form is `{loop:{installed, version, blocked}, account, agents:[{agent, label, detected,
+  mcp, mcpAccount, hooks, instruction, connected}]}`. `account` is the service rows are
+  judged against (Loop's, as connect picks it). When it isn't the CLI's own (the
+  `IMPECCABLE_ACCOUNT_URL` set, else production), the text form's second line is `Loop uses
+  <host>, so each agent below is checked against it. <self> status reads <host>.`, because
+  `status` reads the CLI's service. `mcpAccount` is the service an entry of connect's own
+  names when it isn't `account` (else null), and the row then says `MCP server for <host>`
+  in place of `MCP server different`.
 - Antigravity (REN-2509) resolves `agy` (override: `IMPECCABLE_ANTIGRAVITY_BIN`), else an app-only
   install's `Applications/Antigravity.app/Contents/Resources/bin/language_server` under the home folder,
   then `/`; it uses `~/.gemini`. The engine journals the local server's entry,
@@ -3460,7 +3474,8 @@ Hermes (whose plugin always goes in its user folder) follow the same rule, and
 a project's recorded `accepted` never answers for them.
 
 `logout` takes Impeccable's lines out again, signed in or not (so running it
-again finishes a cleanup that failed). It never does so from a sign-in kept in
+again finishes a cleanup that failed), and also when clearing the stored
+sign-in failed, which still exits 1. It never does so from a sign-in kept in
 its own Impeccable home (`IMPECCABLE_HOME` other than `~/.impeccable`), nor
 while a sign-in to another account service is recorded in the same home: the
 lines are the same for both. A `settings.json` with no Impeccable hook in it
@@ -3472,14 +3487,19 @@ user-level rule file, in both Codex files when `AGENTS.override.md` sits beside
 A Loop line stays word for word: it is Loop's, and `loop disconnect` takes it
 out. It prints `Took Impeccable's lines out of <file>.` for each file it
 changed, and `Couldn't take Impeccable's lines out of <file>: <why>` for each
-it couldn't, then exits 1.
+it couldn't, then exits 1. That covers a Claude Code `settings.json` or a Codex
+`hooks.json` that holds Impeccable's session hook but no longer parses; one
+that doesn't parse and holds no Impeccable hook is the person's and isn't
+named. Codex's session hook goes from `hooks.json` even when the Codex CLI
+isn't on this machine; its trust is taken back only when the CLI is there and
+`IMPECCABLE_NO_CODEX_TRUST` is unset.
 
 ## `login` when already signed in
 
 `impeccable login` on a machine whose stored sign-in to this account is still
 good opens no browser and prints no link (stdout stays empty, also under
 `--no-browser`). It exits 0 with `Already signed in to {account}. To sign in
-again: npx impeccable login --force` and the Pro line `whoami` prints, or, when the
+again: npx impeccable@latest login --force` (with no `IMPECCABLE_SELF`) and the Pro line `whoami` prints, or, when the
 service cannot be reached, `Already signed in to {account}. Couldn't reach it
 to check the sign-in: {error}.` The browser sign-in goes ahead as before when
 there is no sign-in, it expired or the service ended it, it cannot be read, or
@@ -3496,16 +3516,38 @@ the single authorization URL line to stdout immediately before waiting on the
 loopback callback so callers reading stdout over a pipe can open the URL
 in-app without deadlocking.
 
+## `whoami` and `status` name one plan
+
+`whoami` reads the setup answer `status` draws from (`GET /cli/v1/setup`, in the
+same session as its entitlement read) and opens with the same two lines: `Signed
+in as <person>.` (or `Signed in to <account>.` when the answer names no one) and
+`status`'s plan line, `Plan: <Pro|Team>.` or `Plan: Pro trial (ends <date>).`. The
+plan catalog's items for that tier follow (`Everything in <plan>, plus:` and one
+`  - <item>` per line), and `--json`'s `plan.id` is that tier. The entitlement
+answer decides only whether Pro is included; the trial line for an account without
+Pro prints only when no plan line does. A service without the setup read
+keeps the earlier lines, from the entitlement's `plan` or `pro`.
+
 ## Sign-in failures name the command (REN-2669)
 
 Every sign-in failure ends with the command that fixes it: `<self> login`,
 where `<self>` is the launcher `IMPECCABLE_SELF` names (spelled as
-`launcher::spell_self` spells it), else `npx impeccable`. `login` prints
+`launcher::spell_self` spells it), else `npx impeccable@latest`, the value
+the npm shim passes too, never a version. `login` prints
 ``Sign-in failed: {error}. Run `<self> login`.``; the browser tab of a
 sign-in that didn't finish says `Sign-in didn't finish. To try again, run this
 in your terminal:` and the command; `whoami` prints ``Not signed in. Run
 `<self> login`.`` or ``Your sign-in expired. Run `<self> login`.``. World,
 taste and journeys sign-in lines end the same way.
+
+Every hint that says to sign in names that one command, through the same
+helper: upload and keychain lines, `loop listen`, and the sign-in lines of
+`journeys --help` too. A command that stops because it needs a sign-in exits
+4, the code the journeys help lists: `whoami` signed out, expired or refused
+the keychain move, in text and `--json`; `world` when signed out, expired or
+missing the scope; `status --json` signed out; `taste` and `taste note` when
+they print the sign-in line; `loop listen` when signed out, expired or refused
+(401); and journeys. Plain `status` signed out still exits 0.
 
 ## DESIGN.md sync
 
@@ -3916,9 +3958,19 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
   more, `impeccable_sign_in`. Calling it is the sign-in below; once it works,
   the agent gets one `notifications/tools/list_changed` and lists Impeccable's
   tools.
-- **Sign-in again.** When a `tools/call` meets a sign-in that
-  is gone or lacks a scope (no sign-in, refresh refused, 401 or 403), the call
-  is held: a `notifications/progress` with `Waiting for you to approve in the
+- **A signed-out call opens nothing.** On a machine that is not signed in
+  (never was, or signed out), a `tools/call` that goes to the service, listed
+  or not (`setup.status`, `journey.start`), answers at once with a tool error
+  result (`isError: true`): `Not signed in to Impeccable. Ask the person
+  whether to sign in, and if they say yes, call impeccable_sign_in.` Where no
+  browser can open, the answer is the **No browser** line below instead. No
+  browser opens and no sign-in starts. Only `impeccable_sign_in` opens the browser for
+  such a machine. A refused refresh signs the machine out, so after one (in
+  this session's start, say, or another agent's call) a call answers this way
+  too.
+- **Sign-in again.** When a `tools/call` meets a sign-in the machine still had
+  when the call began that is gone or lacks a scope (refresh refused, 401 or
+  403), the call is held: a `notifications/progress` with `Waiting for you to approve in the
   browser` (only when the request carried a `progressToken`), the CLI's
   loopback sign-in in the browser, then the call once more. One sign-in runs
   per machine at a time (a lock file under the account's own directory); a
@@ -4142,7 +4194,7 @@ its usage and exits 0; otherwise it serves until stdin closes and exits 0.
 
 ## Pro before it's on sale (17 Nov 2026)
 
-Until Pro is on sale, the CLI names Pro only to an account that has it. An account without Pro gets no Pro or pricing line: none from `login` or `whoami` (install names no plan to anyone), no `Pro rules are off: this account doesn't include them` line on a scan, no `needs-pro` place and no `upgrade` next step among the setup lines. A world that needs Pro still says so when someone asks for it.
+Until Pro is on sale, the CLI names Pro only to an account that has it. Pro has been on sale since 10 Dec 2026: `login` (on stderr) and `whoami` (on stdout) now end, for an account without Pro, with `This account doesn't include Pro. Start your 14-day trial at <app>/-/account?tab=plan`, where `<app>` is the web app of the service signed in to (production's for a test or local service). Otherwise an account without Pro gets no Pro or pricing line (install names no plan to anyone), no `Pro rules are off: this account doesn't include them` line on a scan, no `needs-pro` place and no `upgrade` next step among the setup lines. A world that needs Pro still says so when someone asks for it.
 
 ### Upload page receipts
 
@@ -4191,26 +4243,43 @@ dropped, at most 600 characters.
 The result leads with how it ended, then the task (`task`), a failed
 journey's line, the answer, the done-when checks (`met: null`, not judged,
 shows as `?`), the scores the replay has (`scores.success.value`,
-`scores.delight.value`; one left out or null is not printed, never as 0), then the things to fix: the review's `findings` when the
+`scores.delight.value`; one left out or null is not printed, never as 0), then the issues: the review's `findings` when the
 service sends them, worst first (P0 before P1 before P2), each with its
 severity, step, title and its `fix` on the line under it; else the outcome's
-`issues`. Why the journey stopped is a line of its own and never counted:
+`issues`. Their count is the service's `issueCount` when it sends one, the
+same number its list and the extension's History say, else how many are
+listed. Why the journey stopped is a line of its own and never counted:
 `outcome.stop` when the service sends it, else a first issue of a journey that
 didn't get there saying the persona left or ran out of time. `reviewing:
-true` adds a line that the review is still running. Then the replay link and
+true` adds a line that the review is still running; `reviewIncomplete: true`
+one that it didn't finish, so the count is the walk's own. Then the replay link and
 the journey's id, with the `journeys status <id> --steps` command. The first
 line is "Got through" or "With friction" by the service's `verdict` when it
-sends one, else by whether the outcome has issues. Steps
+sends one, else by whether the outcome has issues. A service that sends
+`ending.outcome` (one of `through`, `friction`, `partway`, `out-of-time`,
+`said-no`, `stopped`, `not-started`, `failed`: the one list it sends on every
+door) decides the first line instead: got through, with friction, got
+partway, got partway with the step the person said No at, ran out of time,
+"Mira's journey stopped after 3 steps" (whoever stopped it), "didn't
+start" or "stopped early". A value this
+version doesn't know reads as no `ending`. Steps
 print as they land only while a journey is followed: `status` on a journey
 that has already ended prints none. `--steps` prints every step with what the
-persona said (`said`) and its pictures (`still`, `afterStill`), each thing to
-fix's `detail` and picture, then their recap, liked and friction lines
+persona said (`said`) and its pictures (`still`, `afterStill`), each issue's
+`detail` and picture, then their recap, liked and friction lines
 (`debrief`), `satisfaction`, `wouldReturn`, and the map of where they went
 (`map.screens` with their steps, then `map.moves`). Pictures are printed as
 links, only on the service's own host, and never fetched. `status` with
 `--steps` or `--json` reads `GET /cli/v1/journeys/<id>?detail=1`, which a
 service without it answers as without; the result of a followed start says
 to read it all with `journeys status <id> --steps`.
+With `--steps` each step also prints what the persona thought there and their
+mood (`thought`, `mood`), and after their recap come the researcher's read
+(`debrief.judged`), the one change they asked for (`moments.wouldMove`), what
+stood out (`moments.items`) and the questions they checked
+(`outcome.questions`: ✓ answered, ✗ not). The one exception to a null
+score not being printed: a score with no total (`value: null`) whose parts
+have numbers prints those parts, as `success (achievable 50)`.
 A failed journey whose code is the page's, the tab's, the person's or
 Chrome's (`left-site`, `tab-closed`, `browser-gone`, `hub-closed`,
 `no-browser`, `held-too-long`, `unanswered`, `walk-paused`, `sign-in`,
@@ -4219,36 +4288,74 @@ never one blaming Impeccable; `left-site` and `unanswered` add the journey's
 page, `unanswered` and `sign-in` the persona, `off-plan` its last step. An
 extension too old for it (`protocol`, `no-cover`, `screen-reader`) gets the
 Chrome Web Store link to update it; a persona removed meanwhile (`no-cast`,
-`no-persona`) names it. Only Impeccable's own failures (`session-failed`,
-`bad-parts`, `job-lost`, `not-stored`, `hub-refused`, `paused`, and a code
-this version doesn't know) say it went wrong on Impeccable's side. An
+`no-persona`) names it. `debugger-busy` says to close DevTools on that tab,
+`host-wall` to save the preview host's bypass, and `bad-url` that a journey
+doesn't open that address (never that the site is down). `paused` and `busy`
+say Impeccable held it back, to run it again in a few minutes. Only
+Impeccable's own failures (`session-failed`, `bad-parts`, `job-lost`,
+`not-stored`, `hub-refused`, and a code this version doesn't know) say it
+went wrong on Impeccable's side. Each of these lines, and each refusal's, is
+the `cli` line of its code's row in `extension/walks/journey-lines.js`, the
+table the side panel and the service's agent lines read too. An
 outcome with `stoppedEarly` adds a line that the persona stopped before
 trying the page. A cancelled journey with no replay names its page.
 
 - `journeys personas` lists the app's personas by slug, name and role.
+- `journeys personas create "<who they are>" [--device <size>]
+  [--disability <kind>]` makes one of the person's own personas from their
+  words, and `journeys personas remove <slug>` deletes one. Neither reads a
+  repository. When the name the words give is already one of theirs, the
+  service names the persona by another, and the command says which name was
+  taken. A one-word goal of `create` or `remove` is refused with the persona
+  command, never started as a journey. `not-pro` names Impeccable Pro and
+  links its trial on the Plan page. A service without these doors answers
+  a 404 with no code, which reads as `not-built` (the terminal can't do
+  this yet), never as journeys being off.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
   lists the person's own journeys, newest first: id, when it started, who
-  took it, how it ended and the task. A failed journey reads "Site didn't
-  load" when its first page didn't load (`unreachable`), "Didn't start" when
-  it never began (`startedAt` null), else "Stopped partway"; the result of
-  `journeys status` for either opens "didn't start". `--limit` is 1 to 50. A page shorter
+  took it, how it ended and the task. How it ended is `ending.words` when
+  `ending.outcome` is one this version knows, else `verdict.words`, else
+  the state: a failed journey reads "Site didn't load" when its first page
+  didn't load (`unreachable`), "Didn't start" when it never began
+  (`startedAt` null), else "Stopped partway"; the result of `journeys
+  status` for either opens "didn't start". The row then says how many
+  issues when `issueCount` is above 0, and that its review didn't finish
+  when `reviewIncomplete` is true. `--limit` is 1 to 50. A page shorter
   than asked that carries `older` is read on from `older` (at most five
   reads); when `older` is left, the last line names `journeys list --before
   <older>`. With `--pr <n>` (the repository from `--repo`, else the
   checkout) it lists everyone's journeys Impeccable ran on that pull
   request, every push, each with the commit it ran on (`head`, short), how
-  many things its review kept to fix (`findings`; nothing when null) and
+  many issues its review kept (`findings`; nothing when null) and
   its replay link.
+  `--state <state>`, `--after <time>` and `--app <key>` narrow it as MCP's
+  `journey.list` does (`--app` with the repository from `--repo`, else the
+  checkout); every filter goes on each page read and on the `--before` hint.
+  A row ends with its repository (`repo`) when the service sends one. A list
+  that is empty under a filter says `No journeys match <the flags given>.`;
+  only an unfiltered one says `No journeys yet.`
 - `journeys status <id | run id | link> [--wait <seconds>] [--steps]` reads how a
   journey went or where it stands, following it for at most that long first.
   A link to the journey's page (`…/outings/<id>`) is read by the id in it;
-  any other link (a replay or a share link) is looked up. The id may be in
+  any other link (a replay or a share link) is looked up. A journey someone
+  shared prints as one of the person's own: the line its page leads with
+  (`ended`), then the task, scores, answer, issues and replay, and with
+  `--steps` every step and the recap first. The id may be in
   any case. A pull request run's id (`i<digits>-…`, from the check's links)
   is sent as it is and read as the journey the answer names. Without `--wait` it is one read with a 10-second deadline, tried
   once more if it goes unanswered; with `--wait`, no read starts after that
   time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
+- `journeys still <id> <step>` reads one step's picture with the CLI's login
+  (`GET /cli/v1/journeys/<id>/stills/<n>`; only the journey's starter gets
+  it), saves it in the temp folder as `impeccable-journey-<id>-step-<n>.<ext>`
+  and prints the path, so an agent with no web sign-in can open it. A
+  `no-outing` 404 reads the journey's status: one that reads exits 2 with
+  `no-still`, naming the steps that have a picture when the step asked for
+  is past its last; one that doesn't is `no-outing`. A 404 with no code is a
+  service from before the route, `not-built` (exit 2) when the journey
+  itself reads there.
 - `journeys answer <id> yes|no|continue` answers what a journey waits on: a
   plan held for its yes, the Yes or No it stands on, or `continue` once the
   person has signed in themselves in the journey's tab. It takes the id or a
@@ -4277,19 +4384,36 @@ trying the page. A cancelled journey with no replay names its page.
   need). When the answer's `chrome.grants` is false (an extension too old to
   take answers from here), a taken Yes or No says it was noted and gives the
   update link.
+- `journeys share <id> [--revoke]` makes the link an ended journey's page
+  makes with Share: anyone with it can watch the journey without signing
+  in, for 30 days. Only its hash is kept, so a second share turns the first
+  link off. The link goes to stdout, with a line before and after it (on
+  stderr with `--json`, which prints the service's answer as sent).
+  `--revoke` turns the link off. It takes the id or a link to the journey's
+  page; `--revoke` with any other journeys command is bad usage. Refusals,
+  each with its own line, exit 2: 404 `no-outing`, 403 `no-access` (GitHub
+  doesn't let the person write to the journey's repository now), 409
+  `not-ended` and 409 `not-shareable`. A journey in the person's own space
+  shares the same way. A bare 404 where the journey itself reads is
+  `not-built`.
 
 The plan. A Chrome start with `--url` and a goal (not `--pr`, a saved
 journey or `--save`) may come back with a plan: `plan.steps`, each `{text,
 risky, kind?}` (`kind`: delete, pay or send). A plan with no risky step is
 printed ("Mira will:") and the journey goes on at once. A risky plan comes
 back as `{state: "needs_confirm", plan: {id, steps, risky}}`, with no
-journey id: nothing started. The steps are printed, the risky ones marked
+journey id: nothing started. The id is the service's signed token,
+base64url and dots (`<body>.<signature>`, a few thousand characters at
+most). An id of any other shape is `outdated` when the service sends it
+and bad usage when `--plan` gives it. The steps are printed, the risky ones marked
 as unable to be undone. Someone at the terminal is asked "Start it? [y/n]"
 (anything typed before the plan showed is dropped):
 yes sends the same start again with `plan: <id>`; anything else, Ctrl-D
 included, ends with `declined`, exit 2, and nothing runs. Nobody to ask
 (`CI`, `--json`, `--detach`, stdin or stdout not a terminal): nothing
-starts, the line names `--plan <id>`, and the command exits 3 with `{state:
+starts, the line names `--plan <id>` and the time left to use it ("within
+about 30 minutes", from the service's `plan.until`; "within 30 minutes"
+from one that sends none), and the command exits 3 with `{state:
 "needs_confirm", plan}`. `--plan <id>` on the same command starts that
 plan (one device at a time: with several `--device` values it is bad usage,
 and the line for one of several names `--device <it> --plan <id>`); a plan the service sends back for it, or a 409 `bad-plan`, is
@@ -4312,7 +4436,7 @@ journey's page and follows it on, and its own wait for Chrome doesn't run
 meanwhile. When someone is at the terminal (stdin
 and stdout are terminals, not `CI`, not `--json`) the command asks right
 there, still following the journey while the question is open: "Mira wants
-to press “Pay” at step 4, which pays. Allow? [y/n]", the plan and "Start
+to: Pay (step 4). Can't be undone: it pays. Allow? [y/n]", the plan and "Start
 it? [y/n]", or, for a sign-in with `remote: true`, to sign in there and
 press Enter, which sends `continue` (what was typed is dropped). A sign-in
 still standing 10 seconds after is asked again. Answered elsewhere, or gone,
@@ -4324,7 +4448,14 @@ waits for and the command that answers it; `--json` puts `needs` in the
 object and that line on stderr. A sign-in without `remote`, or a last read
 whose `chrome.grants` is false, is an extension too old to take answers from
 here: no command is offered, the line gives the Chrome Web Store link to
-update it, and a person at the terminal is not asked, only told once. Only
+update it, and a person at the terminal is not asked, only told once.
+When the need carries a deadline, the lines end with the time left, and a
+person at the terminal sees it above the prompt: "About 4 minutes left to
+answer." ("to sign in" for a sign-in; "Less than a minute" under one),
+counted from the earlier of `needs.until` (when the question or the held
+plan ends) and `needs.journeyUntil` (when the journey's whole time spent
+waiting on the person runs out). A service that sends neither gets no such
+line. Only
 a Yes or No with no `q` sends the person to the side panel; no line sends
 them to a Chrome notification.
 
@@ -4348,8 +4479,12 @@ before anything opens. A journey that failed
 `no-browser` with `why` prints why Chrome never took it in place of the
 general line: `no-extension` the install steps with the link,
 `extension-offline` that the extension didn't check in, with the fix for
-Chrome closed, the extension off or removed, and another account, `site-not-allowed` the update
-link, `not-picked-up` that Chrome had it but didn't begin it. The service
+Chrome closed, the extension off or removed, and another account,
+`extension-outdated` (Chrome asked about the site the start had already
+allowed) the update link, `site-unanswered` (Chrome asked about a site the
+start hadn't allowed, and nobody answered) to run it again and answer in
+Chrome, `not-picked-up` that Chrome had it but didn't begin it. An older
+service's `site-not-allowed` reads as `extension-outdated`. The service
 ends a journey a command started that Chrome hasn't taken within five
 minutes (`failed`, `no-browser`, with `why`, exit 1). The command's own
 wait is five and a half minutes, so that ending comes first; when its own
@@ -4373,6 +4508,13 @@ mode prints once that Chrome is still busy and the journey starts when it is
 free (nothing with `--json`). Without `allowed` the command's own wait runs
 as above, whatever `chrome` says.
 
+While a journey waits for Chrome to begin it, the service may send
+`chromeUntil`, when it ends if Chrome hasn't (an ISO time). The start's
+lines and `journeys status` then say the time left from it ("About 4
+minutes left for Chrome to begin it."; "Less than a minute" under one), and
+`--json` (with `--detach`, or from `status`) carries `chromeUntil` as sent.
+None is said once it is past, or from a service that sends none.
+
 `--pr`: a start refused `no-preview` is asked again (after 2 s, then
 doubling to every 15 s) for up to 3 minutes, with progress on stderr; a
 retry starts only with at least 5 seconds left and never runs past the 3
@@ -4381,6 +4523,16 @@ it is.
 
 The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
 the app is `--app <key>`, else `main`. `status` and `stop` need neither.
+With neither a repository nor `--app`, a start and `journeys personas` are the
+person's own space, as MCP has it: the start sends no `repo` and no `app`, and
+the personas read sends no query. That space takes a goal at a `--url` in
+Chrome; a saved journey, `--save`, `--pr`, `--cloud`, `--app` and `journeys
+saved` still need a repository and refuse `bad-usage` before any request. A
+`bad-request` answer to an own-space call reads as that same line, since a
+service that can't reach the space reads the call as malformed. `not-pro` there
+says the space comes with Pro and names `--repo` for a Team plan. A `no-app`
+refusal's `apps` keys are read: with `--app` left out and one key, the call is
+made again with it; otherwise the line lists the keys (`error: "no-app"`).
 
 Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
 failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
@@ -4399,10 +4551,10 @@ sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
 refused?, ...}]`); then every other field of the status answer under its own
 name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer
 service adds reaches a script without a new CLI); `{id, state, device, page}`
-for `--detach` (with `needs` and `chrome` when sent); `{id, state, steps,
+for `--detach` (with `needs`, `chrome` and `chromeUntil` when sent); `{id, state, steps,
 issues, transcript, device, page, needs?, chrome?}` for a journey still
 going or waiting on the person; `{state: "needs_confirm", plan}` for a plan
-that waits for a yes; the service's answer as sent for `journeys answer`; `{journeys: [...]}` for several devices; the service's
+that waits for a yes; the service's answer as sent for `journeys answer`; `{id, step, file}` for `journeys still`; `{journeys: [...]}` for several devices; the service's
 answer as sent for `journeys list` (several pages read on: `{journeys,
 older?}`); `{shared}` for a share link;
 `{error, device?, id?}` for anything that stopped the command, where `error`
@@ -4410,7 +4562,12 @@ is the service's refusal code or one of `bad-usage`, `not-signed-in`,
 `timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`,
 `not-built` (the service has no list, link lookup or answer route yet),
 `no-share` (no journey at that link), `nothing-needed`, `declined` (the
-person said no to the plan), `bad-plan`.
+person said no to the plan), `bad-plan`. A refusal the service says more
+about also carries its `why`: `bad-plan` with `expired` (the plan is more
+than 30 minutes old), `other-journey` (made for another goal, address,
+persona, device, repository or app) or `used` (it started a journey
+already). Each prints its own line. With no `why`, or one this version has no
+line for, the code's own line is printed and `--json` carries no `why`.
 
 Sign-in is `impeccable login`. It requests `journeys:start` only when the
 service lists it in `scopes_supported`. The command never starts a sign-in:
@@ -4431,6 +4588,13 @@ Requests, all on the account service with the CLI grant:
 - `GET /cli/v1/personas?repo=<owner/name>&app=<key>` answers `{personas:
   [{slug, name, role, device?}]}`; `app` is required, and the refusals are
   those of `/cli/v1/workflows`.
+- `POST /cli/v1/personas` with `{description, requestId, device?,
+  disability?}` (scope `personas:write`) makes one of the person's own
+  personas and answers `{slug, persona: {name, role, situation?},
+  taken?}`; `taken` is the name of theirs the words gave, when the new one
+  goes by another. `POST /cli/v1/personas/<slug>/remove` answers
+  `{removed}`. Their refusals are `invalid`, `not-found`, `limit`, `quota`,
+  `not-pro`, `no-own-terms` and `not-enabled`; a failed draft is a 502.
 - `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
   device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
   `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.
@@ -4441,7 +4605,8 @@ Requests, all on the account service with the CLI grant:
   plan, question?, q?, step?, ask?, origin?, remote?, plan?, since, until?}`
   (`q`: the service's name for the Yes or No a journey stands on, sent back
   with its answer),
-  `chrome: {connected, seenAt, grants}`, `allowed`, `why`, `verdict`,
+  `chrome: {connected, seenAt, grants}`, `chromeUntil`, `allowed`, `why`,
+  `verdict`, `ending: {outcome, words}`,
   `scores`, `satisfaction`, `wouldReturn`, `moments`; with `?detail=1`, each
   step's `still`, `afterStill` and the replay's other step fields, `map`,
   `viewport`, `notes` and `more`. The start answer may carry `needs`,
@@ -4469,6 +4634,10 @@ Requests, all on the account service with the CLI grant:
   lookup reads `lookup` as a journey's id and answers `no-outing`; the CLI
   then asks for the list, and a bare 404 there makes it `not-built` too.
 - `POST /cli/v1/journeys/<id>/cancel` with `{}` answers `{id, state}`.
+- `POST /cli/v1/journeys/<id>/share` with `{}` answers `{id, link,
+  expiresAt}`; with `{revoke: true}`, `{id, link: null, expiresAt: null}`.
+  A `link` that isn't an http(s) address (or isn't null after `revoke`) is
+  `outdated`.
 - `GET /cli/v1/workflows?repo=&app=` answers `{errands: [...]}`;
   `POST /cli/v1/workflows` saves one for `--save` and answers `{errand}`.
 
@@ -4480,8 +4649,11 @@ them, and an address it can't read not at all), `no-own-terms` (the person's own
 which the line names) and `no-github` (the sign-in has no GitHub access to
 the repository; the line names `impeccable login`) in place of `bad-url`,
 `no-terms`, `bad-request` and `no-access`. A 403 `{error: "not-pro"}` (the account has no
-Impeccable Pro) exits 2 like any refusal, and its line names neither Pro nor
-pricing (see "Pro before it's on sale"). A bare 404 reads as journeys not
+Impeccable Pro) exits 2 like any refusal, and its line says journeys come
+with Impeccable Pro and links the trial on the Plan page of the service
+signed in to (production's for a test or local service). Pro has been on
+sale since 10 Dec 2026; the rest of "Pro before it's on sale" is unchanged
+here. A bare 404 reads as journeys not
 being on. A 5xx or no answer is `unreachable`; while following, five in a row
 end the command. A code this version has no line for keeps the service's
 code in `--json`, a refusal with no code is `unknown`, and an answer whose

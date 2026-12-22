@@ -140,6 +140,65 @@ function tarName(block) {
   return prefix ? `${prefix}/${name}` : name;
 }
 
+function writeTarChecksum(header) {
+  header.fill(0x20, 148, 156);
+  let sum = 0;
+  for (const b of header) sum += b;
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+}
+
+/** Names, Unix modes and sizes of a .tgz's entries, for checks. */
+export function tgzEntries(input) {
+  const tar = zlib.gunzipSync(input);
+  const entries = [];
+  let p = 0;
+  while (p + 512 <= tar.length) {
+    const block = tar.subarray(p, p + 512);
+    if (block.every((b) => b === 0)) break;
+    const size = parseInt(tarField(block, 124, 12).trim() || '0', 8);
+    const mode = parseInt(tarField(block, 100, 8).trim() || '0', 8) & 0o7777;
+    const padded = Math.ceil(size / 512) * 512;
+    entries.push({ name: tarName(block), mode, size });
+    p += 512 + padded;
+  }
+  return entries;
+}
+
+/**
+ * A new .tgz where each regular file `matches(name)` has Unix mode `mode`;
+ * every other header and byte is kept. Returns { tgz, patched }.
+ */
+export function patchTgzMode(input, matches, mode) {
+  const tar = zlib.gunzipSync(input);
+  const modeField = `${(mode & 0o7777).toString(8).padStart(6, '0')} \0`;
+  const out = [];
+  const patched = [];
+  let p = 0;
+  while (p + 512 <= tar.length) {
+    const block = tar.subarray(p, p + 512);
+    if (block.every((b) => b === 0)) {
+      out.push(tar.subarray(p));
+      break;
+    }
+    const size = parseInt(tarField(block, 124, 12).trim() || '0', 8);
+    const padded = Math.ceil(size / 512) * 512;
+    const type = String.fromCharCode(block[156] || 48);
+    const name = tarName(block);
+    if ((type === '0' || type === '\0') && matches(name)) {
+      const header = Buffer.from(block);
+      header.write(modeField, 100, 8, 'ascii');
+      writeTarChecksum(header);
+      out.push(header, tar.subarray(p + 512, p + 512 + padded));
+      patched.push(name);
+    } else {
+      out.push(tar.subarray(p, p + 512 + padded));
+    }
+    p += 512 + padded;
+  }
+  if (!patched.length) throw new Error('no entry matched; nothing to patch');
+  return { tgz: zlib.gzipSync(Buffer.concat(out), { level: 9 }), patched };
+}
+
 /**
  * A new .tgz where each regular file `matches(name)` holds `contents`; every
  * other header and block is kept. Returns { tgz, replaced }.
@@ -163,10 +222,7 @@ export function patchTgz(input, matches, contents) {
     if ((type === '0' || type === '\0') && matches(name)) {
       const header = Buffer.from(block);
       header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
-      header.fill(0x20, 148, 156);
-      let sum = 0;
-      for (const b of header) sum += b;
-      header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+      writeTarChecksum(header);
       const body = Buffer.alloc(Math.ceil(data.length / 512) * 512);
       data.copy(body);
       out.push(header, body);
