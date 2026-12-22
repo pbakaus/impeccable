@@ -641,11 +641,14 @@ pub fn normalize_for_hash(content: &str) -> String {
 }
 
 /// JS: hashSkillFile(filePath)
-pub fn hash_skill_file(path: &str) -> Result<String, String> {
-    let text = util::read_text(path)?;
+pub fn hash_skill_content(text: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(normalize_for_hash(&text).as_bytes());
-    Ok(hex(&hasher.finalize()))
+    hasher.update(normalize_for_hash(text).as_bytes());
+    hex(&hasher.finalize())
+}
+
+pub fn hash_skill_file(path: &str) -> Result<String, String> {
+    Ok(hash_skill_content(&util::read_text(path)?))
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -977,6 +980,25 @@ fn agent_artifact(provider: &str) -> Option<AgentArtifact> {
     }
 }
 
+/// Rebase project-relative `.agents/skills/impeccable/` paths in user-scoped
+/// Codex roles onto `~/.agents/skills/impeccable/` so global installs (including
+/// custom `$CODEX_HOME` directories outside `$HOME`) resolve the global skill's
+/// reference docs and launcher instead of a project-local or `$CODEX_HOME`
+/// sibling path.
+fn render_agent_bytes(provider: &str, scope: Option<Scope>, bytes: Vec<u8>) -> Vec<u8> {
+    if provider != ".agents" || scope != Some(Scope::User) {
+        return bytes;
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => text
+            .replace("../../.agents/skills/impeccable/", ".agents/skills/impeccable/")
+            .replace("~/.agents/skills/impeccable/", ".agents/skills/impeccable/")
+            .replace(".agents/skills/impeccable/", "~/.agents/skills/impeccable/")
+            .into_bytes(),
+        Err(err) => err.into_bytes(),
+    }
+}
+
 /// JS: providerAgentsUpToDate(bundleDir, root, provider, scope): every
 /// bundled agent file exists at its destination with a matching hash.
 fn provider_agents_up_to_date(sys: &Sys, bundle_dir: &str, root: &str, provider: &str, scope: Option<Scope>) -> Result<bool, String> {
@@ -1000,7 +1022,10 @@ fn provider_agents_up_to_date(sys: &Sys, bundle_dir: &str, root: &str, provider:
         if !util::exists(&local_path) {
             return Ok(false);
         }
-        if hash_skill_file(&jsp::join(&[&src_dir, &name]))? != hash_skill_file(&local_path)? {
+        let expected_bytes = render_agent_bytes(provider, scope, util::read_bytes(&jsp::join(&[&src_dir, &name]))?);
+        let expected_text = String::from_utf8(expected_bytes)
+            .map_err(|e| format!("non-UTF-8 bundled agent {name}: {e}"))?;
+        if hash_skill_content(&expected_text) != hash_skill_file(&local_path)? {
             return Ok(false);
         }
     }
@@ -1031,7 +1056,8 @@ pub fn copy_provider_agents(sys: &Sys, bundle_dir: &str, root: &str, providers: 
         };
         util::mkdir_p(&dest_dir)?;
         for name in &agent_files {
-            util::write_bytes(&jsp::join(&[&dest_dir, name]), &util::read_bytes(&jsp::join(&[&src_dir, name]))?)?;
+            let bytes = render_agent_bytes(provider, scope, util::read_bytes(&jsp::join(&[&src_dir, name]))?);
+            util::write_bytes(&jsp::join(&[&dest_dir, name]), &bytes)?;
         }
         let user_dir = (artifact.user_dir)(sys, &sys.home);
         let shadowed: Vec<String> = if artifact.user_shadows_project && scope != Some(Scope::User) {
