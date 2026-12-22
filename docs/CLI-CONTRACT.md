@@ -4407,6 +4407,8 @@ base64url and dots (`<body>.<signature>`, a few thousand characters at
 most). An id of any other shape is `outdated` when the service sends it
 and bad usage when `--plan` gives it. The steps are printed, the risky ones marked
 as unable to be undone. Someone at the terminal is asked "Start it? [y/n]"
+under the time left to answer ("About 29 minutes left to answer.", from
+`plan.until`; no such line from a service that sends none)
 (anything typed before the plan showed is dropped):
 yes sends the same start again with `plan: <id>`; anything else, Ctrl-D
 included, ends with `declined`, exit 2, and nothing runs. Nobody to ask

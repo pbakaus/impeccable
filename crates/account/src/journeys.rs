@@ -1194,6 +1194,9 @@ fn journey(
         }
         // Only a reply typed once the plan shows is its yes.
         approve::forget();
+        if let Some(line) = approve::plan_left_line(&plan, approve::now()) {
+            say.info(io, &line);
+        }
         io.out("Start it? [y/n]: ");
         let _ = io.stdout.flush();
         let reply = approve::next_line(ctrl_c);
