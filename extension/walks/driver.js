@@ -336,7 +336,12 @@ export function fence() {
  * key in it is theirs ({@link feelInput}): a page's timer or autosave stays held. A plain pause holds them as walking does.
  */
 let driver = { by: null, since: 0 };
-export function drivenBy(by) { if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); } }
+export function drivenBy(by) {
+  // The tab was in the person's hands once: it stays theirs when the walk ends (`ownsTab`), whatever the view says by
+  // then. How it first came to them is what the end screen says (`kept`).
+  if (by !== null && walk) walk.handled ??= by;
+  if (by !== driver.by) { driver = { by, since: Date.now() }; restoring = heldMayChange(); }
+}
 /** How long after the person's own press or key, at a sign-in pause, what the tab sends is taken for theirs. */
 export const INPUT_WINDOW_MS = 5000;
 /** When the person last pressed or typed in the tab while it was paused at a sign-in. */
@@ -424,6 +429,8 @@ function shutWrites() {
   if (walk) walk.writesOpen = false;
   restoring = heldMayChange();
 }
+/** A press the person said Yes to was not made (control.js): the writes its Yes opened close with it. */
+export const closeWrites = () => shutWrites();
 /** The person said Yes to a deed, asked when the closes stood at `asked`: its writes go out until the server closes them, or the walk stops walking. */
 export function letWrite(asked) {
   if (walk && asked === writesShut) walk.writesOpen = true;
@@ -530,6 +537,15 @@ export function adoptIn(tab) { adopted = tab; }
  */
 let terminal = null;
 export function watchedFromTerminal(pageTabId) { terminal = typeof pageTabId === 'number' ? pageTabId : null; }
+/**
+ * Whether the walk's tab goes when the walk ends, however it ends (done, Stop, the line dropping, the guard): a journey's
+ * tab it opened for itself, whose result the replay holds. Never the person's own (`adopted`), nor the tab of their own
+ * agent's session (`agent`), nor one the person took over or signed in on at any point: it is in their hands.
+ */
+const ownsTab = (tab) => !tab.adopted && !tab.agent && !tab.handled && driver.by === null;
+
+/** No page can send its tab to an address that is not the web's (`chrome://`, a file): the person did, and is using it. */
+const personOpened = (url, tab) => !stillHome(url, tab.allowed, tab.agent) && webOrigin(url) === null;
 
 /** Whom to ask before a deed or another site (control.js): resolves to `yes`, `no`, or `void` when the walk stopped walking. */
 let asker = async () => 'no';
@@ -737,21 +753,34 @@ function frameEvent(sessionId, method, params) {
   }
 }
 
-/** The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. */
-async function letGo(tab, why) {
+/**
+ * The walk lets go of the tab, whoever ended it. The debugger is already off, or never coming back. `goes`: the walk's
+ * own tab closes too (`ownsTab`, decided before the walk ended, and asked again here).
+ */
+async function letGo(tab, why, goes = false) {
   hush = false;
+  // Taken over while the walk was ending: it is the person's after all.
+  goes &&= ownsTab(tab);
   // However it ended (Cancel on Chrome's debugging bar too: Greptile on this PR), what the persona left typed is said,
-  // unless the tab itself went.
+  // unless the tab itself went. A tab closed here is still said: the page may save it as it unloads.
   if (why === 'target_closed') tab.leftTyped = [];
   else if (!tab.leftTyped) rememberTyped(tab);
+  // A tab the walk opened that stays because the person had it: the end screen says so (control.js).
+  tab.kept = !goes && why !== 'target_closed' && !tab.adopted && !tab.agent ? tab.handled ?? null : null;
   if (tab.grouped) await chrome.tabs.ungroup(tab.tabId).catch(() => undefined);
   for (const hook of hooks.closed) { try { await hook(why, tab); } catch { /* a listener's failure is its own */ } }
+  // Only the tab, and with it the group `open` made for it alone (Chrome drops a group left empty), never the journey's
+  // page. No window comes to the front for it, and the person's tab in front stays in front.
+  // Where it is now is read first: nothing watched it since the walk let go (Greptile on this PR).
+  const at = goes ? await chrome.tabs.get(tab.tabId).catch(() => null) : null;
+  if (at && !personOpened(at.pendingUrl || at.url, tab)) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
 }
 
 /** Ends the walk from in here: the debugger leaves at once, and the other end is told why. */
 export async function endWalk(told, why, { tidy = false } = {}) {
   const tab = walk;
   if (!tab) return;
+  const goes = ownsTab(tab);
   rememberTyped(tab);
   tab.ending = true;
   if (tidy) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
@@ -762,7 +791,7 @@ export async function endWalk(told, why, { tidy = false } = {}) {
   await unhook(tab);
   await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
   say({ ...told, writes: writesOf(tab) });
-  await letGo(tab, why);
+  await letGo(tab, why, goes);
 }
 
 /** A debugger command on the walked tab. Chrome rejects with the protocol's error as JSON text: only its message is kept. */
@@ -2390,36 +2419,117 @@ function submitsAt(at, enter, start) {
 }
 
 /**
+ * The words of the row the control under a press sits in, from the node Chrome hit: its table row, list item or
+ * article, else the widest box around it that holds no other control like it (same tag, same words). A box that does
+ * spans rows, so the row is never read past it; with none below it, which row is meant can't be told: ''. Runs in the
+ * walk's own world.
+ */
+function rowAt(start) {
+  const control = 'a, button, [role="button"], [role="link"], [role="menuitem"], [role="option"], input:not([type="hidden"]), select, textarea, summary, label, [onclick]';
+  const tag = (e) => String(e?.localName ?? e?.tagName ?? '').toLowerCase();
+  const up = (e) => e?.parentElement ?? e?.getRootNode?.()?.host ?? null;
+  // Each piece of text apart: innerText runs "Pothos" and a "Delete" button beside it together into one word.
+  const text = (e) => {
+    if (!e?.childNodes) return String(e?.innerText || e?.textContent || '').replace(/\s+/g, ' ').trim();
+    const parts = [];
+    const take = (n) => { if (parts.length > 400) return; if (n.nodeType === 3) parts.push(n.nodeValue); else if (!['script', 'style', 'template'].includes(tag(n))) for (const c of n.childNodes) take(c); };
+    take(e);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  };
+  const named = (c) => text(c) || c?.getAttribute?.('aria-label') || c?.getAttribute?.('title') || '';
+  let own = start && start.nodeType !== 1 ? up(start) : start;
+  for (let e = own; e; e = up(e)) if (e.closest?.(control) === e) { own = e; break; }
+  const said = text(own);
+  const like = [tag(own), named(own)].join('\u0000');
+  let widest = '';
+  for (let e = up(own), n = 0; e && n < 12 && !['body', 'html'].includes(tag(e)); e = up(e), n++) {
+    if ([...(e.querySelectorAll?.(control) ?? [])].some((c) => c !== own && [tag(c), named(c)].join('\u0000') === like)) break;
+    const row = text(e);
+    if (row.length > 2000) break;
+    if (row === said) continue;
+    if (['tr', 'li', 'article'].includes(tag(e)) || ['row', 'listitem', 'article'].includes(e.getAttribute?.('role'))) return row;
+    widest = row;
+  }
+  return widest;
+}
+
+/**
  * What a free walk asks the person before: the control a click, Enter or Space, or a typed new line would
- * press that sends something, unless the server marked it or has opened writes for a deed its plan approved. Its name, or null.
- * `around` runs the look (the badge hides for it).
+ * press that sends something, unless the server marked it or has opened writes for a deed its plan approved: its name
+ * and its row (`pressedNow`), or null. `around` runs the look (the badge hides for it).
  */
 export async function submitIn(name, req, around = (look) => look()) {
   const tab = walk;
   if (!tab?.free || tab.writesOpen) return null;
-  const clicks = name === 'mouse' && (req.action === 'click' || req.action === 'down');
-  const keys = name === 'keyboard' && ((req.action === 'press' && ['Enter', ' ', 'Space'].includes(req.key)) || (req.action === 'type' && /[\r\n]/.test(String(req.text ?? ''))));
-  if (!clicks && !keys) return null;
-  const at = clicks ? (req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }) : null;
-  const enter = keys && req.key !== ' ' && req.key !== 'Space';
-  // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
-  // One it can't reach from there (in a frame) is asked about.
-  const found = await around(() => (clicks ? clickedControl(tab, at) : inLookout(`(${submitsAt})(null, ${enter})`))).catch(() => null);
-  // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
-  if (!found || found.value === '\u0000unread') return UNREADABLE;
-  return typeof found.value === 'string' && found.value ? found.value : null;
+  const how = pressOf(tab, name, req);
+  if (!how) return null;
+  const press = await pressIn(tab, how.at, how.enter, around);
+  return press.said === null ? null : press;
 }
 
-/** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it. */
+/**
+ * Where a press lands: `at` the point a click (`click`, or `down` where the pointer is) hits, or null for Enter or Space
+ * or a typed new line, which press the control focus is on (`enter` for all but Space). Null for anything else.
+ */
+function pressOf(tab, name, req) {
+  if (name === 'mouse' && (req?.action === 'click' || req?.action === 'down')) return { at: req.action === 'click' ? { x: Number(req.x), y: Number(req.y) } : { x: tab.mouse.x, y: tab.mouse.y }, enter: false };
+  if (name === 'keyboard' && ((req?.action === 'press' && ['Enter', ' ', 'Space'].includes(req.key)) || (req?.action === 'type' && /[\r\n]/.test(String(req.text ?? ''))))) return { at: null, enter: req.key !== ' ' && req.key !== 'Space' };
+  return null;
+}
+
+/**
+ * What a click, Enter or Space, or a typed new line would press now, whether or not it sends, read as `submitIn` reads
+ * it: `{ said, row, node }`, `said` its name, null when it sends nothing, or UNREADABLE. Read when a press is asked
+ * about and again right before a Yes presses it (control.js): a row that changed meanwhile is not pressed. Null for
+ * anything else.
+ */
+export async function pressedNow(name, req, around = (look) => look()) {
+  const tab = walk;
+  const how = tab ? pressOf(tab, name, req) : null;
+  return how ? pressIn(tab, how.at, how.enter, around) : null;
+}
+
+/** A press at `at`, or a key's at the focus (`at` null), read: `{ said, row, node }`, `node` the one pressed. */
+async function pressIn(tab, at, enter, around) {
+  // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
+  // A key: from the deepest node focus is on. One it can't reach from there (in a frame) is asked about.
+  const found = await around(() => (at ? clickedControl(tab, at) : focusedControl(tab, enter))).catch(() => null);
+  // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
+  if (!found || found.value === '\u0000unread') return { said: UNREADABLE, row: '', node: found?.node };
+  return { said: typeof found.value === 'string' && found.value ? found.value : null, row: typeof found.row === 'string' ? found.row : '', node: found.node };
+}
+
+/** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it, with its row (`rowAt`). */
 async function clickedControl(tab, at) {
   const hit = await nodeAt(at.x, at.y);
   await inLookout('0');
   const { object } = await cmd('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: tab.lookout.context });
+  return controlOf(object.objectId, hit.backendNodeId, '{ x: 0, y: 0 }, false');
+}
+
+/** `submitsAt` on the deepest node focus is on (`DEEPEST_FOCUS`), as the walk's own world sees it, with its row. */
+async function focusedControl(tab, enter) {
+  await inLookout('0');
+  const { result } = await cmd('Runtime.evaluate', { expression: DEEPEST_FOCUS, contextId: tab.lookout.context, returnByValue: false });
+  // Focus on nothing presses nothing.
+  if (!result?.objectId) return result?.subtype === 'null' ? { value: null, row: '' } : null;
+  let node;
   try {
-    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function () { return (${submitsAt})({ x: 0, y: 0 }, false, this); }`, returnByValue: true });
-    return exceptionDetails ? null : { value: result?.value };
+    ({ node } = await cmd('DOM.describeNode', { objectId: result.objectId }));
+  } catch (err) {
+    await cmd('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
+    throw err;
+  }
+  return controlOf(result.objectId, node?.backendNodeId, `null, ${enter === true}`);
+}
+
+/** `submitsAt(args, this)` and `rowAt(this)` on the node `objectId` holds, released after: `{ value, row, node }`. */
+async function controlOf(objectId, node, args) {
+  try {
+    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId, functionDeclaration: `function () { return { said: (${submitsAt})(${args}, this), row: (() => { try { return (${rowAt})(this); } catch { return ''; } })() }; }`, returnByValue: true });
+    return exceptionDetails ? null : { value: result?.value?.said, row: result?.value?.row, node };
   } finally {
-    await cmd('Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined);
+    await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
   }
 }
 
@@ -2522,6 +2632,13 @@ async function hitIn(to, at, x, y, originOf, path) {
 /** The widest scrollbar a frame's layout viewport leaves out of its box, in CSS pixels. */
 const SCROLLBAR_PX = 20;
 
+/** The deepest element focus is on, through open shadow roots and same-origin frames, as far as a page script can see (cross-model read). */
+const DEEPEST_FOCUS = `(() => { let el = document.activeElement; for (;;) {
+      if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      const tag = String(el?.localName ?? '').toLowerCase();
+      if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement) { el = inner.activeElement; continue; } }
+      return el; } })()`;
+
 /**
  * Whether a key would go somewhere the walk can't see: the deepest element focus is on (through open shadow roots) holds
  * a closed shadow root, whose inside no page script can read (a card field, a frame), or is a frame not on the walk's
@@ -2532,13 +2649,7 @@ async function focusHidden() {
   let objectId = null;
   try {
     await inLookout('0');
-    // Through open shadow roots and same-origin frames, as far as a page script can see (cross-model read).
-    const deepest = `(() => { let el = document.activeElement; for (;;) {
-      if (el && el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
-      const tag = String(el?.localName ?? '').toLowerCase();
-      if (['iframe', 'frame', 'object', 'embed'].includes(tag)) { let inner = null; try { inner = el.contentDocument; } catch { inner = null; } if (inner && inner.activeElement) { el = inner.activeElement; continue; } }
-      return el; } })()`;
-    ({ result: { objectId } } = await cmd('Runtime.evaluate', { expression: deepest, contextId: tab.lookout.context, returnByValue: false }));
+    ({ result: { objectId } } = await cmd('Runtime.evaluate', { expression: DEEPEST_FOCUS, contextId: tab.lookout.context, returnByValue: false }));
     if (!objectId) return false;
     const { node } = await cmd('DOM.describeNode', { objectId, depth: 1, pierce: true });
     if ((node.shadowRoots ?? []).some((root) => root.shadowRootType === 'closed')) return true;
@@ -2664,6 +2775,7 @@ function noteDocument(tab, { type, frame }) {
 /** Fails closed: a walked tab seen off its site is no longer walked. The guard holds every request, so this is the net under it. */
 function escaped(url) {
   if (!walk || stillHome(url, walk.allowed, walk.agent) || (heldAtSignIn && isSignInPage(url))) return;
+  if (personOpened(url, walk)) walk.handled ??= 'address';
   void endWalk({ event: 'stopped', by: 'guard', url: redactWalkUrl(String(url)).slice(0, 500) }, 'left-site');
 }
 
@@ -4532,10 +4644,11 @@ export const ops = {
     return {};
   },
 
-  // The debugger leaves; the tab stays as the walk left it.
+  // The debugger leaves; the tab stays as the walk left it, unless the walk opened it for itself (`ownsTab`).
   async close() {
     stopOpening();
     const tab = walk;
+    const goes = tab ? ownsTab(tab) : false;
     if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
@@ -4546,8 +4659,7 @@ export const ops = {
       await unsize(tab);
       await unhook(tab);
       await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
-      await letGo(tab, 'closed');
-      if (terminal !== null && !tab.adopted) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
+      await letGo(tab, 'closed', goes);
     }
     return tab ? { writes: writesOf(tab) } : {};
   },

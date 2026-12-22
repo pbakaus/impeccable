@@ -102,6 +102,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
     }
+    crate::engine_cleanup::note_engine_change(io, verb);
     crate::engine_cleanup::consolidate_once(io, verb, rest);
     if verb == "context" {
         if let Err(message) = impeccable_context::taste::explicit_focus(rest) {
@@ -143,12 +144,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             0
         }
         "--version" | "-v" => {
-            // The installed skill's version, the number `npx impeccable update` moves;
-            // the npm shim answers --version itself, so this reaches direct runs only.
-            let cwd = io.cwd.to_string_lossy().into_owned();
-            let version = impeccable_context::context_cli::installed_skill_version(&io.env, &cwd)
-                .unwrap_or_else(|| format!("{VERSION}+engine"));
-            io.out(&format!("{version}\n"));
+            // The same line the npm shim prints: the release, then this engine. The
+            // release is the shim's, else the installed skill's; without either it
+            // is left out rather than guessed.
+            let release = crate::loop_connect::cli_version(io).map(|v| format!(" {v}")).unwrap_or_default();
+            io.out(&format!("impeccable{release} (engine {VERSION})\n"));
             0
         }
         // Launcher handshake: a cheap discriminator so the launchers can tell
@@ -254,11 +254,17 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             let clean_agents = !crate::install_sign_in::own_home(&io.env) && !impeccable_account::other_sign_in_recorded(io);
             let code = impeccable_account::run_logout(rest, io);
             // How we build needs a sign-in: session hooks go with it (Claude keeps its hook while Loop is connected).
-            if code == 0 && rest.is_empty() && clean_agents {
-                crate::claude_session::remove_unused(io);
-                crate::codex_session::remove(io);
+            // Also after a sign-out that failed to clear the stored sign-in: the person asked to leave, and the
+            // files are cleaned the same either way. Bad arguments (a non-empty `rest`) clean nothing.
+            if rest.is_empty() && clean_agents {
+                let mut failed = crate::claude_session::remove_unused(io);
+                failed.extend(crate::codex_session::remove(io));
                 // And the lines Impeccable put in the agents' rule files.
-                let (changed, failed) = crate::switch_sync::strip_on_logout(io);
+                let (changed, stripped_failed) = crate::switch_sync::strip_on_logout(io);
+                failed.extend(stripped_failed);
+                // Each lock that was held says so once.
+                let mut seen = Vec::new();
+                failed.retain(|f| { let new = !seen.contains(f); if new { seen.push(f.clone()); } new });
                 let home = std::path::PathBuf::from(impeccable_context::util::homedir(&io.env));
                 let shown = |p: &std::path::Path| match p.strip_prefix(&home) {
                     Ok(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),

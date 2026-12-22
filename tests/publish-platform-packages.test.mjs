@@ -8,10 +8,12 @@ import { createHash } from 'node:crypto';
 import {
   stampTemplate,
   stagePackage,
+  packPackage,
   fetchVerifiedBinary,
   isPublished,
   packageName,
 } from '../scripts/publish-platform-packages.mjs';
+import { tgzEntries } from '../scripts/lib/archive-patch.mjs';
 import { ENGINE_TARGETS, binaryName } from '../scripts/fetch-engine.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -55,6 +57,38 @@ describe('platform package templates', () => {
         assert.equal(fs.readFileSync(bin, 'utf-8'), `binary for ${target}`);
         if (process.platform !== 'win32') assert.equal(fs.statSync(bin).mode & 0o111, 0o111, 'binary is executable');
         assert.equal(fs.readFileSync(path.join(dir, 'LICENSE'), 'utf-8'), 'LICENSE TEXT');
+      }
+    } finally {
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it('packs Unix platform tarballs with 0755 on bin/impeccable even if staged as 0644 (Windows NTFS)', () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'ipp-pack-'));
+    try {
+      for (const target of ['darwin-arm64', 'linux-x64', 'windows-x64']) {
+        const dir = stagePackage({
+          target,
+          version: VERSION,
+          binary: Buffer.from(`binary for ${target}`),
+          template: template(target),
+          license: Buffer.from('LICENSE TEXT'),
+          outDir: out,
+        });
+        // Simulate Windows, where fs.chmodSync(bin, 0o755) cannot set Unix exec bits.
+        if (process.platform !== 'win32') {
+          fs.chmodSync(path.join(dir, 'bin', binaryName(target)), 0o644);
+        }
+        const tgzPath = packPackage(dir, { target });
+        const entries = Object.fromEntries(tgzEntries(fs.readFileSync(tgzPath)).map((e) => [e.name, e]));
+        const binEntry = entries[`package/bin/${binaryName(target)}`];
+        assert.ok(binEntry, `${target}: bin entry present in tarball`);
+        assert.equal(binEntry.size, Buffer.byteLength(`binary for ${target}`));
+        if (!target.startsWith('windows-')) {
+          assert.equal(binEntry.mode & 0o777, 0o755, `${target}: tarball bin entry must be 0755`);
+        }
+        assert.ok(entries['package/package.json'], `${target}: package.json present`);
+        assert.ok(entries['package/LICENSE'], `${target}: LICENSE present`);
       }
     } finally {
       fs.rmSync(out, { recursive: true, force: true });

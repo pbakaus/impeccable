@@ -30,7 +30,7 @@ pub mod setup_status;
 mod sign_in_offer;
 pub use sign_in_offer::{offered_for as sign_in_offered_for, run_refresh as run_sign_in_offer_refresh, sign_in_offered, sign_in_offered_at_boot, sign_in_offered_cached, NEVER_OFFER_SIGN_IN};
 mod next_step;
-pub use next_step::{cli_prefix, command as cli_command, login_command};
+pub use next_step::{cli_prefix, command as cli_command, login_command, login_command_here, SIGNED_OUT};
 mod stale_grant;
 pub mod store;
 pub mod switches;
@@ -655,18 +655,30 @@ fn already_signed_in_inner(io: &mut Io, unless_stale: bool) -> Option<()> {
 fn report_entitlement(io: &mut Io, e: &Result<Entitlement, SessionError>) {
     match e {
         Ok(Entitlement { pro: true, .. }) => io.err("Pro rules: included.\n"),
-        // Pro isn't on sale yet: an account without it hears nothing about it (Paul, 17 Nov).
-        Ok(_) => {}
+        // Pro is on sale (10 Dec 2026): an account without it hears where its trial starts.
+        Ok(_) => io.err(&not_pro_line(&io.env)),
         Err(e) => io.err(&format!("Couldn't check Pro access: {e}.\n")),
     }
+}
+
+/// What `login` and `whoami` tell an account without Pro: the trial, on the Plan page of
+/// the service signed in to (production's for a test or local service).
+fn not_pro_line(env: &HashMap<String, String>) -> String {
+    let home = Account::from_env(env).ok().and_then(|a| a.home_url()).unwrap_or("https://app.impeccable.style/app");
+    format!("This account doesn't include Pro. Start your 14-day trial at {home}/-/account?tab=plan\n")
 }
 
 /// `Plan: Pro. Everything in Free, plus:` and one line per item, with
 /// announced items marked `(soon)` as the catalog's own markdown does.
 fn plan_lines(p: &plans::Plan) -> String {
+    format!("Plan: {}. {}", p.name, plan_items(p))
+}
+
+/// `Everything in Free, plus:` (or `Includes:`) and one line per item.
+fn plan_items(p: &plans::Plan) -> String {
     let mut out = match &p.builds {
-        Some(b) => format!("Plan: {}. Everything in {b}, plus:\n", p.name),
-        None => format!("Plan: {}. Includes:\n", p.name),
+        Some(b) => format!("Everything in {b}, plus:\n"),
+        None => "Includes:\n".to_string(),
     };
     for item in &p.adds {
         let soon = if item.soon { " (soon)" } else { "" };
@@ -725,16 +737,21 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
                     ),
                 });
                 io.out(&format!("{v}\n"));
-                return 1;
+                return next_step::SIGNED_OUT;
             }
             Err(e) => Err(e),
         }
     } else {
         Session::load(&account)
     };
+    // The setup read `status` draws from, in the same session: whoami names the person and
+    // the plan from it, so the two commands agree. A service without it keeps the old lines.
+    let mut setup = None;
     let result = load.and_then(|mut s| {
         login = Some(s.state.login);
-        session::entitlement(&mut s)
+        let e = session::entitlement(&mut s)?;
+        setup = setup_status::read_in(&mut s, io);
+        Ok(e)
     });
     // An explicit answer applies at once, to the sign-in it was about: "not
     // entitled" ends the offline grace, "entitled" lifts an earlier "no".
@@ -742,9 +759,13 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
         pro::settle(&account, login, e.pro);
     }
     // What the plan includes, from the public catalog; optional.
+    let tier = setup.as_ref().map(|v| v["plan"]["tier"].as_str().filter(|t| *t != "free" && plans::known(t)));
     let plan = result.as_ref().ok().and_then(|e| {
         // No plan named and no Pro: there is no free account to describe (REN-3034).
-        let id = e.plan.as_deref().or(e.pro.then_some("pro"))?;
+        let id = match tier {
+            Some(tier) => tier?,
+            None => e.plan.as_deref().or(e.pro.then_some("pro"))?,
+        };
         plans::fetch(&account, id)
     });
     if json {
@@ -776,33 +797,43 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
             }
         }
         io.out(&format!("{v}\n"));
-        return if matches!(result, Ok(_)) { 0 } else { 1 };
+        return match &result {
+            Ok(_) => 0,
+            Err(SessionError::NotSignedIn | SessionError::Expired | SessionError::KeychainMigrationRefused(_)) => {
+                next_step::SIGNED_OUT
+            }
+            Err(_) => 1,
+        };
     }
     match result {
         Ok(e) => {
-            io.out(&format!("Signed in to {}.\n", account.display_name()));
-            match &plan {
-                Some(p) => io.out(&plan_lines(p)),
-                None if e.pro => io.out("Pro rules: included.\n"),
-                None => {}
+            io.out(&setup_status::signed_in_line(&account, setup.as_ref()));
+            // `status`'s own plan line, then what the plan includes. The trial line only when
+            // no plan is named, so a paid plan whose Pro answer says no never reads as both.
+            match (setup.as_ref().and_then(setup_status::plan_line), &plan) {
+                (Some(line), Some(p)) => io.out(&format!("{line}{}", plan_items(p))),
+                (Some(line), None) => io.out(&line),
+                (None, Some(p)) => io.out(&plan_lines(p)),
+                (None, None) if e.pro => io.out("Pro rules: included.\n"),
+                (None, None) => io.out(&not_pro_line(&io.env)),
             }
             0
         }
         Err(SessionError::NotSignedIn) if Store::new(&account).keychain_unread() => {
             io.err(&format!("Not signed in. {}\n", store::KEYCHAIN_UNREAD));
-            1
+            next_step::SIGNED_OUT
         }
         Err(SessionError::NotSignedIn) => {
             io.err(&format!("Not signed in. {}\n", next_step::run_login(&io.env)));
-            1
+            next_step::SIGNED_OUT
         }
         Err(SessionError::Expired) => {
             io.err(&format!("Your sign-in expired. {}\n", next_step::run_login(&io.env)));
-            1
+            next_step::SIGNED_OUT
         }
         Err(SessionError::KeychainMigrationRefused(msg)) => {
             io.err(&format!("{msg}\n"));
-            1
+            next_step::SIGNED_OUT
         }
         Err(e) => {
             io.err(&format!(
@@ -1068,7 +1099,7 @@ mod plain_run_tests {
         assert!(already_signed_in(&mut io4, false));
         let err = String::from_utf8(cap4.stderr.borrow().clone()).unwrap();
         assert!(err.contains("Already signed in"), "{err}");
-        assert!(err.contains("npx impeccable login --force"), "{err}");
+        assert!(err.contains("npx impeccable@latest login --force"), "{err}");
         let _ = std::fs::remove_dir_all(&account.home);
     }
 

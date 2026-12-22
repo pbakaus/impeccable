@@ -265,7 +265,7 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
   });
 
   it('answers --version and -v from its own package.json without touching a binary', async () => {
-    const expected = JSON.parse(fs.readFileSync(PKG_PATH, 'utf-8')).version;
+    const expected = `impeccable ${JSON.parse(fs.readFileSync(PKG_PATH, 'utf-8')).version} (engine ${VERSION})`;
     for (const args of [['--version'], ['-v'], ['--version', 'extra']]) {
       const flag = args.join(' ');
       const res = await runShim(args);
@@ -275,9 +275,8 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     }
   });
 
-  it('names itself npx impeccable@<its version> when the package publishes to the beta tag, npx impeccable otherwise', async () => {
-    const version = JSON.parse(fs.readFileSync(PKG_PATH, 'utf8')).version;
-    for (const [publishConfig, want] of [[{ tag: 'beta' }, `npx impeccable@${version}`], [undefined, 'npx impeccable']]) {
+  it('names itself npx impeccable@latest, never a version, on the beta tag or not', async () => {
+    for (const publishConfig of [{ tag: 'beta' }, undefined]) {
       const { dir, shim } = stageShim();
       const pkgFile = path.join(dir, 'package.json');
       const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
@@ -290,7 +289,7 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
       delete env.IMPECCABLE_SELF;
       const res = await run(shim, ['x'], env);
       assert.equal(res.status, 0, res.stderr);
-      assert.equal(res.stdout.trim(), `self=${want}`);
+      assert.equal(res.stdout.trim(), 'self=npx impeccable@latest');
     }
   });
 
@@ -423,5 +422,49 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     const cached = path.join(dir, 'bin', VERSION, 'impeccable');
     assert.deepEqual(fs.readFileSync(cached), PAYLOAD);
     assert.equal(fs.readFileSync(`${cached}.verified`, 'utf8'), `${DIGEST} ${PAYLOAD.length}\n`);
+  });
+
+  it('repairs a non-executable 0644 platform package binary in place without downloading', async () => {
+    const { dir, shim } = stageShim();
+    const pkgDir = path.join(dir, 'node_modules', PLATFORM_PKG);
+    fs.mkdirSync(path.join(pkgDir, 'bin'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      `${JSON.stringify({ name: PLATFORM_PKG, version: VERSION }, null, 2)}\n`,
+    );
+    const binPath = path.join(pkgDir, 'bin', 'impeccable');
+    fs.writeFileSync(binPath, '#!/bin/sh\necho "repaired-platform-package $*"\n', { mode: 0o644 });
+    const env = { ...process.env, IMPECCABLE_HOME: dir, IMPECCABLE_DOWNLOAD_BASE: base };
+    delete env.IMPECCABLE_BIN;
+    const res = await run(shim, ['hi'], env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /repaired-platform-package hi/);
+    assert.equal(fs.statSync(binPath).mode & 0o111, 0o111, 'platform binary repaired to executable');
+    assert.deepEqual(requests, []);
+  });
+
+  it('falls back to the verified 0755 user cache when a 0644 platform binary cannot be chmodded', async () => {
+    const { dir, shim } = stageShim();
+    const pkgDir = path.join(dir, 'node_modules', PLATFORM_PKG);
+    fs.mkdirSync(path.join(pkgDir, 'bin'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      `${JSON.stringify({ name: PLATFORM_PKG, version: VERSION }, null, 2)}\n`,
+    );
+    const binPath = path.join(pkgDir, 'bin', 'impeccable');
+    fs.writeFileSync(binPath, PAYLOAD, { mode: 0o644 });
+    const mock = "import fs from 'node:fs'; fs.chmodSync = () => { const e = new Error('EROFS'); e.code = 'EROFS'; throw e; };";
+    const env = {
+      ...process.env,
+      IMPECCABLE_HOME: dir,
+      IMPECCABLE_DOWNLOAD_BASE: base,
+      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(mock)}`,
+    };
+    delete env.IMPECCABLE_BIN;
+    const res = await run(shim, ['hi'], env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /fake-engine hi/);
+    assert.deepEqual(requests, [], 'cache seeded from package without network');
+    assert.equal(fs.statSync(path.join(dir, 'bin', VERSION, 'impeccable')).mode & 0o111, 0o111);
   });
 });
