@@ -564,23 +564,25 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     },
 
     /**
-     * History: the person's own journeys, newest first, `[{ id, task, persona: { name, face? }, at, outcome, ending, issues, repo, url }]`,
+     * History: the person's own journeys, newest first, `[{ id, task, persona: { name, face? }, at, outcome, ending, issues, repo, url, reviewIncomplete }]`,
      * or null. A row opens its `url`, so only one of our app's outing pages (walks/handoff.js) is kept. `repo`: the
-     * `owner/name` it ran on, as the terminal's list names it; null for one on the person's own site.
+     * `owner/name` it ran on, as the terminal's list names it; null for one on the person's own site. `reviewIncomplete`:
+     * its review didn't finish, so `issues` is the walk's own count. `id`: that one journey alone (the end screen's re-read).
      */
-    async journeys() {
+    async journeys({ id } = {}) {
       const at = issuer();
-      const list = await read(at, '/journeys');
+      const list = await read(at, typeof id === 'string' && id ? `/journeys?id=${encodeURIComponent(id)}` : '/journeys');
       const rows = rowsOf(list, 'journeys', (j) => typeof j?.id === 'string' && typeof j.task === 'string' && typeof j.persona?.name === 'string'
         && Number.isFinite(j.at) && OUTCOMES.includes(j.outcome) && typeof j.url === 'string' && isOutingPage(j.url))?.slice(0, 100);
       if (!rows) return null;
       // One fetch per face, however many of the person's journeys it walked.
       const faces = new Map();
       const faceFor = (face) => { if (!faces.has(face?.src)) faces.set(face?.src, faceOf(at, face)); return faces.get(face?.src); };
-      const drawn = await Promise.all(rows.map((j) => faceFor(j.persona.face)));
+      // The end screen's re-read draws no face.
+      const drawn = await Promise.all(rows.map((j) => (id ? null : faceFor(j.persona.face))));
       return rows.map((j, i) => ({ id: j.id, task: j.task.slice(0, 2000), persona: { name: j.persona.name.slice(0, 120), ...(drawn[i] ? { face: drawn[i] } : {}) },
         at: j.at, outcome: j.outcome, ending: ENDINGS.includes(j.ending?.outcome) ? j.ending.outcome : null, issues: Number.isInteger(j.issues) && j.issues > 0 ? j.issues : 0,
-        repo: typeof j.repo === 'string' && REPO.test(j.repo) ? j.repo : null, url: j.url }));
+        repo: typeof j.repo === 'string' && REPO.test(j.repo) ? j.repo : null, url: j.url, reviewIncomplete: j.reviewIncomplete === true }));
     },
 
     /** The person's apps, `[{ workspace, repo, app, name }]`, or null. */

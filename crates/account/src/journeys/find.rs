@@ -132,7 +132,13 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
             .as_u64()
             .filter(|n| *n > 0)
             .map_or(String::new(), |n| format!(" · {}", super::plural(n, "issue")));
-        say.out(io, &format!("  {}  {}  {who} · {how}{count}", say.bold(&id), say.dim(&when)));
+        // Its review didn't finish, so the count is the walk's own: said as History and agents say it.
+        let unfinished = if j["reviewIncomplete"] == true {
+            " · review didn't finish"
+        } else {
+            ""
+        };
+        say.out(io, &format!("  {}  {}  {who} · {how}{count}{unfinished}", say.bold(&id), say.dim(&when)));
         if !task.is_empty() {
             say.out(io, &format!("      {task}"));
         }

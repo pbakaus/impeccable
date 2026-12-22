@@ -387,6 +387,8 @@ pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: O
     // The review lands a little after the end: until then the list may be short.
     if raw["reviewing"] == true {
         say.out(io, "The review is still running, so more may turn up. Read it again in a minute.");
+    } else if raw["reviewIncomplete"] == true {
+        say.out(io, "The review didn't finish, so this counts only what the walk found.");
     }
 }
 

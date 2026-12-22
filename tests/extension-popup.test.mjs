@@ -358,7 +358,7 @@ const { STUBS } = await import('../extension/walks/panel/stub.js');
 await import('../extension/shared/findings-report.js'); // panel.html loads it first
 let panels = 0;
 // `status` left out is a server that says no to sign-in: an answer that decides nothing is asked again on a timer.
-async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, heat = { ok: false, why: 'unset' }, animates = false } = {}) {
+async function sidePanel({ view, status = { ok: true, available: false }, signIn = { ok: false }, firstRunSeen = true, root = SOURCE, tab = 1, personas = [], apps = { ok: false }, cast = [], plan = { ok: false }, walk = { ok: true }, create = { ok: false }, remove = { ok: true }, journeys = { ok: false }, handoff, control = {}, mic = null, appForSite, hold = {}, connected, search = '', url = 'https://tidy.example/', align = { ok: false, why: 'unset' }, views = { ok: false, why: 'unset' }, check = { ok: false, why: 'unset' }, focusCheck = { ok: false, why: 'unset' }, heat = { ok: false, why: 'unset' }, animates = false } = {}) {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, style: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(value); },
@@ -400,7 +400,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
   const opened = [];
   const ports = [];
   const local = { firstRunSeen, appForSite };
-  const session = { view, connected };
+  const session = { view, connected, handoff };
   const changed = [];
   const activated = [];
   const updated = [];
@@ -474,6 +474,35 @@ test('the side panel shows a finished walk on its own tab alone, with one button
   const back = await sidePanel({ view: ended, status: signedIn, tab: 7 });
   await back.press('back');
   assert.deepEqual([back.body.dataset.screen, back.opened], ['home', []], 'Back in the top row goes home and opens nothing');
+});
+
+// Catches the end keeping the walk's own count after its review settled another: the server tells the panel nothing after
+// `finish`, so the end reads its journey's row again by id while the review runs, and stops once it settles or is left.
+test('the end screen says the count and ending its review settled, read again by the journey’s id', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { reduce } = await import('../extension/walks/view.js');
+  const { COPY } = await import('../extension/walks/panel/copy.js');
+  const issues = [{ step: 5, page: '/edit.html', what: 'Not saved' }, { step: 8, page: '/', what: 'Gone at once' }];
+  const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome: { finished: true, issues, ending: { outcome: 'friction' } }, replayUrl: 'https://impeccable.reviews/app/tidy/outings/o-1' }].reduce(reduce, STUBS.waiting);
+  const row = { id: 'o-1', task: 'Add a to-do', persona: { name: 'Mira' }, at: 1, url: 'https://impeccable.reviews/app/tidy/outings/o-1', repo: null };
+  const reads = [{ ...row, outcome: 'running', issues: 2, ending: null }, { ...row, outcome: 'done', issues: 0, ending: 'through' }];
+  const h = await sidePanel({ view: ended, status: signedIn, tab: 7, handoff: { outing: 'o-1' }, journeys: { ok: true, get journeys() { return [reads.length > 1 ? reads.shift() : reads[0]]; } } });
+  const said = () => [h.app.querySelector('[data-act="results"]').attributes['data-issues'], h.app.querySelector('[role="status"]').textContent];
+  const wait = async (ms) => { t.mock.timers.tick(ms); for (let n = 0; n < 5; n += 1) await tick(); };
+  const asked = () => h.sent.filter((m) => m.account === 'journeys').map((m) => m.id);
+  assert.deepEqual(said(), ['2', COPY.end.friction('Robert')]);
+  await wait(3000);
+  assert.deepEqual([said(), asked()], [['2', COPY.end.friction('Robert')], ['o-1']], 'still on the way: as the walk left it');
+  await wait(10_000);
+  assert.deepEqual([said(), asked()], [['0', COPY.end.through('Robert')], ['o-1', 'o-1']], 'settled: its count and ending, in place');
+  await wait(600_000);
+  assert.equal(asked().length, 2, 'asked no more once settled');
+  // Left (the results opened): asked no more, and a new walk starts from its own count.
+  const left = await sidePanel({ view: ended, status: signedIn, tab: 7, handoff: { outing: 'o-1' }, journeys: { ok: true, journeys: [{ ...row, outcome: 'running', issues: 2, ending: null }] } });
+  await left.press('results');
+  t.mock.timers.tick(600_000);
+  for (let n = 0; n < 5; n += 1) await tick();
+  assert.deepEqual(left.sent.filter((m) => m.account === 'journeys').length, 0);
 });
 
 // Catches the panel counting why a journey stopped partway as one of its issues, where the terminal counts only the rest.
@@ -1310,13 +1339,15 @@ test('the side panel’s History opens from the top row, a row opens its journey
 // Catches History working out how a journey ended on its own when the server says it: a No read as its issues.
 test('History says how a journey ended by the server’s ending when it sends one', async () => {
   const { HISTORY } = await import('../extension/walks/panel/stub.js');
-  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], journeys: { ok: true, journeys: [{ ...HISTORY[0], outcome: 'issues', issues: 1, ending: 'said-no', repo: 'acme/web' }, { ...HISTORY[0], outcome: 'issues', issues: 1, ending: null, repo: null }] } });
+  const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas: [{ name: 'Mira', role: '', slug: 'mira' }], journeys: { ok: true, journeys: [{ ...HISTORY[0], outcome: 'issues', issues: 1, ending: 'said-no', repo: 'acme/web', reviewIncomplete: true }, { ...HISTORY[0], outcome: 'issues', issues: 1, ending: null, repo: null }] } });
   await h.press('history');
   for (let n = 0; n < 3; n += 1) await tick();
   const said = h.app.querySelectorAll('span.hist-end').map((row) => row.textContent);
   assert.ok(said[0].startsWith('You said No') && said[1].includes('found 1 issue'), said.join(' | '));
   // Which repository each ran on, as the terminal's list names it; one on the person's own site names none.
   assert.deepEqual(h.app.querySelectorAll('.hist-row').map((row) => row.querySelectorAll('span.hist-repo').map((r) => r.textContent)), [['acme/web'], []]);
+  // One whose review didn't finish says so, as the terminal and agents do: its count is the walk's own.
+  assert.deepEqual(h.app.querySelectorAll('.hist-row').map((row) => row.querySelectorAll('[data-review]').length), [1, 0]);
 });
 
 // Catches the plan outliving the account: it came back to the next sign-in, with no persona to draw it (Greptile, #1970).

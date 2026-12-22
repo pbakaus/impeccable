@@ -4244,7 +4244,8 @@ same number its list and the extension's History say, else how many are
 listed. Why the journey stopped is a line of its own and never counted:
 `outcome.stop` when the service sends it, else a first issue of a journey that
 didn't get there saying the persona left or ran out of time. `reviewing:
-true` adds a line that the review is still running. Then the replay link and
+true` adds a line that the review is still running; `reviewIncomplete: true`
+one that it didn't finish, so the count is the walk's own. Then the replay link and
 the journey's id, with the `journeys status <id> --steps` command. The first
 line is "Got through" or "With friction" by the service's `verdict` when it
 sends one, else by whether the outcome has issues. A service that sends
@@ -4302,7 +4303,8 @@ trying the page. A cancelled journey with no replay names its page.
   didn't load (`unreachable`), "Didn't start" when it never began
   (`startedAt` null), else "Stopped partway"; the result of `journeys
   status` for either opens "didn't start". The row then says how many
-  issues when `issueCount` is above 0. `--limit` is 1 to 50. A page shorter
+  issues when `issueCount` is above 0, and that its review didn't finish
+  when `reviewIncomplete` is true. `--limit` is 1 to 50. A page shorter
   than asked that carries `older` is read on from `older` (at most five
   reads); when `older` is left, the last line names `journeys list --before
   <older>`. With `--pr <n>` (the repository from `--repo`, else the
