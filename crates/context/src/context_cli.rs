@@ -19,6 +19,12 @@ const FETCH_TIMEOUT_MS: u64 = 1200;
 // Claude Code truncates Bash output at 30,000 characters by default; the headroom keeps the trailing directives visible.
 const OUTPUT_BUDGET_CHARS: usize = 24_000;
 
+/// The look-pick reminder under a `NO_PRODUCT_MD` intro that names no seeded
+/// world. It pairs with the pick stop on a direction roll (`seed_text::STOP_PICK`)
+/// and reaches the runs that build without rolling. The wording is the measured
+/// one: change it only with a new side-by-side run.
+const LOOK_PICK: &str = "LOOK PICK: when this request needs a new or replacement look (first page of a project, redesign, rebrand), the user picks it on the decision page (concept-seed, then serve-question --start) before any site file or site image. That page is the next piece of work, not a permission request; code-first or a clear brief is not a pick.";
+
 pub fn hook_manifests_for(provider_id: &str) -> &'static [&'static str] {
     match provider_id {
         "antigravity" => &[".agents/hooks.json"],
@@ -1642,6 +1648,9 @@ pub fn run_with_hook_repair(
         } else {
             format!("NO_PRODUCT_MD: No PRODUCT.md or visual authority found. For `init`, `teach`, `shape`, or any new build or redesign, complete reference/init.md with the user (or label explicit-brief assumptions if no answer mechanism exists) to write PRODUCT.md first (product truth only; never DESIGN.md), then use reference/new-work.md to establish the world and surface. Scoped fixes against existing code may proceed and suggest `{} init`.", cmd)
         };
+        // With no seeded world, a new or replacement look is still to be picked,
+        // and the boot is the one reply that reaches a run that never rolls.
+        let intro = if has_seed { intro } else { format!("{}\n{}", intro, LOOK_PICK) };
         let mut parts = Parts(update_required.map(Part::Text).into_iter().chain([Part::Text(intro)]).collect());
         if ctx.has_design {
             append_design(&mut parts, &ctx, &provider, resolved_target_path.as_deref());
