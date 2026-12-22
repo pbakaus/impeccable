@@ -134,6 +134,11 @@ fn refresh(account: &Account) -> bool {
     offered
 }
 
+/// Keeps the answer in a metadata document that was read for something else, such as signing in.
+pub(crate) fn heard(account: &Account, doc: &serde_json::Value) {
+    keep(&account.dir(), doc.get(FIELD) == Some(&serde_json::Value::Bool(true)), now() + KEEP);
+}
+
 /// Atomic: a reader sees the old answer or the whole new one.
 fn keep(dir: &Path, offered: bool, until: u64) {
     if crate::store::private_dir(dir).is_ok() {

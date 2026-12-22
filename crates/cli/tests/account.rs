@@ -1260,13 +1260,15 @@ fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered(
     assert_eq!(plan_lines(), "");
     assert!(!shows_journeys());
 
-    // Signed in on Pro: the sign-in's own read keeps the plan, and context prints it.
+    // Signed in on Pro: the sign-in's own reads keep the plan and that sign-in is open, so help names the
+    // plan's commands at once on a machine that had heard neither, and context prints the plan.
+    std::fs::remove_file(dir.join("sign-in-open")).unwrap();
     let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut url = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
-    offer("1 99999999999\n");
+    assert!(shows_journeys());
     assert_eq!(plan_lines(), "PLAN: pro");
 
     // From files alone: two more boots, help and near misses ask the service for neither the plan nor the offer.
