@@ -898,6 +898,59 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
     let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
     assert_eq!(read(&opencode), "Fresh.\n", "a second logout left Impeccable's lines");
+    // A Claude Code settings.json with our session hook that no longer parses can't be cleaned: the
+    // logout says which file and fails, so the person knows a hook is left. One with no hook of ours
+    // that doesn't parse is the person's, and the logout says nothing about it.
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let settings = home.join(".claude/settings.json");
+    std::fs::write(&settings, "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"command\": \"IMPECCABLE_HOOK_HARNESS=claude x hook\"}]}]},").unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("Couldn't take Impeccable's lines out of ~/.claude/settings.json: Claude Code's settings.json isn't valid JSON"), "{said}");
+    std::fs::write(&settings, "{\"model\": ").unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::remove_dir_all(home.join(".claude")).unwrap();
+    // A settings.json holding only our hook is deleted; when the folder won't allow that, the hook is
+    // still installed, so the logout names the file and fails.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let claude = home.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(&settings, "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"IMPECCABLE_HOOK_HARNESS=claude x hook\"}]}]}}").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("Couldn't take Impeccable's lines out of ~/.claude/settings.json"), "{said}");
+        assert!(read(&settings).contains("IMPECCABLE_HOOK_HARNESS=claude"));
+        std::fs::remove_dir_all(&claude).unwrap();
+    }
+    // With no Codex CLI on this machine, Codex's hook still leaves hooks.json, and the person's own
+    // hook beside it stays.
+    let hooks = home.join(".codex/hooks.json");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::write(&hooks, serde_json::json!({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": "IMPECCABLE_HOOK_HARNESS=codex x hook"}]},
+        {"hooks": [{"type": "command", "command": "my-own-hook"}]},
+    ]}}).to_string()).unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let left = read(&hooks);
+    assert!(!left.contains("IMPECCABLE_HOOK_HARNESS=codex") && left.contains("my-own-hook"), "{left}");
+    std::fs::remove_dir_all(home.join(".codex")).unwrap();
+    // A sign-out that fails still cleans the agents' files, and exits 1 for the failed sign-out.
+    std::fs::write(&opencode, "Fresh.\n\n<!-- impeccable start -->\nFor design or UI work, use the impeccable skill (/impeccable).\n<!-- impeccable end -->\n").unwrap();
+    let mut broken = env.clone();
+    broken.insert("IMPECCABLE_ACCOUNT_URL".into(), "not-a-url".into());
+    let out = impeccable(&broken, &["logout"]).current_dir(&project).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("Sign-out failed"), "{said}");
+    assert_eq!(read(&opencode), "Fresh.\n", "a failed sign-out left Impeccable's lines: {said}");
     // While another service's sign-in stands in this home (production, as staging signs out), the
     // lines are the same for both, so a logout leaves them.
     let other = impeccable_account::config::Account { issuer: "https://api.impeccable-staging.style".into(), home: home.join(".impeccable") };

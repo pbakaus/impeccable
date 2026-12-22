@@ -109,8 +109,11 @@ pub(crate) fn set(root: &Path, command: Option<&str>) -> Result<bool, String> {
     }
     let is_symlink = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
     if command.is_none() && !is_symlink && v.as_object().is_some_and(|m| m.is_empty()) {
-        let _ = std::fs::remove_file(&path);
-        return Ok(true);
+        // A hook left in a file we couldn't delete is still installed, so the caller must hear it.
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(true),
+        };
     }
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_string_pretty(&v).unwrap() + "\n";
@@ -212,14 +215,24 @@ pub(crate) fn install_all(io: &Io) {
 
 /// Remove our standalone `SessionStart` hook from every Claude Code config folder that does not
 /// still have Loop connected (so Loop never falls back to writing `CLAUDE.md`).
-pub(crate) fn remove_unused(io: &Io) {
-    let Ok(_connect) = crate::loop_connect::connect_guard(io) else { return };
-    let Ok(_mcp) = crate::loop_connect::mcp_guard(io) else { return };
+/// Returns each file it could not clean, with why, so a sign-out can say so and fail.
+pub(crate) fn remove_unused(io: &Io) -> Vec<(PathBuf, String)> {
+    let busy = || vec![(PathBuf::new(), "loop connect is running; log out again in a moment".to_string())];
+    let Ok(_connect) = crate::loop_connect::connect_guard(io) else { return busy() };
+    let Ok(_mcp) = crate::loop_connect::mcp_guard(io) else { return busy() };
+    let mut failed = Vec::new();
     for root in config_dirs(io) {
         if !crate::loop_connect::loop_enabled_for(io, "claude", &root) {
-            let _ = set(&root, None);
+            let path = root.join("settings.json");
+            // A file Claude Code can't read is only ours to report when our hook is written in it.
+            if let Err(e) = set(&root, None) {
+                if std::fs::read(&path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(MARK)) {
+                    failed.push((path, e));
+                }
+            }
         }
     }
+    failed
 }
 
 #[cfg(test)]

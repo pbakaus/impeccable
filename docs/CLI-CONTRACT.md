@@ -3474,7 +3474,8 @@ Hermes (whose plugin always goes in its user folder) follow the same rule, and
 a project's recorded `accepted` never answers for them.
 
 `logout` takes Impeccable's lines out again, signed in or not (so running it
-again finishes a cleanup that failed). It never does so from a sign-in kept in
+again finishes a cleanup that failed), and also when clearing the stored
+sign-in failed, which still exits 1. It never does so from a sign-in kept in
 its own Impeccable home (`IMPECCABLE_HOME` other than `~/.impeccable`), nor
 while a sign-in to another account service is recorded in the same home: the
 lines are the same for both. A `settings.json` with no Impeccable hook in it
@@ -3486,7 +3487,12 @@ user-level rule file, in both Codex files when `AGENTS.override.md` sits beside
 A Loop line stays word for word: it is Loop's, and `loop disconnect` takes it
 out. It prints `Took Impeccable's lines out of <file>.` for each file it
 changed, and `Couldn't take Impeccable's lines out of <file>: <why>` for each
-it couldn't, then exits 1.
+it couldn't, then exits 1. That covers a Claude Code `settings.json` or a Codex
+`hooks.json` that holds Impeccable's session hook but no longer parses; one
+that doesn't parse and holds no Impeccable hook is the person's and isn't
+named. Codex's session hook goes from `hooks.json` even when the Codex CLI
+isn't on this machine; its trust is taken back only when the CLI is there and
+`IMPECCABLE_NO_CODEX_TRUST` is unset.
 
 ## `login` when already signed in
 
