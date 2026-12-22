@@ -112,7 +112,9 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
             Value::String(name) => plain(name),
             p => plain(p["name"].as_str().unwrap_or("")),
         };
-        let how = match (j["verdict"]["words"].as_str(), j["state"].as_str().unwrap_or("")) {
+        // How it ended in the service's words: its `ending` (one list on every door), else its verdict.
+        let words = super::report::ending(j).and(j["ending"]["words"].as_str()).or(j["verdict"]["words"].as_str());
+        let how = match (words, j["state"].as_str().unwrap_or("")) {
             (Some(words), _) => plain(words),
             (None, "walking") => "Still going".into(),
             (None, "queued" | "waiting_for_browser") => "Not started yet".into(),
@@ -125,7 +127,12 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
         };
         let task = one_line(j["task"].as_str().unwrap_or(""), 80);
         let id = plain(j["id"].as_str().unwrap_or(""));
-        say.out(io, &format!("  {}  {}  {who} · {how}", say.bold(&id), say.dim(&when)));
+        // The service's one count, the same in the extension's History and on the status.
+        let count = j["issueCount"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map_or(String::new(), |n| format!(" · {}", super::plural(n, "issue")));
+        say.out(io, &format!("  {}  {}  {who} · {how}{count}", say.bold(&id), say.dim(&when)));
         if !task.is_empty() {
             say.out(io, &format!("      {task}"));
         }

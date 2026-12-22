@@ -16,6 +16,7 @@ import {
   CLIENT_ID, authorizeUrl, challengeFor, codeBody, metadataUrl, randomText, readCallback, readMetadata, readTokens, refreshBody, resourceFor, revokeBody,
 } from './flow.js';
 import { isOutingPage } from '../walks/handoff.js';
+import { ENDINGS } from '../walks/view.js';
 
 /** The refresh tokens' place on disk: one record per account server, by its exact origin, in this extension's IndexedDB. */
 export function idbStore(name = 'impeccable-account') {
@@ -100,6 +101,8 @@ const originOnly = (value) => {
 const WAITING_MOST = 10;
 /** A waiting journey's id: an outing's, as the hand-off takes it (walks/handoff.js `ID`). */
 const WAITING_ID = /^[A-Za-z0-9_-]{1,80}$/;
+/** A repository as History names it: `owner/name`, as GitHub spells them. */
+const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 /** Whether the server's ms until something ends is one to show: a positive count of at most an hour. */
 const leftOf = (ms) => Number.isFinite(ms) && ms > 0 && ms <= 3_600_000;
 /** How a journey in History ended, as the server says it. */
@@ -561,8 +564,9 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
     },
 
     /**
-     * History: the person's own journeys, newest first, `[{ id, task, persona: { name, face? }, at, outcome, issues, url }]`,
-     * or null. A row opens its `url`, so only one of our app's outing pages (walks/handoff.js) is kept.
+     * History: the person's own journeys, newest first, `[{ id, task, persona: { name, face? }, at, outcome, ending, issues, repo, url }]`,
+     * or null. A row opens its `url`, so only one of our app's outing pages (walks/handoff.js) is kept. `repo`: the
+     * `owner/name` it ran on, as the terminal's list names it; null for one on the person's own site.
      */
     async journeys() {
       const at = issuer();
@@ -575,7 +579,8 @@ export function createSession({ fetch, store, issuer, launch, redirectUri, now =
       const faceFor = (face) => { if (!faces.has(face?.src)) faces.set(face?.src, faceOf(at, face)); return faces.get(face?.src); };
       const drawn = await Promise.all(rows.map((j) => faceFor(j.persona.face)));
       return rows.map((j, i) => ({ id: j.id, task: j.task.slice(0, 2000), persona: { name: j.persona.name.slice(0, 120), ...(drawn[i] ? { face: drawn[i] } : {}) },
-        at: j.at, outcome: j.outcome, issues: Number.isInteger(j.issues) && j.issues > 0 ? j.issues : 0, url: j.url }));
+        at: j.at, outcome: j.outcome, ending: ENDINGS.includes(j.ending?.outcome) ? j.ending.outcome : null, issues: Number.isInteger(j.issues) && j.issues > 0 ? j.issues : 0,
+        repo: typeof j.repo === 'string' && REPO.test(j.repo) ? j.repo : null, url: j.url }));
     },
 
     /** The person's apps, `[{ workspace, repo, app, name }]`, or null. */
