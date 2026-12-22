@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { layout, verifyAssets, reuse, publishPlatformPackages, recordAndVerifyChecksums, sha256, sidecar } from '../scripts/release-publish-engine.mjs';
 import { ENGINE_TARGETS, assetName, assetUrl, binaryName } from '../scripts/fetch-engine.mjs';
+import { tgzEntries } from '../scripts/lib/archive-patch.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let tmp;
@@ -68,16 +69,24 @@ describe('release publish-engine steps', () => {
     await assert.rejects(reuse('9.9.9', path.join(tmp, 'reuse-bad'), { fetchBytes }), /does not match its \.sha256/);
   });
 
-  it('publishes each missing platform package once, skips published ones, and stages the right bytes', async () => {
+  it('publishes each missing platform package once as a packed .tgz with 0755 on Unix binaries', async () => {
     const out = path.join(tmp, 'out-d');
     layout(artifacts(path.join(tmp, 'd')), out);
     const staged = [];
     const results = await publishPlatformPackages('9.9.9', out, {
       root: REPO,
       published: async (target) => target === 'darwin-arm64',
-      publish: (dir) => {
+      publish: (tgzPath) => {
+        assert.ok(tgzPath.endsWith('.tgz'), `expected packed .tgz path, got ${tgzPath}`);
+        const dir = path.dirname(tgzPath);
         const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
         const bin = fs.readdirSync(path.join(dir, 'bin'))[0];
+        const entries = Object.fromEntries(tgzEntries(fs.readFileSync(tgzPath)).map((e) => [e.name, e]));
+        const binEntry = entries[`package/bin/${bin}`];
+        assert.ok(binEntry, `${pkg.name}: tarball contains package/bin/${bin}`);
+        if (!pkg.name.endsWith('-windows-x64')) {
+          assert.equal(binEntry.mode & 0o777, 0o755, `${pkg.name}: Unix binary mode must be 0755`);
+        }
         staged.push([pkg.name, pkg.version, fs.readFileSync(path.join(dir, 'bin', bin), 'utf8')]);
       },
     });
