@@ -3539,8 +3539,9 @@ helper: upload and keychain lines, `loop listen`, and the sign-in lines of
 `journeys --help` too. A command that stops because it needs a sign-in exits
 4, the code the journeys help lists: `whoami` signed out, expired or refused
 the keychain move, in text and `--json`; `world` when signed out, expired or
-missing the scope; `status --json` signed out; and journeys. Plain `status`
-signed out still exits 0.
+missing the scope; `status --json` signed out; `taste` and `taste note` when
+they print the sign-in line; `loop listen` when signed out, expired or refused
+(401); and journeys. Plain `status` signed out still exits 0.
 
 ## DESIGN.md sync
 
