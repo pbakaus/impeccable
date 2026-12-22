@@ -56,7 +56,7 @@ Warm gray background with a muted tan accent.
 `;
 
 // Deliberately broken enough that any honest critique lists three or more
-// Priority Issues, so the run cannot reach the "fewer than 3" skip branch by
+// findings, so the run cannot reach the "fewer than 3" skip branch by
 // merit. Low contrast, an icon-tile stack, a kicker over the heading, dead
 // hierarchy, and a placeholder CTA.
 const FLAWED_PAGE = `<!doctype html>
