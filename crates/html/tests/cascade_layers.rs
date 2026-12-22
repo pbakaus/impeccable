@@ -149,6 +149,27 @@ fn a_layer_named_only_under_an_inactive_media_query_sets_no_order() {
 }
 
 #[test]
+fn a_malformed_layer_prelude_drops_the_whole_rule() {
+    // A statement a browser drops sets no order, so the blocks do.
+    for prelude in ["b,,a", "b, a,", ",b, a", "b x, a", "b . x, a", "b., a", "b, 1a", "b, a {}"] {
+        let end = if prelude.ends_with('}') { "" } else { ";" };
+        assert_eq!(
+            ink(&format!("@layer {prelude}{end} @layer a {{ p {{ color: #b1b1b1 }} }} @layer b {{ p {{ color: #c2c2c2 }} }}")),
+            "#c2c2c2",
+            "@layer {prelude}"
+        );
+    }
+    // A block takes one name at most, and its rules go with it.
+    for prelude in ["a, b", "a,", "a . b", "1a"] {
+        assert_eq!(
+            ink(&format!("p {{ color: #c2c2c2 }} @layer {prelude} {{ p {{ color: #b1b1b1 !important }} }}")),
+            "#c2c2c2",
+            "@layer {prelude} {{}}"
+        );
+    }
+}
+
+#[test]
 fn custom_properties_follow_the_layers() {
     assert_eq!(
         ink("@layer base, theme; @layer theme { :root { --ink: #c2c2c2 } } @layer base { html:root { --ink: #b1b1b1 } } p { color: var(--ink) }"),

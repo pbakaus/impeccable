@@ -82,7 +82,7 @@ use super::shorthand::{
     background_longhands, expand_static_box_values, expand_static_declaration, Expanded,
 };
 use super::values::split_css_tokens;
-use cssparser::{Parser, ParserInput, Token};
+use cssparser::{ParseError, Parser, ParserInput, Token};
 use impeccable_common::jsp;
 use impeccable_core::js;
 use indexmap::IndexMap;
@@ -656,37 +656,33 @@ impl Default for LayerOrder {
 
 impl LayerOrder {
     /// Adds the layers an `@layer` prelude names under `parent` and returns
-    /// the last one. A prelude without a name opens an anonymous layer.
-    fn declare(&mut self, parent: usize, prelude: Option<&Node>) -> usize {
+    /// the last one, or `None` for a prelude a browser drops the rule over. A
+    /// block names one layer at most; without a name it opens an anonymous one.
+    fn declare(&mut self, parent: usize, prelude: Option<&Node>, block: bool) -> Option<usize> {
         let names = match prelude {
-            Some(Node::Raw { value }) => value.as_str(),
-            _ => "",
+            Some(Node::Raw { value }) => layer_names(value)?,
+            _ => Vec::new(),
         };
-        let mut input = ParserInput::new(names);
-        let mut input = Parser::new(&mut input);
-        let mut layer = parent;
-        while let Ok(token) = input.next() {
-            match token {
-                Token::Ident(name) => {
-                    let key = (layer, name.to_string());
-                    layer = match self.named.get(&key) {
-                        Some(&known) => known,
-                        None => {
-                            let new = self.add(layer);
-                            self.named.insert(key, new);
-                            new
-                        }
-                    };
-                }
-                Token::Comma => layer = parent,
-                // The `.` of `a.b`, which goes on from `a`.
-                _ => {}
+        if block && names.len() > 1 {
+            return None;
+        }
+        let mut last = None;
+        for name in names {
+            let mut layer = parent;
+            for part in name {
+                let key = (layer, part);
+                layer = match self.named.get(&key) {
+                    Some(&known) => known,
+                    None => {
+                        let new = self.add(layer);
+                        self.named.insert(key, new);
+                        new
+                    }
+                };
             }
+            last = Some(layer);
         }
-        if layer == parent {
-            layer = self.add(parent);
-        }
-        layer
+        Some(last.unwrap_or_else(|| self.add(parent)))
     }
 
     fn add(&mut self, parent: usize) -> usize {
@@ -713,6 +709,35 @@ impl LayerOrder {
             rule.layer = ranks[rule.layer];
         }
     }
+}
+
+/// The names in an `@layer` prelude, each split at its dots (`a, b.c`), or
+/// `None` when one of them is malformed.
+fn layer_names(prelude: &str) -> Option<Vec<Vec<String>>> {
+    let mut input = ParserInput::new(prelude);
+    let mut input = Parser::new(&mut input);
+    if input.is_exhausted() {
+        return Some(Vec::new());
+    }
+    input.parse_comma_separated(layer_name).ok()
+}
+
+/// One dotted name. No space may stand around its dots.
+fn layer_name<'i>(input: &mut Parser<'i, '_>) -> Result<Vec<String>, ParseError<'i, ()>> {
+    let mut parts = vec![input.expect_ident()?.to_string()];
+    while input
+        .try_parse(|i| match i.next_including_whitespace() {
+            Ok(Token::Delim('.')) => Ok(()),
+            _ => Err(()),
+        })
+        .is_ok()
+    {
+        match input.next_including_whitespace()? {
+            Token::Ident(part) => parts.push(part.to_string()),
+            _ => return Err(input.new_custom_error(())),
+        }
+    }
+    Ok(parts)
 }
 
 static HOVER_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i):hover(?-u:\b)").expect("HOVER_RE"));
@@ -1474,7 +1499,7 @@ fn walk_list_nested(
                 block: None,
             } => {
                 if parent_selectors.is_empty() && js::to_lower_case(name) == "layer" {
-                    layers.declare(layer, prelude.as_deref());
+                    layers.declare(layer, prelude.as_deref(), false);
                 }
             }
             Node::Atrule {
@@ -1484,7 +1509,10 @@ fn walk_list_nested(
             } => {
                 let lower = js::to_lower_case(name);
                 let layer = if lower == "layer" {
-                    layers.declare(layer, prelude.as_deref())
+                    match layers.declare(layer, prelude.as_deref(), true) {
+                        Some(layer) => layer,
+                        None => continue,
+                    }
                 } else {
                     layer
                 };
