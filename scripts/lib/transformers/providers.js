@@ -8,6 +8,8 @@
  *   (default 'skills'; Muse uses 'custom-skills')
  * - hooksManifestDir: optional dot-directory the hook manifest is written
  *   under when the harness reads it from outside configDir (Antigravity)
+ * - agentsDir: optional dot-directory native agent files are written under
+ *   when the harness reads them from outside configDir (Codex: `.codex/agents/`)
  * - displayName: human-readable name for log output (e.g. 'Claude Code')
  * - providerTags: markdown block tags kept for this target (e.g. <codex>...</codex>)
  * - frontmatterFields: which optional fields to emit beyond name + description
@@ -84,9 +86,9 @@ export const PROVIDERS = {
     // available to Impeccable's updater under the spec-defined metadata map.
     versionInMetadata: true,
     writeOpenAIMetadata: true,
-    // No agentFormat: the Codex subagent ships nested inside the skill's own
-    // agents/ folder (see CODEX_SKILL_PROVIDERS in factory.js), which Codex
-    // auto-discovers on install. No top-level .codex/agents/ sidecar is emitted.
+    // Standalone Codex roles (`.codex/agents/*.toml`) are emitted by the
+    // `agents` provider below so their `{{scripts_path}}` and `{{reference_path}}`
+    // point at `.agents/skills/impeccable/`, where Codex installs skills.
     emitHooks: 'codex',
     // Codex discovers project-local hooks at `.codex/hooks.json`.
     hooksManifestRel: 'hooks.json',
@@ -100,6 +102,12 @@ export const PROVIDERS = {
     frontmatterFields: [],
     versionInMetadata: true,
     writeOpenAIMetadata: true,
+    // Codex loads skills from `.agents/skills/` but only discovers subagent
+    // roles from `.codex/agents/*.toml` (project) or `$CODEX_HOME/agents/*.toml`
+    // (user, default `~/.codex/agents/`). Emit them under `.codex/agents/`
+    // while keeping skill paths anchored to `.agents/skills/`.
+    agentFormat: 'codex-toml',
+    agentsDir: '.codex',
   },
   github: {
     provider: 'github',

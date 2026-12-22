@@ -714,7 +714,7 @@ pub fn is_up_to_date(sys: &Sys, root: &str, providers: &[&str], bundle_dir: &str
                 }
             }
         }
-        if !provider_agents_up_to_date(bundle_dir, root, provider, agent_scope)? {
+        if !provider_agents_up_to_date(sys, bundle_dir, root, provider, agent_scope)? {
             return Ok(false);
         }
     }
@@ -920,8 +920,21 @@ pub struct AgentResult {
 
 struct AgentArtifact {
     ext: &'static str,
-    user_dir: fn(&str) -> String,
+    source_provider: &'static str,
+    project_provider: &'static str,
+    user_dir: fn(&Sys, &str) -> String,
     user_shadows_project: bool,
+}
+
+fn codex_user_agents_dir(sys: &Sys, home: &str) -> String {
+    match sys.env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(custom) => std::path::Path::new(&sys.cwd)
+            .join(custom)
+            .join("agents")
+            .to_string_lossy()
+            .into_owned(),
+        None => jsp::join(&[home, ".codex", "agents"]),
+    }
 }
 
 fn agent_artifact(provider: &str) -> Option<AgentArtifact> {
@@ -930,17 +943,34 @@ fn agent_artifact(provider: &str) -> Option<AgentArtifact> {
         // project agents take precedence over user agents (upstream 7b945856).
         ".claude" => Some(AgentArtifact {
             ext: ".md",
-            user_dir: |home| jsp::join(&[home, ".claude", "agents"]),
+            source_provider: ".claude",
+            project_provider: ".claude",
+            user_dir: |_sys, home| jsp::join(&[home, ".claude", "agents"]),
             user_shadows_project: false,
         }),
         ".github" => Some(AgentArtifact {
             ext: ".agent.md",
-            user_dir: |home| jsp::join(&[home, ".copilot", "agents"]),
+            source_provider: ".github",
+            project_provider: ".github",
+            user_dir: |_sys, home| jsp::join(&[home, ".copilot", "agents"]),
             user_shadows_project: true,
         }),
         ".cursor" => Some(AgentArtifact {
             ext: ".md",
-            user_dir: |home| jsp::join(&[home, ".cursor", "agents"]),
+            source_provider: ".cursor",
+            project_provider: ".cursor",
+            user_dir: |_sys, home| jsp::join(&[home, ".cursor", "agents"]),
+            user_shadows_project: false,
+        }),
+        // Codex loads skills from `.agents/skills/` but discovers subagent
+        // roles from `.codex/agents/*.toml` (project) or
+        // `$CODEX_HOME/agents/*.toml` (user, default `~/.codex/agents/`).
+        // Project roles take precedence over user roles.
+        ".agents" => Some(AgentArtifact {
+            ext: ".toml",
+            source_provider: ".codex",
+            project_provider: ".codex",
+            user_dir: codex_user_agents_dir,
             user_shadows_project: false,
         }),
         _ => None,
@@ -949,18 +979,18 @@ fn agent_artifact(provider: &str) -> Option<AgentArtifact> {
 
 /// JS: providerAgentsUpToDate(bundleDir, root, provider, scope): every
 /// bundled agent file exists at its destination with a matching hash.
-fn provider_agents_up_to_date(bundle_dir: &str, root: &str, provider: &str, scope: Option<Scope>) -> Result<bool, String> {
+fn provider_agents_up_to_date(sys: &Sys, bundle_dir: &str, root: &str, provider: &str, scope: Option<Scope>) -> Result<bool, String> {
     let Some(artifact) = agent_artifact(provider) else {
         return Ok(true);
     };
-    let src_dir = jsp::join(&[bundle_dir, provider, "agents"]);
+    let src_dir = jsp::join(&[bundle_dir, artifact.source_provider, "agents"]);
     if !util::exists(&src_dir) {
         return Ok(true);
     }
     let dest_dir = if scope == Some(Scope::User) {
-        (artifact.user_dir)(root)
+        (artifact.user_dir)(sys, root)
     } else {
-        jsp::join(&[root, provider, "agents"])
+        jsp::join(&[root, artifact.project_provider, "agents"])
     };
     for name in util::read_dir_names(&src_dir).unwrap_or_default() {
         if !name.ends_with(artifact.ext) {
@@ -982,7 +1012,7 @@ pub fn copy_provider_agents(sys: &Sys, bundle_dir: &str, root: &str, providers: 
     let mut results = Vec::new();
     for provider in providers {
         let Some(artifact) = agent_artifact(provider) else { continue };
-        let src_dir = jsp::join(&[bundle_dir, provider, "agents"]);
+        let src_dir = jsp::join(&[bundle_dir, artifact.source_provider, "agents"]);
         if !util::exists(&src_dir) {
             continue;
         }
@@ -995,15 +1025,15 @@ pub fn copy_provider_agents(sys: &Sys, bundle_dir: &str, root: &str, providers: 
             continue;
         }
         let dest_dir = if scope == Some(Scope::User) {
-            (artifact.user_dir)(root)
+            (artifact.user_dir)(sys, root)
         } else {
-            jsp::join(&[root, provider, "agents"])
+            jsp::join(&[root, artifact.project_provider, "agents"])
         };
         util::mkdir_p(&dest_dir)?;
         for name in &agent_files {
             util::write_bytes(&jsp::join(&[&dest_dir, name]), &util::read_bytes(&jsp::join(&[&src_dir, name]))?)?;
         }
-        let user_dir = (artifact.user_dir)(&sys.home);
+        let user_dir = (artifact.user_dir)(sys, &sys.home);
         let shadowed: Vec<String> = if artifact.user_shadows_project && scope != Some(Scope::User) {
             agent_files.iter().filter(|n| util::exists(&jsp::join(&[&user_dir, n]))).cloned().collect()
         } else {

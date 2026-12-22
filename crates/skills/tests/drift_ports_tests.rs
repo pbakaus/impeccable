@@ -98,6 +98,10 @@ fn create_fake_universal_bundle(root: &str, providers: &[&str]) -> String {
             })
             .to_string(),
         );
+        write(
+            &format!("{bundle_root}/.codex/agents/impeccable_finish_reviewer.toml"),
+            "name = \"impeccable_finish_reviewer\"\ndescription = \"Reviews a finished build.\"\ndeveloper_instructions = '''\nCodex reviewer body.\n'''\n",
+        );
     }
     if providers.contains(&".github") {
         write(
@@ -403,6 +407,81 @@ fn claude_install_and_update_backfill_bundled_agents() {
     assert!(r.stdout.contains("Updated"), "{}", r.stdout);
     assert!(r.stdout.contains("Installed Claude Code agents into:"), "{}", r.stdout);
     assert!(std::path::Path::new(&agent_path).exists());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn codex_project_install_and_update_backfill_bundled_agents() {
+    let root = temp_root("agents-codex-project");
+    let tmp = format!("{root}/project");
+    let home = format!("{root}/home");
+    let tmpdir = format!("{root}/tmp");
+    for d in [&tmp, &home, &tmpdir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::create_dir_all(format!("{tmp}/.git")).unwrap();
+    let bundle_root = create_fake_universal_bundle(&tmp, &[".agents"]);
+    let env = base_env(&home, &tmpdir, &bundle_root);
+    let agent_path = format!("{tmp}/.codex/agents/impeccable_finish_reviewer.toml");
+
+    let r = run_cli(&["install", "-y", "--no-hooks", "--providers=codex", "--scope=project"], &tmp, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Installed Codex CLI agents into:"), "{}", r.stdout);
+    assert!(read(&agent_path).contains("Codex reviewer body."));
+
+    let r = run_cli(&["check"], &tmp, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Skills are up to date"), "{}", r.stdout);
+
+    std::fs::remove_file(&agent_path).unwrap();
+    let r = run_cli(&["update", "-y", "--no-hooks"], &tmp, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Updated"), "{}", r.stdout);
+    assert!(r.stdout.contains("Installed Codex CLI agents into:"), "{}", r.stdout);
+    assert!(read(&agent_path).contains("Codex reviewer body."));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn codex_global_install_honors_codex_home_and_check_parity() {
+    let root = temp_root("agents-codex-global");
+    let project = format!("{root}/project");
+    let home = format!("{root}/home");
+    let tmpdir = format!("{root}/tmp");
+    let codex_home = format!("{root}/custom-codex");
+    for d in [&project, &home, &tmpdir, &codex_home] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::create_dir_all(format!("{project}/.git")).unwrap();
+    let bundle_root = create_fake_universal_bundle(&root, &[".agents"]);
+    let mut env = base_env(&home, &tmpdir, &bundle_root);
+    env.insert("CODEX_HOME".into(), codex_home.clone());
+
+    let r = run_cli(&["install", "-y", "--no-hooks", "--providers=codex", "--scope=global"], &project, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let custom_agent = format!("{codex_home}/agents/impeccable_finish_reviewer.toml");
+    assert!(read(&custom_agent).contains("Codex reviewer body."));
+    assert!(!std::path::Path::new(&format!("{project}/.codex")).exists());
+    assert!(!std::path::Path::new(&format!("{home}/.codex/agents")).exists());
+
+    let r = run_cli(&["check"], &home, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Skills are up to date"), "{}", r.stdout);
+
+    let r = run_cli(&["update", "--global", "-y", "--no-hooks"], &project, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Skills are up to date"), "{}", r.stdout);
+
+    // Deleting the custom CODEX_HOME role makes `check` report updates available
+    // and `update` restore it into CODEX_HOME/agents.
+    std::fs::remove_file(&custom_agent).unwrap();
+    let r = run_cli(&["check"], &home, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Updates available"), "{}", r.stdout);
+    let r = run_cli(&["update", "--global", "-y", "--no-hooks"], &project, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Updated"), "{}", r.stdout);
+    assert!(read(&custom_agent).contains("Codex reviewer body."));
     std::fs::remove_dir_all(&root).ok();
 }
 
