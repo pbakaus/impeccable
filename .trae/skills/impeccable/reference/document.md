@@ -126,6 +126,14 @@ Grounded in the incumbent system or confirmed user choices (never task-local rul
 
 The sidecar extends frontmatter with what Stitch's schema cannot hold: tonal ramps, shadow, motion, and breakpoint tokens, self-contained component HTML and CSS snippets for shadow DOM rendering, and verbatim narrative. Regenerate it whenever you regenerate `DESIGN.md` (or update only the sidecar when the user requests a sidecar-only refresh).
 
+After writing or reviewing `.impeccable/design.json` against the final `DESIGN.md`, stamp its content fingerprint:
+
+```bash
+.trae/skills/impeccable/scripts/impeccable design-sidecar stamp
+```
+
+Pass the same `--target <path>` used for context when documenting a specific workspace. This engine step writes `designMdFingerprint` (SHA-256 of `DESIGN.md` with CRLF normalized to LF); do not compute or invent the digest yourself, run it after the last `DESIGN.md` edit, and never run it merely to dismiss a stale warning without reviewing the sidecar. Seed mode skips both `.impeccable/design.json` and this command.
+
 ```json
 {
   "schemaVersion": 2,

@@ -98,6 +98,14 @@ fn create_fake_universal_bundle(root: &str, providers: &[&str]) -> String {
             })
             .to_string(),
         );
+        write(
+            &format!("{bundle_root}/.codex/agents/impeccable_finish_reviewer.toml"),
+            "name = \"impeccable_finish_reviewer\"\ndescription = \"Reviews a finished build.\"\ndeveloper_instructions = '''\nCodex reviewer body.\n'''\n",
+        );
+        write(
+            &format!("{bundle_root}/.codex/agents/impeccable_asset_producer.toml"),
+            "name = \"impeccable_asset_producer\"\ndescription = \"Produces assets.\"\ndeveloper_instructions = '''\nSee [component-review.md](../../.agents/skills/impeccable/reference/component-review.md) and run `.agents/skills/impeccable/scripts/impeccable comp-spec --crop hero`.\n'''\n",
+        );
     }
     if providers.contains(&".github") {
         write(
@@ -403,6 +411,103 @@ fn claude_install_and_update_backfill_bundled_agents() {
     assert!(r.stdout.contains("Updated"), "{}", r.stdout);
     assert!(r.stdout.contains("Installed Claude Code agents into:"), "{}", r.stdout);
     assert!(std::path::Path::new(&agent_path).exists());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn codex_project_install_and_update_backfill_bundled_agents() {
+    let root = temp_root("agents-codex-project");
+    let tmp = format!("{root}/project");
+    let home = format!("{root}/home");
+    let tmpdir = format!("{root}/tmp");
+    for d in [&tmp, &home, &tmpdir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::create_dir_all(format!("{tmp}/.git")).unwrap();
+    let bundle_root = create_fake_universal_bundle(&tmp, &[".agents"]);
+    let env = base_env(&home, &tmpdir, &bundle_root);
+    let agent_path = format!("{tmp}/.codex/agents/impeccable_finish_reviewer.toml");
+    let producer_path = format!("{tmp}/.codex/agents/impeccable_asset_producer.toml");
+
+    let r = run_cli(&["install", "-y", "--no-hooks", "--providers=codex", "--scope=project"], &tmp, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Installed Codex CLI agents into:"), "{}", r.stdout);
+    assert!(read(&agent_path).contains("Codex reviewer body."));
+    let project_producer = read(&producer_path);
+    assert!(project_producer.contains("../../.agents/skills/impeccable/reference/component-review.md"));
+    assert!(project_producer.contains("`.agents/skills/impeccable/scripts/impeccable comp-spec --crop hero`"));
+
+    let r = run_cli(&["check"], &tmp, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Skills are up to date"), "{}", r.stdout);
+
+    std::fs::remove_file(&agent_path).unwrap();
+    let r = run_cli(&["update", "-y", "--no-hooks"], &tmp, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Updated"), "{}", r.stdout);
+    assert!(r.stdout.contains("Installed Codex CLI agents into:"), "{}", r.stdout);
+    assert!(read(&agent_path).contains("Codex reviewer body."));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn codex_global_install_honors_codex_home_and_check_parity() {
+    let root = temp_root("agents-codex-global");
+    let project = format!("{root}/project");
+    let home = format!("{root}/home");
+    let tmpdir = format!("{root}/tmp");
+    let codex_home = format!("{root}/custom-codex");
+    for d in [&project, &home, &tmpdir, &codex_home] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::create_dir_all(format!("{project}/.git")).unwrap();
+    let bundle_root = create_fake_universal_bundle(&root, &[".agents"]);
+    let mut env = base_env(&home, &tmpdir, &bundle_root);
+    env.insert("CODEX_HOME".into(), codex_home.clone());
+
+    let r = run_cli(&["install", "-y", "--no-hooks", "--providers=codex", "--scope=global"], &project, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let custom_agent = format!("{codex_home}/agents/impeccable_finish_reviewer.toml");
+    let custom_producer = format!("{codex_home}/agents/impeccable_asset_producer.toml");
+    assert!(read(&custom_agent).contains("Codex reviewer body."));
+    let producer_text = read(&custom_producer);
+    assert!(producer_text.contains("[component-review.md](~/.agents/skills/impeccable/reference/component-review.md)"), "{producer_text}");
+    assert!(producer_text.contains("`~/.agents/skills/impeccable/scripts/impeccable comp-spec --crop hero`"), "{producer_text}");
+    assert!(!producer_text.contains("../../.agents/skills/impeccable/"), "{producer_text}");
+    assert!(!producer_text.contains("`.agents/skills/impeccable/"), "{producer_text}");
+    assert!(!std::path::Path::new(&format!("{project}/.codex")).exists());
+    assert!(!std::path::Path::new(&format!("{home}/.codex/agents")).exists());
+
+    let r = run_cli(&["check"], &home, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Skills are up to date"), "{}", r.stdout);
+
+    let r = run_cli(&["update", "--global", "-y", "--no-hooks"], &project, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Skills are up to date"), "{}", r.stdout);
+
+    // An unrebased copy (project-relative paths in a user install) is detected
+    // as stale by `check` and repaired by `update --global`.
+    let raw_bundled_producer = read(&format!("{bundle_root}/.codex/agents/impeccable_asset_producer.toml"));
+    write(&custom_producer, &raw_bundled_producer);
+    let r = run_cli(&["check"], &home, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Updates available"), "{}", r.stdout);
+    let r = run_cli(&["update", "--global", "-y", "--no-hooks"], &project, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Updated"), "{}", r.stdout);
+    assert!(read(&custom_producer).contains("~/.agents/skills/impeccable/reference/component-review.md"));
+
+    // Deleting the custom CODEX_HOME role makes `check` report updates available
+    // and `update` restore it into CODEX_HOME/agents.
+    std::fs::remove_file(&custom_agent).unwrap();
+    let r = run_cli(&["check"], &home, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Updates available"), "{}", r.stdout);
+    let r = run_cli(&["update", "--global", "-y", "--no-hooks"], &project, &env);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("Updated"), "{}", r.stdout);
+    assert!(read(&custom_agent).contains("Codex reviewer body."));
     std::fs::remove_dir_all(&root).ok();
 }
 

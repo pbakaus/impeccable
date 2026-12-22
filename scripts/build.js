@@ -729,6 +729,15 @@ function assembleUniversal(distDir) {
     fs.copyFileSync(src, dest);
   }
 
+  // Native subagent files a harness reads from outside its configDir
+  // (Codex: skills live in `.agents/skills/`, roles in `.codex/agents/`).
+  for (const { provider, agentsDir } of providerConfigs) {
+    if (!agentsDir) continue;
+    const src = path.join(distDir, provider, agentsDir, 'agents');
+    if (!fs.existsSync(src)) continue;
+    copyDirSync(src, path.join(universalDir, agentsDir, 'agents'));
+  }
+
   // Add a visible README so macOS users don't see an empty folder
   // (all provider dirs are dotfiles, hidden by default in Finder)
   fs.writeFileSync(path.join(universalDir, 'README.txt'),
@@ -841,11 +850,12 @@ async function build() {
       }
     }
 
-    for (const { provider, configDir, agentFormat } of Object.values(PROVIDERS)) {
+    for (const { provider, configDir, agentsDir, agentFormat } of Object.values(PROVIDERS)) {
       if (!agentFormat) continue;
 
-      const agentsSrc = path.join(DIST_DIR, provider, configDir, 'agents');
-      const agentsDest = path.join(ROOT_DIR, configDir, 'agents');
+      const targetDir = agentsDir || configDir;
+      const agentsSrc = path.join(DIST_DIR, provider, targetDir, 'agents');
+      const agentsDest = path.join(ROOT_DIR, targetDir, 'agents');
 
       if (fs.existsSync(agentsDest)) fs.rmSync(agentsDest, { recursive: true, force: true });
       if (fs.existsSync(agentsSrc)) {

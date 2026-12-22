@@ -105,9 +105,9 @@ Configure live mode when useful: skip native or non-runnable projects, leave exi
 Summarize captured and undecided facts without offering DESIGN.md merely because it is missing. Tell the user once which files to commit: PRODUCT.md, DESIGN.md, `.impeccable/config.json`, `.impeccable/surfaces/`, `.impeccable/design.json`, `.impeccable/live/config.json`, and `.impeccable/critique/ignore.md` (avoid a blanket `.impeccable/` gitignore; runtime dirs ignore themselves and `.impeccable/config.local.json` stays local).
 
 Recommend the next step from actual state:
-- Empty/early project: ask for the first surface to build, or `/impeccable shape <surface>` for a brief without code.
-- Coherent existing UI without DESIGN.md: `/impeccable document` if they want the incumbent system recorded.
+- Empty/early project: ask for the first surface to build, or `/skill:impeccable shape <surface>` for a brief without code.
+- Coherent existing UI without DESIGN.md: `/skill:impeccable document` if they want the incumbent system recorded.
 - Existing surface needing work: name the best scoped command.
-- Runnable web project ready for iteration: `/impeccable live`.
+- Runnable web project ready for iteration: `/skill:impeccable live`.
 
 If another command invoked init, resume without rerunning `impeccable context`.

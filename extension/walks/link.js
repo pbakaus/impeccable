@@ -20,7 +20,7 @@
 import { BUILD } from '../shared/build.js';
 import { command, rearm, withdrawJourney } from './control.js';
 import { DEVICES, adoptIn, grant, openIn, watchedFromTerminal } from './driver.js';
-import { SIGHTS } from './sight.js';
+import { SIGHTS, sightOf } from './sight.js';
 import { openTabPanel } from './toolbar.js';
 import { CARD_SIGHTS, isOutingPage, readAgentHandoff, readHandoff, readStartedHandoff } from './handoff.js';
 import { current, dispatch, ready } from './store.js';
@@ -222,7 +222,7 @@ export async function startAgentJourney(text, sees, wanted = () => true, once = 
     const now = (await chrome.storage.local.get('agentSites').catch(() => ({}))).agentSites;
     return authorized.every((origin) => onceOnly.includes(origin) || (Array.isArray(now) && now.includes(origin)));
   };
-  return claim(still, { ...read.handoff, allow: authorized, windowId: front?.id ?? null, authorized, ...(onceOnly.length ? { once: onceOnly } : {}), issuer: accountServer ?? null, ...(SIGHTS.includes(sees) ? { sees } : {}) }, read.handoff, allowed);
+  return claim(still, { ...read.handoff, allow: authorized, windowId: front?.id ?? null, authorized, ...(onceOnly.length ? { once: onceOnly } : {}), issuer: accountServer ?? null, ...(sightOf(sees) ? { sees: sightOf(sees) } : {}) }, read.handoff, allowed);
 }
 
 /**

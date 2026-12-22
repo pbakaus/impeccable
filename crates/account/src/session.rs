@@ -332,9 +332,10 @@ impl Session {
             ) {
                 Ok(session) => Ok(session),
                 Err(SessionError::NotSignedIn) if state.backend == Backend::Keychain => {
-                    Err(SessionError::CredentialStore(
-                        "Sign-in stored in macOS Keychain could not be read without prompting (IMPECCABLE_NO_KEYCHAIN_PROMPT is set). Run `npx impeccable login` to sign in again.".into(),
-                    ))
+                    Err(SessionError::CredentialStore(format!(
+                        "Sign-in stored in macOS Keychain could not be read without prompting (IMPECCABLE_NO_KEYCHAIN_PROMPT is set). Run `{}` to sign in again.",
+                        crate::next_step::login_command_here()
+                    )))
                 }
                 Err(e) => Err(e),
             };
@@ -396,9 +397,10 @@ impl Session {
             // once to move this Keychain sign-in, never trigger another
             // interactive Keychain dialog.
             if state.keychain_migration_attempted {
-                return Err(SessionError::KeychainMigrationRefused(
-                    "Couldn't move your Impeccable sign-in out of the macOS Keychain on an earlier run, so Impeccable won't ask again. Run `npx impeccable login` to sign in again.".into(),
-                ));
+                return Err(SessionError::KeychainMigrationRefused(format!(
+                    "Couldn't move your Impeccable sign-in out of the macOS Keychain on an earlier run, so Impeccable won't ask again. Run `{}` to sign in again.",
+                    crate::next_step::login_command_here()
+                )));
             }
             // Persist the durable marker under the lifecycle lock BEFORE
             // emitting the notice or calling interactive Keychain so a deny,
@@ -416,7 +418,8 @@ impl Session {
                 Ok(None) => return Err(SessionError::NotSignedIn),
                 Err(e) => {
                     return Err(SessionError::KeychainMigrationRefused(format!(
-                        "Couldn't move your Impeccable sign-in out of the macOS Keychain ({e}). Run `npx impeccable login` to sign in again."
+                        "Couldn't move your Impeccable sign-in out of the macOS Keychain ({e}). Run `{}` to sign in again.",
+                        crate::next_step::login_command_here()
                     )));
                 }
             };
@@ -994,9 +997,10 @@ impl Session {
             && crate::store::macos_unsigned_release()
             && crate::store::env_credential_store_override() != Some(Backend::Keychain)
         {
-            return Err(SessionError::CredentialStore(
-                "macOS keychain sign-in cannot be refreshed on an unsigned release build; run `npx impeccable login`".into(),
-            ));
+            return Err(SessionError::CredentialStore(format!(
+                "macOS keychain sign-in cannot be refreshed on an unsigned release build; run `{}`",
+                crate::next_step::login_command_here()
+            )));
         }
         let secret = if noninteractive {
             self.store
@@ -1909,7 +1913,7 @@ mod migration_tests {
 
     #[test]
     fn interactive_move_fails_fast_on_keychain_error_and_mismatched_generation() {
-        // 1. Keychain read error (denied/locked/missing) fails fast and names `npx impeccable login`.
+        // 1. Keychain read error (denied/locked/missing) fails fast and names the login command.
         let (account, store, _state, secret) = setup_state(Backend::Keychain, false, 2);
         let mut ops = FakeOps::new(Some(secret));
         ops.keychain_read_err = Some("the keychain prompt was declined".into());
@@ -1923,7 +1927,7 @@ mod migration_tests {
         .err()
         .unwrap();
         assert!(
-            matches!(&err, SessionError::KeychainMigrationRefused(msg) if msg.contains("npx impeccable login")),
+            matches!(&err, SessionError::KeychainMigrationRefused(msg) if msg.contains(&crate::next_step::login_command_here())),
             "{err:?}"
         );
         assert_eq!(ops.stderr, vec![MOVE_TO_FILE_NOTICE]);
@@ -2356,7 +2360,7 @@ mod migration_tests {
                 .err()
                 .unwrap();
                 assert!(
-                    matches!(&err, SessionError::KeychainMigrationRefused(msg) if msg.contains("npx impeccable login")),
+                    matches!(&err, SessionError::KeychainMigrationRefused(msg) if msg.contains(&crate::next_step::login_command_here())),
                     "{label} attempt {attempt}: unexpected error {err:?}"
                 );
             }
@@ -2497,7 +2501,7 @@ mod migration_tests {
             &mut ops,
         )
         .unwrap_err();
-        assert!(err.contains("npx impeccable login"), "{err}");
+        assert!(err.contains(&crate::next_step::login_command_here()), "{err}");
         assert_eq!(ops.interactive_reads, 1);
         assert!(store.recorded_state().unwrap().keychain_migration_attempted);
         assert_eq!(

@@ -106,7 +106,10 @@ pub(crate) fn record(args: &[String], io: &mut Io) -> Option<i32> {
     }
     // Checked before anything is saved, so a refused setup answer records nothing at all.
     if setup.is_some() && !impeccable_account::uploads::can_record_choice(io) {
-        io.err("The setup report answer needs a sign-in to your Impeccable account: run impeccable login first. Nothing was recorded.\n");
+        io.err(&format!(
+            "The setup report answer needs a sign-in to your Impeccable account: run {} first. Nothing was recorded.\n",
+            impeccable_account::login_command(&io.env)
+        ));
         return Some(1);
     }
     let mut code = 0;

@@ -3,11 +3,11 @@
 // ended `no-browser` (the service's `why`), and `answer` an answer that couldn't be used. `cli` is the terminal,
 // `panel` the side panel, `mcp` the person's agent. A null line is a door that never meets the code. `facts` names the
 // shared facts every line of the row must state, as `{name}`. A `-no-page`, `-no-step`, `-no-status` or `-pr` key is
-// the same door's line for when that value is missing or the start was by pull request, and `-held-too-long` for a
-// journey that ended that way; `mcp-repo`, `mcp-owner` and `mcp-apps` are the agent's line when it has that value to
-// name, and `cli-personas` and `cli-saved` the terminal's line when that list was refused, where nothing was being
-// started. `{name|fallback}` falls back when the door has no value for it. `aliases` names, per door, the row a code
-// an older service sends is read as.
+// the same door's line for when that value is missing or the start was by pull request, `-own` for a run outside a
+// repository, in the person's own space, and `-held-too-long` for a journey that ended that way; `mcp-repo`,
+// `mcp-owner` and `mcp-apps` are the agent's line when it has that value to name, and `cli-personas` and `cli-saved`
+// the terminal's line when that list was refused, where nothing was being started. `{name|fallback}` falls back when
+// the door has no value for it. `aliases` names, per door, the row a code an older service sends is read as.
 //
 // Read by the engine (crates/account/src/journeys/lines.rs), the extension (walks/panel/copy.js) and the service, which
 // keeps a copy. Everything after `export default` is plain JSON, so all three parse it the same way: keep it that way.
@@ -68,11 +68,13 @@ export default {
     },
     "no-cast": {
       "cli": "{app} has no personas yet, so there's no one to take the journey. Add personas to it in Impeccable first.",
+      "cli-own": "You have no personas yet, so there's no one to take the journey. Make one in Impeccable first.",
       "panel": null,
       "mcp": "This app has no personas yet. Create one with persona.create."
     },
     "no-persona": {
       "cli": "{app} has no persona called {persona}. See them with `{personas}`, or leave out --as.",
+      "cli-own": "You have no persona called {persona}. See yours with `{personas}`, or leave out --as.",
       "panel": "This persona isn’t in an app you can reach. Pick another.",
       "mcp": "No persona by that name. Ask the person which one, or make a new one with persona.create."
     },
@@ -268,11 +270,13 @@ export default {
     },
     "no-cast": {
       "cli": "{persona|That persona} isn't one of {app}'s personas any more, so nothing started. Pick another with --as, then run this again.",
+      "cli-own": "{persona|That persona} isn't one of your personas any more, so nothing started. Pick another with --as, then run this again.",
       "panel": null,
       "mcp": "{persona|That persona} isn't one of this app's personas any more, so nothing started. Ask the person to pick another, then start again."
     },
     "no-persona": {
       "cli": "{persona|That persona} isn't one of {app}'s personas any more, so nothing started. Pick another with --as, then run this again.",
+      "cli-own": "{persona|That persona} isn't one of your personas any more, so nothing started. Pick another with --as, then run this again.",
       "panel": null,
       "mcp": "{persona|That persona} isn't one of this app's personas any more, so nothing started. Ask the person to pick another, then start again."
     },

@@ -408,6 +408,7 @@ jobs:
           cargo test -p impeccable --lib designer::
           cargo test -p impeccable --lib loop_connect::
           cargo test -p impeccable --test designer --test loop_connect
+          cargo test -p impeccable --test journeys at_a_terminal
 
   launcher-windows:
     runs-on: namespace-profile-impeccable-windows

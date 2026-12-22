@@ -410,8 +410,15 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             }
             0
         }
-        Err(message) => { io.err(&format!("{message}\n")); 1 }
+        Err(message) => failed(&message, io),
     }
+}
+
+/// Prints the error and exits [`crate::next_step::SIGNED_OUT`] when its line
+/// says to sign in, else 1.
+fn failed(message: &str, io: &mut Io) -> i32 {
+    io.err(&format!("{message}\n"));
+    if message == login_needed(&io.env) { crate::next_step::SIGNED_OUT } else { 1 }
 }
 
 fn run_read(args: &[String], io: &mut Io) -> i32 {
@@ -450,7 +457,7 @@ fn run_read(args: &[String], io: &mut Io) -> i32 {
             }
             0
         }
-        Err(message) => { io.err(&format!("{message}\n")); 1 }
+        Err(message) => failed(&message, io),
     }
 }
 

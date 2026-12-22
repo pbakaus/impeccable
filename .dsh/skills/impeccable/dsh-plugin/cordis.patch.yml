@@ -1,0 +1,13 @@
+# Impeccable design hook bundle for DeepSeek Harness.
+#
+# One host plugin. It listens on `tools/post-execute` (per-edit pass) and
+# `agent/turn-stopping` (deep Stop pass) and runs the Impeccable launcher that
+# ships with the skill this package sits in.
+- insert:
+    - id: impeccable-design-hook
+      name: impeccable-design-hook
+      config:
+        stopPass: true
+        maxStopSteersPerTurn: 2
+        timeoutMs: 5000
+        stopTimeoutMs: 30000
