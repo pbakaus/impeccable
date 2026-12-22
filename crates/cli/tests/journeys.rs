@@ -61,6 +61,14 @@ fn status(state: &str, outcome: Value) -> Value {
     })
 }
 
+/// A plan id shaped as the service signs one: `<base64url body>.<base64url signature>`, the body carrying the steps.
+fn signed_plan_id(steps: &Value) -> String {
+    use base64::Engine;
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let body = json!({ "u": "user-1", "s": steps, "d": "ab".repeat(32), "e": 1_766_000_000_000u64 });
+    format!("{}.{}", b64(body.to_string().as_bytes()), b64(&[0xfb; 32]))
+}
+
 fn stdout_json(out: &Output) -> Value {
     serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|_| panic!("stdout is not one JSON object: {}", String::from_utf8_lossy(&out.stdout)))
@@ -125,7 +133,7 @@ fn an_agent_starts_one_detached_reads_where_it_stands_and_calls_it_off() {
 
 #[test]
 fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
-    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro told about Pro or its pricing before Pro is on sale, a page on another site being accepted, Impeccable's own missing piece blamed on the person's extension, a password in the address printed back, and a refusal losing the persona, address or command it names.
+    // Catches: a refusal read as "unreachable" (an agent would retry it forever), a missing journeys scope not sending the person to sign in, an account without Pro not told that journeys come with Pro and where its trial starts, another refusal naming Pro or pricing, a page on another site being accepted, Impeccable's own missing piece blamed on the person's extension, a password in the address printed back, and a refusal losing the persona, address or command it names.
     let (fake, env) = signed_in("journeys-refused");
     let run = || {
         impeccable(&env, &["journeys", "add a todo", "--url", "http://ana:hunter2@localhost:5173", "--repo", "acme/storefront", "--as", "mira", "--json"])
@@ -138,7 +146,7 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
         (404, Value::Null, "not-enabled", 2, ""),
         (409, json!({ "error": "no-cast" }), "no-cast", 2, ""),
         (409, json!({ "error": "no-browser" }), "no-browser", 2, ""),
-        (403, json!({ "error": "not-pro" }), "not-pro", 2, ""),
+        (403, json!({ "error": "not-pro" }), "not-pro", 2, "/app/-/account?tab=plan"),
         (403, json!({ "error": "insufficient_scope" }), "not-signed-in", 4, "login"),
         (500, json!({}), "unreachable", 2, ""),
         (418, json!({}), "unknown", 2, ""),
@@ -165,8 +173,9 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
             assert_ne!(line, unknown, "{error}: read as a code this version doesn't know");
         }
         assert!(line.contains(carries), "{error}: {line}");
-        // Pro isn't on sale yet: no refusal names Pro or its pricing.
-        assert!(!line.contains("Pro") && !line.contains("pricing"), "{status}: {line}");
+        // Only an account without Pro hears of Pro: the line names it with its trial.
+        assert_eq!(line.contains("Pro") && line.contains("trial"), error == "not-pro", "{status}: {line}");
+        assert!(!line.contains("pricing"), "{status}: {line}");
         // A refused start is never the person's extension: that is checked once the journey waits for Chrome.
         assert!(!line.contains("chromewebstore.google.com"), "{status}: {line}");
         assert!(!line.contains("--cloud") && !line.contains("hunter2"), "{status}: {line}");
@@ -179,6 +188,29 @@ fn each_way_a_journey_cannot_start_has_its_code_and_exit() {
     assert_eq!(stdout_json(&out)["error"], "private-url");
     assert!(!String::from_utf8_lossy(&out.stderr).contains("hunter2"));
     assert_eq!(fake.hits(ONE), 0);
+}
+
+#[test]
+fn a_refused_list_says_what_cant_be_seen_and_a_refused_start_what_cant_start() {
+    // Catches: `journeys personas` or `saved` refused `no-access` telling the person they can't start journeys, when
+    // nothing was being started (and the repository may only have moved), and the read line leaking into a start.
+    let (fake, env) = signed_in("journeys-read-refused");
+    let refused = json!({ "error": "no-access" });
+    answer(&fake, "GET", "/cli/v1/personas", 403, refused.clone());
+    answer(&fake, "GET", "/cli/v1/workflows", 403, refused.clone());
+    fake.route("POST", START, 403, vec![], refused.to_string());
+    for (args, says) in [
+        (&["journeys", "personas"][..], "You can't see acme/storefront's personas with this sign-in."),
+        (&["journeys", "saved"][..], "You can't see acme/storefront's saved journeys with this sign-in."),
+        (&["journeys", "add a todo", "--url", "https://shop.example"][..], "You can't start journeys in acme/storefront."),
+    ] {
+        let out = impeccable(&env, &[args, &["--repo", "acme/storefront", "--json"]].concat()).output().unwrap();
+        let line = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(stdout_json(&out)["error"], "no-access", "{args:?}");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(line.contains(says), "{args:?}: {line}");
+        assert_eq!(line.contains("--repo owner/name"), args[1] != "add a todo", "{args:?}: {line}");
+    }
 }
 
 #[test]
@@ -215,6 +247,30 @@ fn a_refused_pull_request_start_names_the_pull_request_and_each_code_has_its_own
         assert_eq!(line.contains("#12732"), names_pr, "{code}: {line}");
         assert!(!line.contains("Pro") && !line.contains("pricing"), "{code}: {line}");
     }
+}
+
+#[test]
+fn a_refused_plan_says_which_case_it_was() {
+    // Catches: a refused --plan listing every reason it might have been when the service said which one, and a service
+    // from before `why` (or a `why` this version doesn't know) losing the code's own line.
+    let (fake, env) = signed_in("journeys-why");
+    let refused = |body: Value| {
+        answer(&fake, "POST", START, 409, body);
+        let args = ["journeys", "buy the grey jacket", "--url", "https://shop.example/", "--repo", "acme/storefront", "--json", "--plan", "plan-1"];
+        let out = impeccable(&env, &args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        (stdout_json(&out), String::from_utf8_lossy(&out.stderr).trim().to_string())
+    };
+    let (json, plain) = refused(json!({ "error": "bad-plan" }));
+    assert_eq!(json, json!({ "error": "bad-plan" }));
+    assert!(plain.contains("without --plan"), "{plain}");
+    for (why, says) in [("expired", "more than 30 minutes old"), ("other-journey", "made for another goal"), ("used", "started a journey already")] {
+        let (json, line) = refused(json!({ "error": "bad-plan", "why": why }));
+        assert_eq!(json, json!({ "error": "bad-plan", "why": why }));
+        assert!(line.contains(says) && line.contains("without --plan"), "{why}: {line}");
+        assert_ne!(line, plain, "{why}");
+    }
+    assert_eq!(refused(json!({ "error": "bad-plan", "why": "a-new-why" })), (json!({ "error": "bad-plan" }), plain));
 }
 
 #[test]
@@ -588,8 +644,8 @@ fn steps_print_what_json_has_and_a_score_without_a_total_keeps_its_parts() {
 
 #[test]
 fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
-    // Catches: a script left hanging on a plan, a risky plan started with nobody's yes, the plan's id not reaching the
-    // rerun that starts it, a plan the service sends back read as a start, and a yes given with --plan asked again of
+    // Catches: a script left hanging on a plan, a risky plan started with nobody's yes, the service's signed plan id
+    // read as an answer this version can't understand, the plan's id not reaching the rerun that starts it, a plan the service sends back read as a start, and a yes given with --plan asked again of
     // the person's Loop.
     let (fake, env) = signed_in("journeys-plan");
     let run = |extra: &[&str]| {
@@ -598,15 +654,17 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
             .unwrap()
     };
     let steps = json!([{ "text": "Open the shop", "risky": false }, { "text": "Pay for the mug", "risky": true, "kind": "pay" }]);
-    let held = json!({ "state": "needs_confirm", "plan": { "id": "plan-7", "steps": steps, "risky": true } });
+    let plan = signed_plan_id(&steps);
+    assert!(plan.len() > 128 && plan.contains('.') && plan.contains('-') && plan.contains('_'), "{plan}");
+    let held = json!({ "state": "needs_confirm", "plan": { "id": plan, "steps": steps, "risky": true } });
     answer(&fake, "POST", START, 200, held.clone());
     let posts = fake.hits(START);
     let out = run(&["--json"]);
     assert_eq!(out.status.code(), Some(3));
     let v = stdout_json(&out);
-    assert_eq!((&v["state"], &v["plan"]["id"]), (&json!("needs_confirm"), &json!("plan-7")));
+    assert_eq!((&v["state"], &v["plan"]["id"]), (&json!("needs_confirm"), &json!(plan)));
     let said = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(said.contains("Pay for the mug") && said.contains("--plan plan-7"), "{said}");
+    assert!(said.contains("Pay for the mug") && said.contains(&format!("--plan {plan}")), "{said}");
     // Asked once, nothing started, nothing read or called off.
     assert_eq!((fake.hits(START), fake.hits(ONE)), (posts + 1, 0));
     // The time the id still works, from the service's `plan.until`, when it sends one; 30 minutes when it sends none.
@@ -618,13 +676,17 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
     assert!(said.contains("within about 12 minutes."), "{said}");
     answer(&fake, "POST", START, 200, held.clone());
     // A plan sent back to a run that gave one is one the service wouldn't take.
-    let out = run(&["--plan", "plan-7", "--json"]);
+    let out = run(&["--plan", &plan, "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-plan")));
+    // An id no plan was printed with is refused here, before the service hears of it.
+    let out = run(&["--plan", "plan 7; ls", "--json"]);
+    assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
+    assert_eq!(fake.hits(START), posts + 3);
     // A plan starts one journey: several devices would hand the next one a plan already used.
-    let out = run(&["--plan", "plan-7", "--device", "phone,tablet", "--json"]);
+    let out = run(&["--plan", &plan, "--device", "phone,tablet", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-usage")));
     answer(&fake, "POST", START, 409, json!({ "error": "bad-plan" }));
-    let out = run(&["--plan", "plan-7", "--json"]);
+    let out = run(&["--plan", &plan, "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["error"]), (Some(2), &json!("bad-plan")));
 
     // The rerun with its id starts it; held on the person's Loop meanwhile, the yes it carries is sent for it.
@@ -638,10 +700,10 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
         }
         answer(&fake, "POST", START, 200, v);
         let answers = fake.hits(ANSWER);
-        let out = run(&["--plan", "plan-7", "--detach", "--json"]);
+        let out = run(&["--plan", &plan, "--detach", "--json"]);
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
         let sent = fake.record.lock().unwrap().bodies.iter().rev().find(|(p, _)| p == START).cloned().unwrap().1;
-        assert_eq!(sent["plan"], json!("plan-7"));
+        assert_eq!(sent["plan"], json!(plan));
         assert_eq!(fake.hits(ANSWER), answers + yes, "loop open: {loop_open}");
     }
     // A safe plan is shown and started at once.
@@ -649,6 +711,66 @@ fn a_risky_plan_starts_only_once_it_is_said_yes_to() {
     let out = run(&["--detach"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out.stdout).contains("Open the shop"));
+}
+
+/// At a terminal (macOS `script` gives it one), a risky plan with the service's signed id is shown and asked about;
+/// a no starts nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn at_a_terminal_a_risky_plan_is_asked_about() {
+    use std::io::{Read, Write};
+    let (fake, env) = signed_in("journeys-plan-terminal");
+    let steps = json!([{ "text": "Open the shop", "risky": false }, { "text": "Pay for the mug", "risky": true, "kind": "pay" }]);
+    let held = json!({ "state": "needs_confirm", "plan": { "id": signed_plan_id(&steps), "steps": steps, "risky": true } });
+    answer(&fake, "POST", START, 200, held);
+    let posts = fake.hits(START);
+    let bin = env!("CARGO_BIN_EXE_impeccable");
+    let args = ["-q", "/dev/null", bin, "journeys", "buy a mug", "--url", "https://shop.example", "--repo", "acme/storefront"];
+    // The same environment a run here gets, under `script`.
+    let run = impeccable(&env, &[]);
+    let mut child = Command::new("/usr/bin/script")
+        .args(args)
+        .env_clear()
+        .envs(run.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .current_dir(&env["HOME"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A lost answer must fail the test, not hang it: end this exact child after 30 s.
+    let pid = child.id().to_string();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = done.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        if !flag.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = Command::new("/bin/kill").args(["-9", &pid]).status();
+        }
+    });
+    // Typed once the question is on screen: a reply typed earlier is dropped.
+    let (mut stdout, mut stdin) = (child.stdout.take().unwrap(), child.stdin.take());
+    let (mut seen, mut buf) = (Vec::new(), [0u8; 4096]);
+    loop {
+        let n = stdout.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        seen.extend_from_slice(&buf[..n]);
+        if String::from_utf8_lossy(&seen).contains("Start it? [y/n]") {
+            if let Some(mut s) = stdin.take() {
+                s.write_all(b"n\n").unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+    drop(stdin);
+    child.wait().unwrap();
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let said = String::from_utf8_lossy(&seen);
+    assert!(said.contains("Pay for the mug") && said.contains("Start it? [y/n]") && said.contains("OK, nothing ran."), "{said}");
+    assert!(!said.contains("out of date"), "{said}");
+    assert_eq!(fake.hits(START), posts + 1);
 }
 
 #[test]
@@ -724,11 +846,17 @@ fn a_past_journey_is_found_by_the_list_or_by_any_of_its_links() {
         assert!(!String::from_utf8_lossy(&out.stderr).contains("Update"), "{args:?}");
     }
     let listed = json!({ "journeys": [{ "id": "j1", "persona": "Mira", "task": "Buy the blue mug", "state": "done",
-        "verdict": { "outcome": "friction", "words": "With friction" }, "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
+        "verdict": { "outcome": "partway", "words": "Got partway" }, "ending": { "outcome": "said-no", "words": "You said No" },
+        "issueCount": 3, "reviewIncomplete": true, "startedAt": "2026-12-14T10:02:11.000Z" }], "more": 0 });
     answer(&fake, "GET", START, 200, listed.clone());
     let out = run(&["journeys", "list"]);
     let said = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(said.contains("j1") && said.contains("Buy the blue mug") && said.contains("Mira"), "{said}");
+    // How it ended is the service's `ending` when it sends one, over its verdict.
+    assert!(said.contains("You said No") && !said.contains("Got partway"), "{said}");
+    // Its issues by the service's one count, the same the status and the extension's History say, and that its review
+    // didn't finish where the service says so.
+    assert!(said.contains("3 issues · review didn't finish"), "{said}");
     assert_eq!(stdout_json(&run(&["journeys", "list", "--json"])), listed);
     // With the list there, the same answer is a journey that isn't the person's.
     let out = run(&["journeys", "status", "https://app.example/app/acme/runs/r1/personas/mira", "--json"]);
@@ -1051,8 +1179,11 @@ fn chrome_says_whether_it_is_there_and_why_it_never_took_a_journey() {
     };
     let lost = failed(None);
     const STORE: &str = "chromewebstore.google.com/detail/impeccable/";
-    // A missing or too-old extension gives the store link; Chrome closed or busy doesn't.
-    let whys = [("no-extension", true), ("extension-offline", false), ("site-not-allowed", true), ("not-picked-up", false)].map(|(w, store)| (failed(Some(w)), store));
+    // A missing or too-old extension gives the store link; Chrome closed or busy, or a site question nobody answered, doesn't.
+    let whys = [("no-extension", true), ("extension-offline", false), ("extension-outdated", true), ("site-unanswered", false), ("not-picked-up", false)]
+        .map(|(w, store)| (failed(Some(w)), store));
+    // An older service's one code for both reads as the terminal always read it: the extension is too old.
+    assert_eq!(failed(Some("site-not-allowed")), whys[2].0);
     for (i, (said, store)) in whys.iter().enumerate() {
         assert_ne!(said, &lost, "{i}");
         assert!(whys.iter().filter(|(w, _)| w == said).count() == 1, "{i}");
@@ -1208,4 +1339,125 @@ fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
         assert!(said.contains(count) && said.contains("step 3 on /signup") && said.contains("It wanted an account."), "{said}");
         assert!(!said.contains("3 issues") && !said.contains("1 issue\n"), "{said}");
     }
+}
+
+#[test]
+fn a_list_takes_the_agents_filters_says_when_none_match_and_names_each_repository() {
+    // Catches: --state, --after and --app refused or not sent, a filter that matches nothing read as an account with no
+    // journeys, the hint to older ones dropping the filters, and a row that doesn't say which repository it ran in.
+    let (fake, env) = signed_in("journeys-filters");
+    let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+    let said = |args: &[&str]| String::from_utf8_lossy(&run(args).stdout).to_string();
+    let filtered = "/cli/v1/journeys?repo=acme%2Fstorefront&app=main&state=done&after=2026-12-01";
+    answer(&fake, "GET", filtered, 200, json!({ "journeys": [] }));
+    let args = ["journeys", "list", "--repo", "acme/storefront", "--app", "main", "--state", "done", "--after", "2026-12-01"];
+    assert_eq!(said(&args), "No journeys match --repo acme/storefront --app main --state done --after 2026-12-01.\n");
+    answer(&fake, "GET", START, 200, json!({ "journeys": [] }));
+    assert!(said(&["journeys", "list"]).starts_with("No journeys yet."));
+
+    let older = "2026-12-14T08:00:00.000Z";
+    let row = |id: &str, repo: Value| json!({ "id": id, "persona": "Mira", "task": "Buy the blue mug", "state": "done", "repo": repo, "createdAt": "2026-12-14T10:02:11.000Z" });
+    answer(&fake, "GET", "/cli/v1/journeys?state=done&limit=2", 200, json!({ "journeys": [row("j1", json!("acme/storefront")), row("j2", Value::Null)], "older": older }));
+    let lines: Vec<String> = said(&["journeys", "list", "--state", "done", "--limit", "2"]).lines().map(str::to_string).collect();
+    assert_eq!(
+        (lines[0].ends_with("Mira · Ended  acme/storefront"), lines[2].ends_with("Mira · Ended"), lines[4].contains(&format!("journeys list --state done --before {older}"))),
+        (true, true, true),
+        "{lines:?}"
+    );
+
+    let out = run(&["journeys", "list", "--state", "running"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--state needs one of queued,"));
+}
+
+#[test]
+fn a_steps_picture_is_saved_with_the_login_and_a_missing_one_is_named() {
+    // Catches: the picture fetched without the login (the fake answers a /cli/ route only to a signed request), the
+    // file not written where it says, a journey with no such step read as journeys being off, and a service without
+    // the route read as a missing picture.
+    let (fake, env) = signed_in("journeys-still");
+    fake.route("GET", "/cli/v1/journeys/j1/stills/2", 200, vec![("content-type", "image/webp".into())], b"RIFF-webp".to_vec());
+    let out = impeccable(&env, &["journeys", "still", "j1", "2", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let v = stdout_json(&out);
+    let file = v["file"].as_str().unwrap();
+    assert_eq!((&v["id"], &v["step"], file.ends_with("impeccable-journey-j1-step-2.webp")), (&json!("j1"), &json!(2), true));
+    assert_eq!(std::fs::read(file).unwrap(), b"RIFF-webp");
+    let _ = std::fs::remove_file(file);
+
+    // A step past the journey's last names the steps that have one; a service without the route says so, never "no picture".
+    answer(&fake, "GET", ONE, 200, json!({ "id": "j1", "state": "done", "steps": [{ "n": 1, "did": "Opened /" }, { "n": 2, "did": "Clicked Buy" }] }));
+    answer(&fake, "GET", "/cli/v1/journeys/j1/stills/9", 404, json!({ "error": "no-outing" }));
+    fake.route("GET", "/cli/v1/journeys/j1/stills/1", 404, vec![("content-type", "text/plain".into())], "404 Not Found");
+    for (step, code, said) in [("9", "no-still", "no picture for step 9 of that journey. Steps 1 to 2 have one."), ("1", "not-built", "doesn't send a journey's pictures to the terminal yet")] {
+        let out = impeccable(&env, &["journeys", "still", "j1", step, "--json"]).output().unwrap();
+        assert_eq!((out.status.code(), stdout_json(&out)), (Some(2), json!({ "error": code, "id": "j1" })));
+        let line = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(line.contains(said) && (code == "no-still" || !line.contains("no picture")), "{line}");
+    }
+
+    let out = impeccable(&env, &["journeys", "still", "j1"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(fake.hits("/cli/v1/journeys/j1/stills/9"), 1);
+}
+
+#[test]
+fn personas_of_your_own_are_made_and_removed_outside_any_repository() {
+    // Catches: no way to make or remove a persona from the terminal, a create that sends anything but the person's
+    // words and choices, a name already taken changed with no word, and `journeys create` read as a goal called create.
+    let (fake, env) = signed_in("journeys-own-personas");
+    answer(&fake, "POST", "/cli/v1/personas", 200, json!({ "slug": "ruth", "persona": { "name": "Ruth", "role": "Retired teacher" }, "taken": "Gloria" }));
+    let out = impeccable(&env, &["journeys", "personas", "create", "Gloria again, a retired teacher", "--device", "phone", "--disability", "low-vision"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("already have a persona called Gloria, so this one is called Ruth") && said.contains("--as ruth"), "{said}");
+    let (path, sent) = fake.record.lock().unwrap().bodies.last().cloned().unwrap();
+    assert_eq!(path, "/cli/v1/personas");
+    assert_eq!([&sent["description"], &sent["device"], &sent["disability"]], [&json!("Gloria again, a retired teacher"), &json!("mobile"), &json!("low-vision")]);
+    assert!(sent["requestId"].as_str().is_some_and(|id| id.len() >= 8), "{sent}");
+
+    answer(&fake, "POST", "/cli/v1/personas/gloria/remove", 200, json!({ "removed": "gloria" }));
+    let out = impeccable(&env, &["journeys", "personas", "remove", "gloria", "--json"]).output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string()), (Some(0), json!({ "removed": "gloria" }).to_string()));
+    answer(&fake, "POST", "/cli/v1/personas/maya/remove", 404, json!({ "error": "not-found", "yours": ["ruth"] }));
+    let out = impeccable(&env, &["journeys", "personas", "remove", "maya"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.code() == Some(2) && said.contains("None of your own personas") && !said.contains("Update"), "{said}");
+
+    // A service without the door answers a bare 404, which is not journeys being off; an account without Pro hears of Pro and its trial.
+    fake.route("POST", "/cli/v1/personas", 404, vec![("content-type", "text/plain".into())], "404 Not Found");
+    answer(&fake, "POST", "/cli/v1/personas/gloria/remove", 403, json!({ "error": "not-pro", "message": "Personas of your own come with Impeccable Pro." }));
+    for (args, code, line) in [
+        (&["journeys", "personas", "create", "Gloria, a retired teacher", "--json"][..], "not-built", "can't make personas from the terminal yet"),
+        (&["journeys", "personas", "remove", "gloria", "--json"], "not-pro", "come with Impeccable Pro. Start your 14-day trial at https://app.impeccable.style/app/-/account?tab=plan"),
+    ] {
+        let out = impeccable(&env, args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!((out.status.code(), stdout_json(&out)["error"].clone()), (Some(2), json!(code)), "{said}");
+        assert!(said.contains(line) && !said.contains("aren't on"), "{said}");
+    }
+
+    // Usage refusals send nothing: too short, two devices, an unknown disability, and `journeys create`.
+    let before = fake.hits("/cli/v1/personas");
+    for args in [&["journeys", "personas", "create", "Gloria"][..], &["journeys", "personas", "create", "Gloria, a teacher", "--device", "phone,tablet"], &["journeys", "personas", "create", "Gloria, a teacher", "--disability", "tired"], &["journeys", "create", "--url", "http://localhost:5173/"]] {
+        let out = impeccable(&env, args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    let out = impeccable(&env, &["journeys", "create", "--url", "http://localhost:5173/"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("journeys personas create"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!((fake.hits("/cli/v1/personas"), fake.hits(START)), (before, 0));
+}
+
+#[test]
+fn a_status_counts_issues_by_the_services_one_count() {
+    // Catches: the terminal counting the findings it was sent (cut at 20, and without issues no finding says) where the
+    // service sends the one count every door shows, so the status and the extension's History disagreed.
+    let (fake, env) = signed_in("journeys-one-count");
+    let mut read = reviewed(&fake);
+    read["issueCount"] = json!(3);
+    read["reviewIncomplete"] = json!(true);
+    answer(&fake, "GET", ONE, 200, read);
+    let said = String::from_utf8_lossy(&impeccable(&env, &["journeys", "status", "j1"]).output().unwrap().stdout).to_string();
+    // A review that didn't finish: the walk's own count, said so as every door says it.
+    assert!(said.contains("3 issues") && !said.contains("2 issues") && said.contains("review didn't finish"), "{said}");
 }

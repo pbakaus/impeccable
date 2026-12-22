@@ -595,7 +595,7 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
             }
             Err(DrainError::Failed(e)) => {
                 io.err(&format!("{e}\n"));
-                1
+                exit_for(&e)
             }
         };
     }
@@ -607,24 +607,31 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
         }
         Err(e) => {
             io.err(&format!("{e}\n"));
-            1
+            exit_for(&e)
         }
     }
 }
 
+/// [`impeccable_account::SIGNED_OUT`] when the error's line says to sign in
+/// (it ends as [`format_session_error`]'s sign-in lines do), else 1.
+fn exit_for(message: &str) -> i32 {
+    let run_login = format!("Run `{}` and try again.", impeccable_account::login_command_here());
+    if message.ends_with(&run_login) { impeccable_account::SIGNED_OUT } else { 1 }
+}
+
 fn format_session_error(err: SessionError) -> (String, bool) {
+    let login = impeccable_account::login_command_here();
     match err {
         SessionError::NotSignedIn => (
-            "You are not signed in to Impeccable. Run `impeccable login` and try again.".into(),
+            format!("You are not signed in to Impeccable. Run `{login}` and try again."),
             true,
         ),
         SessionError::Expired => (
-            "Your Impeccable sign-in expired or was revoked. Run `impeccable login` and try again."
-                .into(),
+            format!("Your Impeccable sign-in expired or was revoked. Run `{login}` and try again."),
             true,
         ),
         SessionError::Api(ApiError::Status { status: 401, .. }) => (
-            "Your Impeccable sign-in needs attention. Run `impeccable login` and try again.".into(),
+            format!("Your Impeccable sign-in needs attention. Run `{login}` and try again."),
             true,
         ),
         SessionError::Api(ApiError::Status { status: 403, code, .. }) => (
@@ -2748,6 +2755,23 @@ mod tests {
         cap_srv.join().unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(err.contains("exceeded 2 pages"));
+    }
+
+    #[test]
+    fn signed_out_exits_as_the_journeys_help_says() {
+        let tmp = std::env::temp_dir().join(format!("loop-listen-signed-out-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut env = std::collections::HashMap::new();
+        env.insert("HOME".into(), tmp.to_string_lossy().into_owned());
+        env.insert("IMPECCABLE_ACCOUNT_URL".into(), "http://127.0.0.1:9".into());
+        env.insert("IMPECCABLE_CREDENTIAL_STORE".into(), "file".into());
+        for args in [vec!["--once".to_string()], vec![]] {
+            let (mut io, captured) = Io::captured("", tmp.clone(), env.clone());
+            assert_eq!(run(&args, &mut io), impeccable_account::SIGNED_OUT, "{args:?}");
+            let err = String::from_utf8(captured.stderr.borrow().clone()).unwrap();
+            assert!(err.contains("not signed in"), "{err}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

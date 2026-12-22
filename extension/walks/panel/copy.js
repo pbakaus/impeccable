@@ -1,7 +1,14 @@
 // Every word a person reads from journeys, in one place: the side panel and the badge on the journey's tab. The
-// person sees a "workflow" and a "journey"; no internal name appears here.
+// person sees a "workflow" and a "journey"; no internal name appears here. A refusal or an early ending the service
+// names by a code says what the terminal and the person's agent say: its words are in walks/journey-lines.js.
 //
 // Voice: short and plain, a little human where nothing failed, never cute about a failure, said once.
+
+import LINES from '../journey-lines.js';
+
+/** The side panel's line for a refusal or an early ending, from the table every door reads (walks/journey-lines.js). */
+const told = (section, code, vars = {}) => LINES[section][code].panel
+  .replace(/\{([^}|]+)(?:\|([^}]*))?\}/g, (_, name, fallback) => vars[name] || LINES.facts[name] || fallback || '');
 
 const issues = (n) => (n === 1 ? '1 issue' : `${n} issues`);
 const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; } };
@@ -309,17 +316,17 @@ export const COPY = {
     tab: 'A journey can’t start on this tab. Open a web page first.',
     unavailable: 'Journeys from the extension aren’t available yet.',
     scope: 'Sign in again to start journeys.',
-    'not-pro': 'This account doesn’t have Impeccable Pro.',
-    plan: 'That plan ran out. Send the task again.',
-    'too-many': 'That’s a lot of journeys for now. Try again later.',
-    'no-plan': 'Couldn’t make a plan. Try again.',
-    'not-team': 'Journeys in this workspace need Impeccable Team.',
-    'not-enabled': 'Journeys aren’t on for this workspace yet.',
-    'no-persona': 'This persona isn’t in an app you can reach. Pick another.',
-    busy: 'A journey is already running. Wait for it to finish.',
-    'not-started': 'Couldn’t start it on our side. Try again in a minute.',
-    'bad-url': 'A journey can’t open this page. Try a public web page.',
-    'no-repo': 'This persona’s repository isn’t connected any more. Pick another.',
+    'not-pro': told('refused', 'not-pro'),
+    plan: told('refused', 'bad-plan'),
+    'too-many': told('refused', 'too-many'),
+    'no-plan': told('refused', 'no-plan'),
+    'not-team': told('refused', 'not-team'),
+    'not-enabled': told('refused', 'not-enabled'),
+    'no-persona': told('refused', 'no-persona'),
+    busy: told('refused', 'busy'),
+    'not-started': told('refused', 'not-started'),
+    'bad-url': told('refused', 'bad-url'),
+    'no-repo': told('refused', 'no-repo'),
     failed: 'Couldn’t do that. Try again.',
   },
   plan: {
@@ -404,7 +411,7 @@ export const COPY = {
     failed: 'The journey ended.',
     found: (name, n) => `${name || 'Your persona'} found ${issues(n)}`,
     beforeStop: 'before you stopped the journey',
-    saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} didn’t get it done.`,
+    saidNo: (name, n) => `You said No at step ${n}, so ${name || 'your persona'} got partway.`,
     /** What the persona typed in, said when it ended: it's the person's tab now, and the page may still save that text. */
     /** `more`: it may have typed in other fields too, so the list is never said as if it were whole. */
     leftTyped: (name, fields, more = false) => {
@@ -427,6 +434,8 @@ export const COPY = {
     recent: 'Last 24 hours',
     earlier: 'Earlier',
     failed: 'Couldn’t load your journeys.',
+    /** Its review didn't finish, so its count is the walk's own: as the terminal and agents say it. */
+    reviewIncomplete: 'Review didn’t finish',
     /** How a journey ended, as its end screen says it. */
     ended: {
       issues: (name, n) => `${name} found ${issues(n)}`,
@@ -434,6 +443,17 @@ export const COPY = {
       stopped: (name) => `You stopped ${name}`,
       failed: (name) => `${name} didn’t finish`,
       running: (name) => `${name} is on the way`,
+    },
+    /** How a journey ended by the server's one list (`ending`), when it sends one: in the end screen's words. */
+    ending: {
+      through: (name) => `${name} got through`,
+      friction: (name, n) => (n ? `${name} got through, with ${issues(n)}` : `${name} got through, with friction`),
+      partway: (name) => `${name} got partway`,
+      'out-of-time': (name) => `${name} ran out of time`,
+      'said-no': (name) => `You said No, so ${name} got partway`,
+      stopped: (name) => `${name}’s journey stopped`,
+      'not-started': (name) => `${name} didn’t start`,
+      failed: (name) => `${name} stopped early`,
     },
     when: (at, now = Date.now()) => {
       const minutes = Math.floor((now - at) / 60_000);
@@ -449,12 +469,14 @@ export const COPY = {
   },
 
   failed: {
-    'tab-closed': 'The tab was closed.',
+    'tab-closed': told('ended', 'tab-closed'),
     connection: 'The connection dropped.',
-    'switched-off': 'Journeys were switched off, so this one stopped.',
-    'left-site': (site) => `The page left ${hostOf(site) || 'the allowed address'}.`,
+    'switched-off': told('ended', 'switched-off'),
+    'left-site': (site) => told('ended', 'left-site', { host: hostOf(site) }),
     unguarded: 'Chrome wouldn’t let the journey guard this page, so it stopped. Try again.',
-    unanswered: (site, name) => `${name || 'Your persona'} waited for your answer and stopped.`,
+    unanswered: (site, name) => told('ended', 'unanswered', { persona: name }),
+    /** Worded, but not heard yet: the service doesn't tell the panel this code, and its walk ends as `connection`. */
+    'held-too-long': told('ended', 'held-too-long'),
   },
 
   badge: {

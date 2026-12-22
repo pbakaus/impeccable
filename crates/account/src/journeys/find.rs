@@ -22,8 +22,13 @@ fn read(door: &mut Door, path: &str) -> Result<Value, Result<Option<String>, Sto
 /// Which journeys `journeys list` asks for.
 pub(super) struct Page<'a> {
     pub repo: Option<&'a str>,
+    pub app: Option<&'a str>,
     /// Everyone's journeys Impeccable walked on this pull request.
     pub pr: Option<u64>,
+    /// Only those in this state (`done`, `walking`, ...).
+    pub state: Option<&'a str>,
+    /// Only those asked for at or after this time.
+    pub after: Option<&'a str>,
     /// How many (the service's default when `None`).
     pub limit: Option<u32>,
     /// Only those asked for before this time.
@@ -37,6 +42,13 @@ const PAGES: usize = 5;
 /// `journeys list`: the person's own journeys, newest first.
 pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Result<i32, Stop> {
     let want = page.limit.unwrap_or(20) as usize;
+    // The filters as flags and as the service's query, in one order: for every page, the hint to older ones and an empty list.
+    let pr = page.pr.map(|n| n.to_string());
+    let filters: Vec<(&str, &str)> = [("repo", page.repo), ("app", page.app), ("pr", pr.as_deref()), ("state", page.state), ("after", page.after)]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v?)))
+        .collect();
+    let flags: String = filters.iter().map(|(k, v)| format!(" --{k} {v}")).collect();
     let mut before = page.before.map(str::to_string);
     let mut rows: Vec<Value> = Vec::new();
     let mut first: Option<Value> = None;
@@ -45,12 +57,7 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
     for _ in 0..PAGES {
         pages += 1;
         let mut query = url::form_urlencoded::Serializer::new(String::new());
-        if let Some(repo) = page.repo {
-            query.append_pair("repo", repo);
-        }
-        if let Some(pr) = page.pr {
-            query.append_pair("pr", &pr.to_string());
-        }
+        query.extend_pairs(&filters);
         // Later pages ask for what is still wanted, so the list stays within --limit.
         if let Some(limit) = page.limit {
             query.append_pair("limit", &(limit as usize - rows.len()).to_string());
@@ -101,8 +108,14 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
         return Ok(0);
     }
     if rows.is_empty() && older.is_none() {
-        let start_cmd = crate::next_step::command(&io.env, "journeys \"what to try\" --url <address>");
-        say.out(io, &format!("No journeys yet. Start one with `{start_cmd}`."));
+        // A filter that matches nothing is not an account with no journeys.
+        let asked = flags.clone() + &page.before.map_or(String::new(), |b| format!(" --before {b}"));
+        if asked.is_empty() {
+            let start_cmd = crate::next_step::command(&io.env, "journeys \"what to try\" --url <address>");
+            say.out(io, &format!("No journeys yet. Start one with `{start_cmd}`."));
+        } else {
+            say.out(io, &format!("No journeys match{}.", plain(&asked)));
+        }
         return Ok(0);
     }
     for j in &rows {
@@ -112,7 +125,9 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
             Value::String(name) => plain(name),
             p => plain(p["name"].as_str().unwrap_or("")),
         };
-        let how = match (j["verdict"]["words"].as_str(), j["state"].as_str().unwrap_or("")) {
+        // How it ended in the service's words: its `ending` (one list on every door), else its verdict.
+        let words = super::report::ending(j).and(j["ending"]["words"].as_str()).or(j["verdict"]["words"].as_str());
+        let how = match (words, j["state"].as_str().unwrap_or("")) {
             (Some(words), _) => plain(words),
             (None, "walking") => "Still going".into(),
             (None, "queued" | "waiting_for_browser") => "Not started yet".into(),
@@ -125,7 +140,20 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
         };
         let task = one_line(j["task"].as_str().unwrap_or(""), 80);
         let id = plain(j["id"].as_str().unwrap_or(""));
-        say.out(io, &format!("  {}  {}  {who} · {how}", say.bold(&id), say.dim(&when)));
+        // The service's one count, the same in the extension's History and on the status.
+        let count = j["issueCount"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map_or(String::new(), |n| format!(" · {}", super::plural(n, "issue")));
+        // Its review didn't finish, so the count is the walk's own: said as History and agents say it.
+        let unfinished = if j["reviewIncomplete"] == true {
+            " · review didn't finish"
+        } else {
+            ""
+        };
+        // Which repository it ran in; none for one in the person's own space.
+        let repo = j["repo"].as_str().map_or(String::new(), |r| say.dim(&format!("  {}", plain(r))));
+        say.out(io, &format!("  {}  {}  {who} · {how}{count}{unfinished}{repo}", say.bold(&id), say.dim(&when)));
         if !task.is_empty() {
             say.out(io, &format!("      {task}"));
         }
@@ -146,14 +174,7 @@ pub(super) fn list(door: &mut Door, page: Page, say: &Say, io: &mut Io) -> Resul
     }
     // The older ones (`more`: a count, from services before `older`).
     if let Some(older) = older.as_deref().filter(|o| super::time_shape(o)) {
-        let mut again = String::from("journeys list");
-        if let Some(repo) = page.repo {
-            again += &format!(" --repo {repo}");
-        }
-        if let Some(pr) = page.pr {
-            again += &format!(" --pr {pr}");
-        }
-        let older_cmd = crate::next_step::command(&io.env, &format!("{again} --before {older}"));
+        let older_cmd = crate::next_step::command(&io.env, &format!("journeys list{flags} --before {older}"));
         say.out(io, &say.dim(&format!("Older ones: `{older_cmd}`.")));
     } else if let Some(more) = first["more"].as_u64().filter(|n| *n > 0) {
         say.out(io, &say.dim(&format!("{more} older not shown. Narrow it with --repo owner/name.")));
@@ -173,7 +194,7 @@ fn when(iso: &str) -> String {
 
 /// A 404 with a code the route has no line of its own for, as any read's.
 fn not_found(code: String) -> SessionError {
-    SessionError::Api(ApiError::Status { status: 404, code: Some(code), field: None, apps: vec![] })
+    SessionError::Api(ApiError::Status { status: 404, code: Some(code), field: None, why: None, apps: vec![] })
 }
 
 /// What a link names: the id of the person's own journey, or a shared read.

@@ -35,6 +35,28 @@ pub fn run_login(env: &HashMap<String, String>) -> String {
     format!("Run `{}`.", login_command(env))
 }
 
+/// [`login_command`] for the credential store's own lines, where no `Io`
+/// reaches: the launcher and the npm shim export `IMPECCABLE_SELF` to the
+/// process, so it is spelled the same way.
+pub fn login_command_here() -> String {
+    login_command(&std::env::var("IMPECCABLE_SELF").map(|v| HashMap::from([("IMPECCABLE_SELF".to_string(), v)])).unwrap_or_default())
+}
+
+/// The exit code of a command that stops because it needs a sign-in, as the
+/// journeys help lists it.
+pub const SIGNED_OUT: i32 = 4;
+
+/// [`SIGNED_OUT`] when what stopped the command is fixed by signing in, else 1.
+pub(crate) fn exit_for(e: &crate::session::SessionError) -> i32 {
+    use crate::{http::ApiError, session::SessionError};
+    match e {
+        SessionError::NotSignedIn | SessionError::Expired | SessionError::KeychainMigrationRefused(_) => SIGNED_OUT,
+        SessionError::Api(ApiError::Status { status: 401, .. }) => SIGNED_OUT,
+        SessionError::Api(ApiError::Status { status: 403, code, .. }) if code.as_deref() == Some("insufficient_scope") => SIGNED_OUT,
+        _ => 1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,13 +111,14 @@ mod tests {
         let end = format!("`{SELF} login`.");
 
         let (mut io, cap) = Io::captured("", dir.clone(), env.clone());
-        assert_eq!(crate::run_whoami(&[], &mut io), 1);
+        assert_eq!(crate::run_whoami(&[], &mut io), SIGNED_OUT, "signed out, whoami exits as the journeys help says");
         let whoami = String::from_utf8_lossy(&cap.stderr.borrow()).trim_end().to_string();
 
         let insufficient = SessionError::Api(crate::http::ApiError::Status {
             status: 403,
             code: Some("insufficient_scope".into()),
             field: None,
+            why: None,
             apps: vec![],
         });
         let lines = [
@@ -116,5 +139,20 @@ mod tests {
         let page = crate::oauth::fail_page(&login_command(&env));
         assert!(page.ends_with(&format!("<code>{SELF} login</code>")), "{page}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Catches a hint or a help naming a sign-in command other than the one
+    // the refusals name, such as the journeys help's `impeccable login`.
+    #[test]
+    fn every_sign_in_hint_names_the_same_command() {
+        let env = env(&std::env::temp_dir(), Some(SELF));
+        let named = format!("{SELF} login");
+        let help = crate::journeys::usage(&env);
+        assert_eq!(help.matches(&format!("`{named}`")).count(), 2, "{help}");
+        assert!(!help.contains("`impeccable login`"), "{help}");
+        assert!(crate::stale_grant::notice(&env).contains(&format!("Run {named} ")));
+        assert!(crate::critiques::relogin(&env).ends_with(&named));
+        let process = login_command_here();
+        assert!(crate::store::keychain_error("write", -128).contains(&format!("Run {process} again")));
     }
 }

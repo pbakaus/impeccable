@@ -784,3 +784,19 @@ fn taste_transient_metadata_failure_does_not_cache_unoffered() {
         "after metadata recovers, the next taste.get must re-auth rather than stay permanently suppressed"
     );
 }
+
+// Catches an answer past the 1 MB this client reads (a journey's stills, five large ones) said as "can't be reached",
+// which sends the agent to wait and retry the same call.
+#[test]
+fn an_answer_too_large_to_read_says_so() {
+    let fake = Fake::start();
+    let env = fake.env("mcp-too-large");
+    login(&env, &mut |u: &str| browser(u), Duration::from_secs(10)).unwrap();
+    let big = json!({ "jsonrpc": "2.0", "id": 5, "result": { "content": [{ "type": "image", "data": "A".repeat(1_100_000) }] } });
+    fake.route("POST", "/mcp", 200, vec![("content-type", "application/json".into())], big.to_string());
+    let call = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "journey.status", "arguments": { "id": "j", "stills": [1, 2, 3, 4, 5] } } });
+    assert_eq!(
+        talk(&env, true, &call)["error"],
+        json!({ "code": -32603, "message": "Impeccable's answer was too large to read here (over 1 MB). Ask for less at once, such as fewer stills." })
+    );
+}

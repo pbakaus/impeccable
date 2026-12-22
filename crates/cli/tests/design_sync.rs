@@ -684,7 +684,7 @@ fn design_sync_stays_quiet_on_hooks_and_machine_output() {
 
 #[test]
 fn a_stale_design_grant_requires_the_current_service_offering() {
-    let notice = "Saving to your Impeccable account needs a fresh sign-in. Run npx impeccable login to turn it on.";
+    let notice = "Saving to your Impeccable account needs a fresh sign-in. Run ";
     let (fake, env) = signed_in("stale-design");
     let root = repo(&env, Some("https://github.com/acme/stale"));
     std::fs::write(root.join("DESIGN.md"), "# Design\n").unwrap();

@@ -263,20 +263,29 @@ export async function verifyProReady(api, { engine, sha, log = console.log } = {
     throw new NeedsPerson(`Pro repo main does not pin engine ${engine} (${sha}) yet: merge the engine bump PR and publish the production Pro build before promoting to stable`);
   }
   const escaped = engine.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const wanted = new RegExp(`\\(release production ${escaped}\\)$`);
+  const manual = new RegExp(`\\(release production ${escaped}\\)$`);
+  const auto = /\(auto staging->production\)$/;
+  const stagingJob = `publish-staging (${engine})`;
   const maxPages = 20;
   let exhausted = false;
   for (let page = 1; page <= maxPages; page++) {
     const { workflow_runs: runs = [] } = await api('GET', `/repos/${PRISTINE}/actions/workflows/cli-pro-release.yml/runs?branch=main&status=success&per_page=100&page=${page}`);
     for (const run of runs) {
       if (run.conclusion !== 'success') continue;
-      if (!wanted.test(String(run.display_title ?? ''))) continue;
+      const title = String(run.display_title ?? '');
+      const isManual = manual.test(title);
+      const isAuto = !isManual && auto.test(title);
+      if (!isManual && !isAuto) continue;
       const { jobs = [] } = await api('GET', `/repos/${PRISTINE}/actions/runs/${run.id}/jobs?per_page=100`);
       const publish = jobs.find((j) => j.name === 'publish');
-      if (publish?.conclusion === 'success') {
-        log(`✓ production Pro build for ${engine} is live: ${run.html_url ?? run.id}`);
-        return run;
+      if (publish?.conclusion !== 'success') continue;
+      if (isAuto) {
+        const staged = jobs.find((j) => j.name === stagingJob);
+        if (staged?.conclusion !== 'success') continue;
+        if (!run.head_sha || !(await pins(api, run.head_sha, sha))) continue;
       }
+      log(`✓ production Pro build for ${engine} is live: ${run.html_url ?? run.id}`);
+      return run;
     }
     if (runs.length < 100) {
       exhausted = true;

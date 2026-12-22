@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createProviderZip } from '../scripts/lib/zip.js';
-import { patchZip, patchTgz, zipEntries, readZipEntry } from '../scripts/lib/archive-patch.mjs';
+import { patchZip, patchTgz, patchTgzMode, tgzEntries, zipEntries, readZipEntry } from '../scripts/lib/archive-patch.mjs';
 
 const has = (cmd) => {
   try {
@@ -86,5 +86,29 @@ describe('archive patching', () => {
     assert.equal(fs.statSync(path.join(x, 'package/bin/cli.js')).mode & 0o777, 0o755);
     assert.equal(JSON.parse(fs.readFileSync(path.join(x, 'package/package.json'), 'utf8')).name, 'patch-fixture');
     assert.throws(() => patchTgz(before, () => false, 'x'), /nothing to patch/);
+  });
+
+  it('tgz mode: sets 0755 on a 0644 entry while keeping every other entry and file byte intact', { skip: (!posix || !has('tar')) && 'needs tar and Unix modes' }, () => {
+    const pkg = path.join(tmp, 'mode-pkg');
+    fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'mode-fixture', version: '1.0.0', files: ['bin'] }));
+    fs.writeFileSync(path.join(pkg, 'bin/impeccable'), '#!/bin/sh\necho ok\n', { mode: 0o644 });
+    const name = execFileSync('npm', ['pack', '--silent', '--pack-destination', tmp], { cwd: pkg, encoding: 'utf8' }).trim().split('\n').pop();
+    const before = fs.readFileSync(path.join(tmp, name));
+    const beforeModes = Object.fromEntries(tgzEntries(before).map((e) => [e.name, e.mode]));
+    assert.equal(beforeModes['package/bin/impeccable'] & 0o777, 0o644);
+    const { tgz, patched } = patchTgzMode(before, (n) => n === 'package/bin/impeccable', 0o755);
+    assert.deepEqual(patched, ['package/bin/impeccable']);
+    const afterModes = Object.fromEntries(tgzEntries(tgz).map((e) => [e.name, e.mode]));
+    assert.equal(afterModes['package/bin/impeccable'] & 0o777, 0o755);
+    assert.equal(afterModes['package/package.json'], beforeModes['package/package.json']);
+    const out = path.join(tmp, 'mode-patched.tgz');
+    fs.writeFileSync(out, tgz);
+    const x = path.join(tmp, 'mx');
+    fs.mkdirSync(x);
+    execFileSync('tar', ['-xzf', out, '-C', x]);
+    assert.equal(fs.statSync(path.join(x, 'package/bin/impeccable')).mode & 0o777, 0o755);
+    assert.equal(fs.readFileSync(path.join(x, 'package/bin/impeccable'), 'utf8'), '#!/bin/sh\necho ok\n');
+    assert.throws(() => patchTgzMode(before, () => false, 0o755), /nothing to patch/);
   });
 });

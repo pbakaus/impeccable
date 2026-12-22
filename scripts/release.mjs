@@ -218,6 +218,7 @@ const ENGINE_SOURCE_PATHS = [
   'browser-bundle', 'extension/walks/persona-options.json',
   'scripts/bundle-signing-keys.json', 'scripts/cli-pro-release-keys.json',
   'skill/scripts/live-browser*.js', 'skill/scripts/modern-screenshot.umd.js',
+  'extension/walks/journey-lines.js',
   'ui/component-review/theme.css', 'ui/component-review/fonts',
   'ui/component-review/vendor/*.css', 'ui/component-review/vendor/instrument-strip.js',
 ];

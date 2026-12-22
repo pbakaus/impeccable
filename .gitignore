@@ -125,11 +125,12 @@ talks/
 # time, and they enable clean submodule use. Run `bun run build` to refresh
 # them after editing skill/.
 #
-# Codex CLI consumes `.agents/skills/`; the asset-producer subagent ships
-# nested inside that skill (agents/*.toml), auto-discovered on install.
-# The project-local hook manifest is the one tracked `.codex/` artifact.
+# Codex CLI consumes `.agents/skills/`; its project hook manifest and
+# standalone subagent roles live under `.codex/`. Keep only those tracked.
 .codex/*
 !.codex/hooks.json
+!.codex/agents/
+!.codex/agents/**
 .astro/
 
 # Local-only scratch for exploratory scripts, parked pages, and unused asset candidates.
