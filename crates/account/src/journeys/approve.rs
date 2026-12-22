@@ -527,6 +527,8 @@ fn taken(answer: &Value, sent: &Value) -> String {
         ("plan", _) => "Said no. Nothing ran.".into(),
         (_, "continue") => "Going on.".into(),
         (_, "yes") => "Said yes. The journey goes on.".into(),
+        // Going to another site: the journey ends there rather than carry on without it.
+        _ if answer["answered"]["ask"] == "go" => "Said no. The journey ends here.".into(),
         _ => "Said no. The journey goes on without it.".into(),
     }
 }
@@ -683,6 +685,14 @@ pub(super) fn unix(iso: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_no_says_the_journey_goes_on_only_when_it_does() {
+        // Catches: a journey said to go on after a no to another site, which ends it, or said to end after any other no.
+        let said = |ask: Value| taken(&json!({ "answered": ask }), &json!({ "answer": "no" }));
+        let (go, step) = (said(json!({ "kind": "answer", "value": "no", "ask": "go" })), said(json!({ "kind": "answer", "value": "no" })));
+        assert_eq!([go.contains("goes on"), step.contains("goes on")], [false, true]);
+    }
 
     #[test]
     fn the_time_left_is_said_from_the_earliest_deadline_the_service_sent() {

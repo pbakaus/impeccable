@@ -501,8 +501,9 @@ const writesOf = (tab) => ({ held: tab.heldWrites ?? 0, refused: tab.refusedWrit
 let granted = [];
 /**
  * `strict`: a journey the person's own agent started with no press (REN-3189). It goes only to the sites the person
- * always allows that it was taken on for (`granted`, its start first), never to this machine's other ports, writes only
- * there (a deed the server approved opens them, as on any journey), and is never filmed, so its pill and Stop stay in view.
+ * always allows that it was taken on for (`granted`, its start first), or says yes to on the way (`mayGo`), where it
+ * only looks. Never to this machine's other ports; it writes only on the sites it was taken on for (a deed the server
+ * approved opens them, as on any journey), and is never filmed, so its pill and Stop stay in view.
  */
 let strict = false;
 export function grant(origins, { agentJourney = false } = {}) {
@@ -552,15 +553,17 @@ let asker = async () => 'no';
 export function onAsk(listener) { asker = listener; }
 
 /**
- * Whether the walked tab of the person's own walk may go to `url`, another site: only when the person says yes to it,
- * which makes it the walk's for the rest of it. Asked only of a move the walk's own click or key made, never while
- * going back, paused or already asking, once per site, and only so many times (guard.js). A No is kept: that site is
- * refused unasked from then on. The other end hears the question and its answer before the move goes on or fails.
+ * Whether the walked tab may go to `url`, another site: only when the person says yes to it, which lets the walk visit
+ * it for the rest of the journey, never change anything there (`writable`). Asked on the person's own tab, and in a tab
+ * the walk opened where the server said it may (`goes`, `ops.open`). Asked only of a move the walk's own click or key
+ * made, never while going back, paused or already asking, once per site, and only so many times (guard.js). A No is
+ * kept: that site is refused unasked from then on. The other end hears the question and its answer before the move goes
+ * on or fails.
  */
 async function mayGo(url) {
   const tab = walk;
   const origin = webOrigin(url);
-  if (!tab?.adopted || !askable(url, tab.allowed) || tab.refused.has(origin) || tab.goingBack || tab.asking || hush) return false;
+  if (!(tab?.adopted || tab?.goes) || !askable(url, tab.allowed) || tab.refused.has(origin) || tab.goingBack || tab.asking || hush) return false;
   if (!(Date.now() - tab.lastInputAt <= ASK_AFTER_INPUT_MS) || tab.sites >= MAX_OTHER_SITES || tab.questions >= MAX_SITE_QUESTIONS) return false;
   tab.questions += 1;
   tab.asking = true;
@@ -642,7 +645,7 @@ async function reloadSized() {
 }
 
 /** Whether the walked tab is on a site the walk only looks at: another site the person let it go to. */
-export const lookOnly = () => Boolean(walk?.adopted && !stillHome(walk.url, walk.writable));
+export const lookOnly = () => Boolean((walk?.adopted || walk?.goes) && !stillHome(walk.url, walk.writable));
 
 /** A debugger command on a tab, or on one of its frames' own targets (`sessionId`), as Chrome answers it. */
 export const send = (tabId, method, params, sessionId) => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params);
@@ -748,7 +751,7 @@ function frameEvent(sessionId, method, params) {
     case 'Page.windowOpen':
       // A new tab the walk's own click in the frame opened on its site: the walked tab goes there, never the frame. The
       // new tab is closed as before (`chrome.tabs.onCreated`).
-      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
+      fromNewTab(params);
       break;
   }
 }
@@ -2585,6 +2588,12 @@ const sessionOfFrame = (frameId) => {
 };
 
 /**
+ * The sites whose frames the walk's hand and keys may reach. On a page of its first site, never a site the person only
+ * let it visit; on the person's own tab, every site it is on, as ever.
+ */
+const reachable = () => (walk.goes && !lookOnly() ? walk.writable : walk.allowed);
+
+/**
  * What is at (x, y) of the walked page, as Chrome itself hit-tests it (REN-3192): through closed shadow roots and CSS
  * transforms, down into frames of this process, and on into frames in processes of their own on their own targets, so
  * a frame on another site inside one on the walk's sites is seen (cross-model read). `off`: `null` when it is the page or
@@ -2604,11 +2613,11 @@ const FRAME_DEPTH = 4;
 async function hitIn(to, at, x, y, originOf, path) {
   path.push(at.backendNodeId);
   const here = originOf(at.frameId);
-  if (!walk.allowed.includes(here)) return here;
+  if (!reachable().includes(here)) return here;
   const { node } = await to('DOM.describeNode', { backendNodeId: at.backendNodeId });
   if (!holdsFrame(node)) return null;
   const inner = originOf(node.frameId);
-  if (!walk.allowed.includes(inner)) return inner;
+  if (!reachable().includes(inner)) return inner;
   // A frame of this process: Chrome's hit test already went into it, so this is its border or nothing drawn.
   const session = sessionOfFrame(node.frameId);
   if (!session) return null;
@@ -2653,7 +2662,7 @@ async function focusHidden() {
     if (!objectId) return false;
     const { node } = await cmd('DOM.describeNode', { objectId, depth: 1, pierce: true });
     if ((node.shadowRoots ?? []).some((root) => root.shadowRootType === 'closed')) return true;
-    if (holdsFrame(node)) return !walk.allowed.includes((await framesNow())(node.frameId));
+    if (holdsFrame(node)) return !reachable().includes((await framesNow())(node.frameId));
     return false;
   } catch {
     return true;
@@ -2816,9 +2825,9 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       // A sign-in page asked for: paused before the guard answers, whatever it answers; unless the person is the one
       // signing in.
       if (!heldAtSignIn && top && isSignInPage(params.request?.url)) spotted();
-      // Another site, on a walk of the person's own tab: held until the person says whether it may go there.
+      // Another site, on a walk that may ask (`mayGo`): held until the person says whether it may go there.
       // A form sent to it is never asked about; a question that fails leaves the move refused.
-      const asking = top && tab.adopted && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed) ? mayGo(params.request.url).catch(() => false) : ready;
+      const asking = top && (tab.adopted || tab.goes) && !heldAtSignIn && reads(params) && !onSite(params.request?.url, allowed) ? mayGo(params.request.url).catch(() => false) : ready;
       // Not once the walk is ending: a frame's page whose host the rules couldn't take never loads (cross-model read).
       void asking.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId), params, tab.mainFrame, allowed, writable, (url) => {
         for (const listener of tab.watchers) listener({ kind: 'refused', url });
@@ -2873,7 +2882,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       void frameLoads(walk, params.url);
       const seen = popups.announce(params.url);
       if (seen !== null) closePopup(seen.id, params.url, addressOf(seen) !== undefined);
-      if (follows(params)) void cmd('Page.navigate', { url: params.url }).catch(() => undefined);
+      fromNewTab(params);
       break;
     }
     case 'Page.frameNavigated':
@@ -3181,6 +3190,19 @@ function closePopup(tabId, url, started) {
 function follows({ url, userGesture }) {
   if (!walk || hush || driver.by !== null || walk.goingBack || userGesture !== true) return false;
   return Date.now() - walk.lastInputAt <= ASK_AFTER_INPUT_MS && onSite(url, walk.allowed, walk.agent);
+}
+
+/**
+ * The walked tab goes where a new tab was opened to, if it may (`follows`). To another site, in a tab the walk opened
+ * and may ask from (`goes`), the person is asked first, as for a link in the walked tab. Never a sign-in: that is theirs.
+ */
+function fromNewTab(params) {
+  const tab = walk;
+  const go = () => cmd('Page.navigate', { url: params.url });
+  if (follows(params)) void go().catch(() => undefined);
+  else if (tab?.goes && driver.by === null && params.userGesture === true && !isSignInPage(params.url)) {
+    void mayGo(params.url).then((yes) => (yes && walk === tab ? go() : undefined)).catch(() => undefined);
+  }
 }
 
 chrome.tabs.onCreated.addListener((tab) => {
@@ -4171,6 +4193,8 @@ export const ops = {
   // `helpers`: the server names this extension's own page helpers (`page-helpers.js`) and sends no code; an older
   // server never says it, and sends a function's source as ever.
   // `signInPage`: the server takes the one still of a sign-in page (`sign-in-page`); an older one never says it, and gets none.
+  // `goes`: this walk may ask the person to let it visit another site (`mayGo`), where it only looks; an older server
+  // never says it, and its walk is refused every other site unasked, as ever.
   // `[AGENT]`: the person's own agent drives (agent.js), not a server: it is asked nothing before a submit (control.js).
   async open(req) {
     const { url, name, allow, helpers: named, signInPage } = req;
@@ -4208,7 +4232,9 @@ export const ops = {
       still();
       await chrome.debugger.attach({ tabId: tab.id }, '1.3');
       still();
-      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: site.allowed, writable: site.allowed, free: free === true, agent, strict: held, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false }, consoleErrors: [], networkFailures: [], requests: new Map(), contexts: new Map() };
+      // `allowed` (where it may go) grows with each Yes; `writable` (where it may change things) never does. One list for
+      // the person's own agent, whose sites are both (agent.js `allow`).
+      walk = { tabId: tab.id, name, url: 'about:blank', origin: site.origin, allowed: agent ? site.allowed : [...site.allowed], writable: site.allowed, goes: !agent && req.goes === true, refused: new Set(), sites: 0, questions: 0, lastInputAt: -Infinity, free: free === true, agent, strict: held, named: named === true, signInPage: signInPage === true, mainFrame: undefined, loader: undefined, inflight: new Map(), quietSince: Date.now(), statuses: new Map(), watchers: new Set(), mouse: { x: 0, y: 0, down: false }, consoleErrors: [], networkFailures: [], requests: new Map(), contexts: new Map() };
       await cmd('Page.enable');
       await watchNetwork();
       await cmd('Page.setLifecycleEventsEnabled', { enabled: true });

@@ -52,7 +52,7 @@ describe('walk contract with the web app', () => {
     ['close reasons', 'link.js', /const CLOSED = (.+);/, "{ replaced: 'replaced', over: 'outing over', cancelled: 'cancelled', undriven: 'no driver came', switchedOff: 'switched off' }"],
     ['field limits', 'handoff.js', /const MAX = (.+);/, '{ name: 120, role: 200, errand: 120, goal: 2000, check: 300 }'],
     ['device names', 'handoff.js', /const DEVICES = (.+);/, "['desktop', 'mobile', 'tablet']"],
-    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover', 'q']"],
+    ['capabilities', 'worker.js', /const CAN = (.+);/, "['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover', 'q', 'opened-go']"],
     ['most other sites a walk may go to', 'guard.js', /const MAX_OTHER_SITES = (.+);/, '8'],
   ]) {
     it(`keeps the ${what}`, () => { assert.equal(source(file).match(pattern)?.[1], expected); });
@@ -3739,6 +3739,159 @@ describe('walk worker', () => {
       driver.grant([]);
       await reopen(`${SITE}/`);
     }
+  });
+
+  // A journey started from the terminal or by an agent, in a tab of its own: the person is asked before it goes to
+  // another site, as on their own tab. Where it may go and where it may change things are two lists.
+  describe('a journey in a tab of its own that may ask to go to another site', () => {
+    const click = { action: 'click', x: 5, y: 5 };
+    const fetched = (from) => sent.slice(from).filter((m) => m.startsWith('Fetch.'));
+    const went = (from) => sent.flatMap((m, i) => (i >= from && m === 'Page.navigate' ? [args[i].url] : []));
+    const goTold = (from) => told.slice(from).filter((m) => m.kind === 'go');
+    let moves = 0;
+    const move = async (url, extra = {}) => {
+      const at = sent.length;
+      fire('Fetch.requestPaused', { requestId: `opened-${(moves += 1)}`, resourceType: 'Document', frameId: 'main', request: { method: 'GET', url }, ...extra });
+      await settle(5);
+      return fetched(at);
+    };
+    const write = (url, resourceType = 'XHR') => move(url, { resourceType, request: { method: 'POST', url } });
+    /** `goes`: what the server says on `open`; `agent`: started by the person's agent, its writes held. */
+    const journey = (run, { goes = true, agent = true } = {}) => async (t) => {
+      const kit = await walked();
+      const { ops, rearm, dispatch } = kit;
+      const driver = await import('../extension/walks/driver.js');
+      page.seen = {};
+      const reopen = async (more) => {
+        await ops.close().catch(() => undefined);
+        rearm();
+        dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+        await ops.open({ url: `${SITE}/`, name: 'Mira', ...more });
+        fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'home', url: `${SITE}/` } });
+      };
+      try {
+        driver.grant([SITE], { agentJourney: agent });
+        await reopen({ allow: [SITE], free: true, ...(goes ? { goes: true } : {}) });
+        await run({ ...kit, driver, reopen }, t);
+      } finally {
+        driver.grant([]);
+        await reopen({ signInPage: true }).catch(() => undefined);
+      }
+    };
+    /** The persona clicks a link to `url`, and the person answers what is asked. Resolves to what became of the move. */
+    const follow = async ({ ops, command, current }, url, answer) => {
+      await ops.mouse(click);
+      const at = sent.length;
+      assert.deepEqual([await move(url), current().ask?.kind, current().ask?.what], [[], 'go', new URL(url).host], 'held, and asked');
+      await command(answer);
+      await settle(5);
+      return fetched(at);
+    };
+
+    for (const [who, agent] of [['an agent', true], ['the terminal', false]]) {
+      it(`goes to the site on Yes and only looks there: nothing typed, submitted or changed (started by ${who})`, journey(async (kit) => {
+        const { ops, driver, current } = kit;
+        assert.deepEqual(await follow(kit, 'https://pay.example/checkout', 'yes'), ['Fetch.continueRequest']);
+        assert.ok(driver.walk.allowed.includes('https://pay.example'), 'it may visit the site');
+        assert.deepEqual(driver.walk.writable, [SITE], 'it may change things on its first site alone');
+        fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'other', url: 'https://pay.example/checkout' } });
+        await settle(5);
+        // As around a deed the server approved: a write to the other site fails all the same.
+        await ops.writes({ open: true });
+        const at = sent.length;
+        assert.deepEqual(await write('https://pay.example/charge'), ['Fetch.failRequest'], 'a write the page sends');
+        assert.deepEqual(await write('https://pay.example/charge', 'Document'), ['Fetch.failRequest'], 'a form it posts');
+        await assert.rejects(ops.keyboard({ action: 'type', text: '4242' }), { name: 'NotAllowed' });
+        await assert.rejects(ops.mouse({ ...click, ask: { kind: 'pay', what: 'Pay $20' } }), { name: 'NotAllowed' });
+        assert.deepEqual([current().ask, sent.slice(at).filter((m) => m.startsWith('Input.'))], [null, []], 'nothing asked, nothing sent');
+        const writing = chrome.declarativeNetRequest.rules.filter((rule) => rule.action.type === 'allow' && /pay\.example/.test(rule.condition.urlFilter ?? ''));
+        assert.deepEqual(writing, [], 'no network rule lets a write out to it');
+        // It reads on there: a link on that site is followed unasked.
+        await ops.mouse(click);
+        assert.deepEqual([await move('https://pay.example/terms'), current().ask], [['Fetch.continueRequest'], null]);
+      }, { agent }));
+    }
+
+    it('stays on No or no answer, and refuses that site unasked from then on', journey(async (kit, t) => {
+      const { ops, current } = kit;
+      const heard = told.length;
+      assert.deepEqual(await follow(kit, 'https://ads.example/', 'no'), ['Fetch.failRequest']);
+      await ops.mouse(click);
+      assert.deepEqual([await move('https://www.ads.example/'), current().ask], [['Fetch.failRequest'], null]);
+      await ops.mouse(click);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const turns = async (n) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
+      const at = sent.length;
+      fire('Fetch.requestPaused', { requestId: 'opened-late', resourceType: 'Document', frameId: 'main', request: { method: 'GET', url: 'https://late.example/' } });
+      await turns(20);
+      assert.deepEqual([current().ask?.what, fetched(at)], ['late.example', []]);
+      t.mock.timers.tick(5 * 60_000);
+      await turns(20);
+      assert.deepEqual([current().ask, fetched(at)], [null, ['Fetch.failRequest']]);
+      assert.deepEqual(goTold(heard).map((m) => m.said ?? 'asking'), ['asking', 'no', 'asking', 'no']);
+    }));
+
+    it('asks again when a site it was let onto sends it on to a third', journey(async (kit) => {
+      const { command, current } = kit;
+      assert.deepEqual(await follow(kit, 'https://out.example/r', 'yes'), ['Fetch.continueRequest']);
+      const at = sent.length;
+      assert.deepEqual([await move('https://third.example/'), current().ask?.what], [[], 'third.example']);
+      await command('no');
+      await settle(5);
+      assert.deepEqual(fetched(at), ['Fetch.failRequest']);
+    }));
+
+    it('asks about a link that opens another site in a new tab, and goes there in its own tab on Yes alone', journey(async (kit) => {
+      const { ops, command, current } = kit;
+      for (const [url, answer, gone] of [['https://docs.example/a', 'yes', ['https://docs.example/a']], ['https://ads.example/', 'no', []]]) {
+        await ops.mouse(click);
+        const at = sent.length;
+        fire('Page.windowOpen', { url, windowName: '', windowFeatures: [], userGesture: true });
+        await settle(5);
+        assert.deepEqual([current().ask?.what, went(at)], [new URL(url).host, []]);
+        await command(answer);
+        await settle(5);
+        assert.deepEqual(went(at), gone);
+      }
+    }));
+
+    // A site it was let onto can also be a frame of the first site's page (a payment box): it stays out of reach there.
+    it('types nothing into a frame of a site it was let onto, back on the first site', journey(async (kit) => {
+      const { ops } = kit;
+      assert.deepEqual(await follow(kit, 'https://pay.example/', 'yes'), ['Fetch.continueRequest']);
+      const kept = { ...answers };
+      answers['Runtime.evaluate'] = (params) => (params.returnByValue === false ? { result: { objectId: 'focus-1' } } : kept['Runtime.evaluate'](params));
+      answers['DOM.describeNode'] = (params) => (params.objectId ? { node: { nodeName: 'IFRAME', frameId: 'pay' } } : kept['DOM.describeNode'](params));
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'home', url: `${SITE}/` }, childFrames: [{ frame: { id: 'pay', url: 'https://pay.example/card' } }] } });
+      try {
+        const at = sent.length;
+        await assert.rejects(ops.keyboard({ action: 'type', text: '4242' }), { name: 'NotAllowed' });
+        assert.deepEqual(sent.slice(at).filter((m) => m.startsWith('Input.')), []);
+      } finally {
+        Object.assign(answers, kept);
+      }
+    }));
+
+    it('asks nothing of this machine, or of a site the page goes to by itself', journey(async (kit) => {
+      const { ops, current } = kit;
+      for (const [url, clicked] of [['http://192.168.1.1/', true], ['https://app.impeccable.style/app', true], ['https://timer.example/', false]]) {
+        if (clicked) await ops.mouse(click); else kit.driver.walk.lastInputAt = Date.now() - 11_000;
+        assert.deepEqual([await move(url), current().ask], [['Fetch.failRequest'], null], url);
+      }
+    }));
+
+    // An older server never says `goes`: its journey ends at the edge of its site, as it always did.
+    it('asks nothing when the server didn’t say it may: another site is refused, in this tab or a new one', journey(async (kit) => {
+      const { ops, current } = kit;
+      const heard = told.length;
+      await ops.mouse(click);
+      assert.deepEqual([await move('https://pay.example/'), current().ask], [['Fetch.failRequest'], null]);
+      await ops.mouse(click);
+      const at = sent.length;
+      fire('Page.windowOpen', { url: 'https://pay.example/', windowName: '', windowFeatures: [], userGesture: true });
+      await settle(5);
+      assert.deepEqual([current().ask, went(at), goTold(heard)], [null, [], []]);
+    }, { goes: false }));
   });
 
   // On a free walk nothing holds a write, so a submit the server did not mark (a click, Enter or Space) is
