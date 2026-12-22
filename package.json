@@ -77,12 +77,14 @@
     "audit": "bun audit --audit-level=moderate",
     "prepack": "cp README.md README.repo.md && cp README.npm.md README.md",
     "postpack": "cp README.repo.md README.md && rm README.repo.md",
+    "prepublishOnly": "node scripts/check-pro-rules.mjs",
     "release:skill": "node scripts/release.mjs skill",
     "release:cli": "node scripts/release.mjs cli",
     "release:ext": "node scripts/release.mjs extension",
     "release:engine": "node scripts/release.mjs engine",
     "release:platform-packages": "node scripts/publish-platform-packages.mjs",
     "check:engine-release": "node scripts/check-engine-release.mjs",
+    "check:pro-rules": "node scripts/check-pro-rules.mjs",
     "build:component-review": "bun scripts/build-component-review.mjs"
   },
   "optionalDependencies": {

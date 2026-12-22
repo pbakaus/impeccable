@@ -1,16 +1,17 @@
 //! A journey that has ended, as the terminal and `--json` report it.
 //!
 //! By default the result leads: how it ended, the task, its scores, the
-//! persona's answer, the things to fix worst first with each one's fix, why
-//! it stopped, the replay and the journey's id. `--steps` adds every step
-//! with what the persona said and its pictures, each thing to fix's detail
-//! and picture, then their recap, liked and friction lines and the map of
-//! where they went. `--json` is everything the service sent, as one object.
+//! persona's answer, the issues worst first with each one's fix, why it
+//! stopped, the replay and the journey's id. `--steps` adds every step with
+//! what the persona said and its pictures, each issue's detail and picture,
+//! then their recap, liked and friction lines and the map of where they
+//! went. `--json` is everything the service sent, as one object.
 //! Pictures are links on the app's own host: printed, never fetched.
 //!
 //! What a newer service adds (`task`, `findings`, `debrief`, `outcome.stop`)
-//! is read when it is there and never needed: without `findings` the things
-//! to fix are the outcome's issues, as before.
+//! is read when it is there and never needed: without `findings` the issues
+//! are the outcome's, as before. A journey someone shared prints the same way
+//! (`shared`).
 use super::{
     duration, ended, journey_of, on_device, one_line, plain, plural, Ctx, Say, Status, Step,
     MAX_ANSWER,
@@ -20,12 +21,24 @@ use serde_json::{json, Map, Value};
 
 /// One line of the persona's words while watching or with `--steps`.
 pub(super) fn step(say: &Say, io: &mut Io, step: &Step) {
+    step_read(say, io, step, &Value::Null);
+}
+
+/// [`step`], with the step as the service sent it (`read`): with `--steps`,
+/// what the persona thought there and their mood, as `--json` has them.
+pub(super) fn step_read(say: &Say, io: &mut Io, step: &Step, read: &Value) {
     let n = say.dim(&format!("{:>2}", step.n));
     say.out(io, &format!("  {n}  {}", plain(&step.did)));
     if say.steps {
         let said = one_line(step.said.as_deref().unwrap_or(""), MAX_ANSWER);
         if !said.is_empty() {
             say.out(io, &format!("      “{said}”"));
+        }
+        for (label, key) in [("Thought:", "thought"), ("Mood:", "mood")] {
+            let text = one_line(read[key].as_str().unwrap_or(""), MAX_ANSWER);
+            if !text.is_empty() {
+                say.out(io, &format!("      {} {text}", say.dim(label)));
+            }
         }
         for (label, link) in [("Picture:", &step.still), ("After it:", &step.after_still)] {
             if let Some(link) = link {
@@ -44,34 +57,17 @@ pub(super) fn step(say: &Say, io: &mut Io, step: &Step) {
 /// page and `step` the last step taken. `None` leaves the code to the lines
 /// for Impeccable's own failures and Chrome's.
 pub(super) fn stopped_line(code: &str, who: Option<&str>, page: Option<&str>, step: Option<u64>) -> Option<String> {
-    let see = |words: &str| page.map_or(String::new(), |p| format!(" {words}: {p}"));
-    Some(match code {
-        "left-site" => format!(
-            "Partway through, your page sent the journey to another website, so it stopped there.{}",
-            see("See where")
-        ),
-        "tab-closed" => "The journey's tab was closed, so it stopped. Leave the tab open, then run this again.".into(),
-        "held-too-long" => {
-            "The journey waited on you for over ten minutes, so it ended. No credit was used. Run this again when you're ready.".into()
-        }
-        "unanswered" => format!(
-            "No answer within five minutes, so {} stopped. No credit was used.{}",
-            who.unwrap_or("the persona"),
-            see("See the steps so far")
-        ),
-        "walk-paused" => {
-            "The journey paused in Chrome before it could read the page, so it ended. No credit was used. Run this again.".into()
-        }
-        "sign-in" | "sign-in-wall" => format!(
-            "The first page asked to sign in, and {} had no working sign-in for it. 1. Add or check the app's sign-in in Impeccable. 2. Run this again.",
-            who.unwrap_or("the persona")
-        ),
-        "off-plan" => format!(
-            "{} the page tried a change the plan didn't include, so the journey stopped there. Nothing was sent.",
-            step.map_or("Partway through,".to_string(), |n| format!("At step {n}"))
-        ),
-        _ => return None,
-    })
+    if !["left-site", "tab-closed", "held-too-long", "unanswered", "walk-paused", "sign-in", "sign-in-wall", "off-plan"].contains(&code) {
+        return None;
+    }
+    let step = step.map(|n| n.to_string());
+    let key = match (code, page, &step) {
+        ("left-site" | "unanswered", None, _) => "cli-no-page",
+        ("off-plan", _, None) => "cli-no-step",
+        _ => "cli",
+    };
+    let vars = [("persona", who.unwrap_or_default()), ("page", page.unwrap_or_default()), ("step", step.as_deref().unwrap_or_default())];
+    super::lines::line("ended", code, key, &vars)
 }
 
 /// The object `--json` prints for a journey that has ended: the outcome's
@@ -151,27 +147,26 @@ fn issues_and_stop(outcome: &Map<String, Value>) -> (Vec<Value>, Option<Value>) 
     (issues, None)
 }
 
-/// How many things a result has to fix, as the line of several devices
-/// counts them: the findings when the service sends them, else the issues.
+/// How many issues a result has, as the line of several devices counts them:
+/// the review's findings when the service sends them, else the outcome's.
 pub(super) fn to_fix(result: &Value) -> Option<String> {
     let outcome = result.as_object()?;
-    match findings(result, outcome, None) {
-        Some(list) if list.is_empty() => Some("nothing to fix".into()),
-        Some(list) => Some(things(list.len())),
+    let listed = match findings(result, outcome, None) {
+        Some(list) => list.len(),
         None => {
             result.get("issues")?.as_array()?;
-            let (issues, _) = issues_and_stop(outcome);
-            Some(if issues.is_empty() {
-                "no issues".into()
-            } else {
-                plural(issues.len() as u64, "issue")
-            })
+            issues_and_stop(outcome).0.len()
         }
-    }
+    };
+    let n = counted(result, listed);
+    Some(if n == 0 { "no issues".into() } else { plural(n, "issue") })
 }
 
-fn things(n: usize) -> String {
-    format!("{n} thing{} to fix", if n == 1 { "" } else { "s" })
+/// How many issues a journey has: the service's one count (`issueCount`, the
+/// same on the list, the status and the extension) when it sends it, else
+/// the ones listed here.
+pub(super) fn counted(raw: &Value, listed: usize) -> u64 {
+    raw["issueCount"].as_u64().unwrap_or(listed as u64)
 }
 
 /// Where an issue was: "step 3 on /signup".
@@ -182,8 +177,16 @@ fn at(i: &Value) -> String {
     }
 }
 
+/// How a journey ended, from the one list the service sends on every door
+/// (`ending.outcome`). `None` from an older service or a value this CLI
+/// doesn't know, which keep the reading from the verdict and the state.
+pub(super) fn ending(raw: &Value) -> Option<&str> {
+    const ENDINGS: [&str; 8] = ["through", "friction", "partway", "out-of-time", "said-no", "stopped", "not-started", "failed"];
+    raw["ending"]["outcome"].as_str().filter(|how| ENDINGS.contains(how))
+}
+
 /// The result's first line, in the web's words for how it ended, and whether
-/// it got through with nothing to fix.
+/// it got through with no issues.
 pub(super) fn headline(
     status: &Status,
     outcome: &Map<String, Value>,
@@ -193,29 +196,56 @@ pub(super) fn headline(
     let who = status.persona.as_ref().map(|(name, _)| name.as_str());
     let on = on_device(device);
     let steps = plural(outcome.get("steps").and_then(Value::as_u64).unwrap_or(0), "step");
-    let took = match outcome.get("ms").and_then(Value::as_u64) {
-        Some(ms) => format!("{steps} in {}", duration(ms)),
-        None => steps.clone(),
+    // The journey's own time, start to end, when the service sends both; the walk's alone counts no time spent waiting on
+    // the person, so a journey that waited says how much of it was walking.
+    let walked = outcome.get("ms").and_then(Value::as_u64);
+    let took = match (wall_ms(&status.raw), walked) {
+        (Some(all), Some(ms)) if all >= ms + 60_000 => format!("{steps} in {} ({} of it walking)", duration(all), duration(ms)),
+        (Some(ms), _) | (None, Some(ms)) => format!("{steps} in {}", duration(ms)),
+        (None, None) => steps.clone(),
     };
     // The first step the person said No to, as the journey's page names it.
     let said_no = status.steps.iter().find(|s| s.said_no).map(|s| s.n);
     // The service's own judgement when it sends one, as the web reads it; else the outcome's issues, as before.
-    let clean = match status.raw["verdict"]["outcome"].as_str() {
+    let clean = match ending(&status.raw).or(status.raw["verdict"]["outcome"].as_str()) {
         Some(how) => how == "through",
         None => issues_and_stop(outcome).0.is_empty(),
     };
-    let line = match (code, status.state.as_str(), said_no) {
-        // The web's words for how a journey ended (walk-outcome.ts), after the name of who took it.
-        (0, _, _) if clean => ended(who, "Got through", &format!("{on}: {took}.")),
-        (0, _, _) => ended(who, "With friction", &format!("{on}: {took}.")),
-        (_, "done", Some(n)) => ended(who, "Got partway", &format!("{on}: you said No at step {n}. {took}.")),
-        (_, "done", None) => ended(who, "Got partway", &format!("{on}: {took}.")),
-        // Called off or failed is the run's ending, not the persona's: the web keeps those apart from its four words,
-        // so these name who took it and say what happened to the run.
-        (_, "cancelled", _) => format!("{}{on} was cancelled after {steps}.", journey_of(who)),
-        _ => format!("{}{on} stopped partway: {took}.", journey_of(who)),
+    let no = said_no.map_or(String::new(), |n| format!(" at step {n}"));
+    let line = match ending(&status.raw) {
+        // How the service says it ended, the one list on every door, in its words.
+        Some("through") => ended(who, "Got through", &format!("{on}: {took}.")),
+        Some("friction") => ended(who, "With friction", &format!("{on}: {took}.")),
+        Some("partway") => ended(who, "Got partway", &format!("{on}: {took}.")),
+        Some("said-no") => ended(who, "Got partway", &format!("{on}: you said No{no}. {took}.")),
+        Some("out-of-time") => ended(who, "Ran out of time", &format!("{on}: {took}.")),
+        // Stopped by the person, their agent, or journeys switched off: said without naming who.
+        Some("stopped") => format!("{}{on} stopped after {steps}.", journey_of(who)),
+        Some("not-started") => format!("{}{on} didn't start.", journey_of(who)),
+        Some(_) => format!("{}{on} stopped early: {took}.", journey_of(who)),
+        // An older service: its verdict and the journey's state, as before.
+        None => match (code, status.state.as_str(), said_no) {
+            // The web's words for how a journey ended (walk-outcome.ts), after the name of who took it.
+            (0, _, _) if clean => ended(who, "Got through", &format!("{on}: {took}.")),
+            (0, _, _) => ended(who, "With friction", &format!("{on}: {took}.")),
+            (_, "done", Some(n)) => ended(who, "Got partway", &format!("{on}: you said No at step {n}. {took}.")),
+            (_, "done", None) => ended(who, "Got partway", &format!("{on}: {took}.")),
+            // Called off or failed is the run's ending, not the persona's: the web keeps those apart from its four words,
+            // so these name who took it and say what happened to the run.
+            (_, "cancelled", _) => format!("{}{on} was cancelled after {steps}.", journey_of(who)),
+            (_, "failed", _) if status.steps.is_empty() && super::never_began(&status.raw) => {
+                format!("{}{on} didn't start.", journey_of(who))
+            }
+            _ => format!("{}{on} stopped partway: {took}.", journey_of(who)),
+        },
     };
     (line, code == 0 && clean)
+}
+
+/// Start to end in ms, from the service's `startedAt` and `finishedAt`.
+fn wall_ms(raw: &Value) -> Option<u64> {
+    let at = |k: &str| raw[k].as_str().and_then(super::approve::unix);
+    u64::try_from(at("finishedAt")? - at("startedAt")?).ok().map(|s| s * 1000)
 }
 
 /// How a journey ended, as the result reads it.
@@ -252,13 +282,7 @@ pub(super) fn print(
     let (line, through) = headline(status, outcome, code, device);
     let line = if through { say.green(&line) } else { line };
     say.out(io, &say.bold(&line));
-    let task = one_line(raw["task"].as_str().unwrap_or(""), MAX_ANSWER);
-    if !task.is_empty() {
-        say.out(io, &format!("Task: {task}"));
-    }
-    if let Some(line) = scores(raw) {
-        say.out(io, &line);
-    }
+    task_and_scores(raw, say, io);
     if let Some(failure) = failure {
         // Chrome never taking it says why, when the service knows.
         let why = raw["why"].as_str().filter(|_| failure == "no-browser").and_then(super::approve::why_line);
@@ -275,12 +299,7 @@ pub(super) fn print(
             who.unwrap_or("The persona")
         ));
     }
-    // What the persona answered, when the goal asked a question.
-    let answer = one_line(outcome.get("answer").and_then(Value::as_str).unwrap_or(""), MAX_ANSWER);
-    if !answer.is_empty() {
-        let whose = who.map_or("Answer".into(), |name| format!("{name}'s answer"));
-        say.out(io, &format!("{whose}: {answer}"));
-    }
+    answer(outcome.get("answer"), who, say, io);
     for d in outcome.get("doneWhen").and_then(Value::as_array).into_iter().flatten() {
         let mark = match d["met"].as_bool() {
             Some(true) => say.green("✓"),
@@ -304,7 +323,9 @@ pub(super) fn print(
         say.out(io, &line);
     }
     match (outcome.get("replayUrl").and_then(Value::as_str), &ctx.page) {
-        (Some(replay), _) => say.out(io, &format!("Watch it again: {}", plain(replay))),
+        // The journey's own page, the link it gave at the start, opens its replay.
+        (Some(_), Some(page)) => say.out(io, &format!("Watch it again: {page}")),
+        (Some(replay), None) => say.out(io, &format!("Watch it again: {}", plain(replay))),
         // Called off, with no replay to watch: where to see how far it got.
         (None, Some(page)) if status.state == "cancelled" => say.out(io, &format!("See how far it got: {page}")),
         _ => {}
@@ -319,15 +340,15 @@ pub(super) fn print(
     }
 }
 
-/// The things to fix, worst first with each one's fix, when the service
-/// sends the review's findings; else the outcome's issues. Why the journey
-/// stopped is not among them.
+/// The issues, worst first with each one's fix, when the service sends the
+/// review's findings; else the outcome's issues. Why the journey stopped is
+/// not among them.
 pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: Option<&str>, say: &Say, io: &mut Io) {
     let (issues, _) = issues_and_stop(outcome);
     match findings(raw, outcome, issuer) {
-        Some(list) if list.is_empty() => say.out(io, "Nothing to fix."),
-        Some(list) => {
-            say.out(io, &say.bold(&say.yellow(&things(list.len()))));
+        Some(list) if list.is_empty() && counted(raw, 0) == 0 => say.out(io, "No issues."),
+        Some(list) if !list.is_empty() => {
+            say.out(io, &say.bold(&say.yellow(&plural(counted(raw, list.len()), "issue"))));
             for f in &list {
                 let severity = f.severity.to_ascii_uppercase();
                 let lead = match severity.as_str() {
@@ -352,11 +373,10 @@ pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: O
                 }
             }
         }
-        None => {
-            if issues.is_empty() {
-                say.out(io, "No issues.");
-            } else {
-                say.out(io, &say.bold(&say.yellow(&plural(issues.len() as u64, "issue"))));
+        _ => {
+            match counted(raw, issues.len()) {
+                0 => say.out(io, "No issues."),
+                n => say.out(io, &say.bold(&say.yellow(&plural(n, "issue")))),
             }
             for i in &issues {
                 let what = plain(i["what"].as_str().unwrap_or(""));
@@ -367,7 +387,72 @@ pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: O
     // The review lands a little after the end: until then the list may be short.
     if raw["reviewing"] == true {
         say.out(io, "The review is still running, so more may turn up. Read it again in a minute.");
+    } else if raw["reviewIncomplete"] == true {
+        say.out(io, "The review didn't finish, so this counts only what the walk found.");
     }
+}
+
+/// The task, then the scores the replay has.
+fn task_and_scores(raw: &Value, say: &Say, io: &mut Io) {
+    let task = one_line(raw["task"].as_str().unwrap_or(""), MAX_ANSWER);
+    if !task.is_empty() {
+        say.out(io, &format!("Task: {task}"));
+    }
+    if let Some(line) = scores(raw) {
+        say.out(io, &line);
+    }
+}
+
+/// What the persona answered, when the goal asked a question.
+fn answer(answer: Option<&Value>, who: Option<&str>, say: &Say, io: &mut Io) {
+    let answer = one_line(answer.and_then(Value::as_str).unwrap_or(""), MAX_ANSWER);
+    if !answer.is_empty() {
+        let whose = who.map_or("Answer".into(), |name| format!("{name}'s answer"));
+        say.out(io, &format!("{whose}: {answer}"));
+    }
+}
+
+/// A journey someone shared, printed as `print` prints one of the person's
+/// own: the line its page leads with, the task, its scores, the answer, the
+/// issues and the replay; with `--steps` every step with what the persona
+/// said and its picture, and their recap first. A shared read has no id,
+/// done-when checks or reason it stopped to print.
+pub(super) fn shared(read: &Value, issuer: &str, say: &Say, io: &mut Io) -> i32 {
+    if say.json {
+        say.out(io, &json!({ "shared": read }).to_string());
+        return 0;
+    }
+    if say.steps {
+        for (i, s) in read["steps"].as_array().into_iter().flatten().enumerate() {
+            let one = Step {
+                n: s["n"].as_u64().unwrap_or(i as u64 + 1),
+                did: s["did"].as_str().unwrap_or("").to_string(),
+                said: s["said"].as_str().map(str::to_string),
+                still: s["still"].as_str().and_then(|u| super::own_page(issuer, u)),
+                after_still: None,
+                issue: None,
+                said_no: false,
+            };
+            step(say, io, &one);
+        }
+        debrief(read, say, io);
+        say.out(io, "");
+    }
+    let ended = one_line(read["ended"].as_str().unwrap_or(""), MAX_ANSWER);
+    let who = one_line(read["persona"].as_str().unwrap_or(""), 80);
+    let headline = match (ended.is_empty(), who.is_empty()) {
+        (false, _) => ended,
+        (true, false) => format!("{who}'s journey, shared with you."),
+        (true, true) => "A journey shared with you.".into(),
+    };
+    say.out(io, &say.bold(&headline));
+    task_and_scores(read, say, io);
+    answer(read.get("answer"), Some(who.as_str()).filter(|w| !w.is_empty()), say, io);
+    things_to_fix(read, &Map::new(), Some(issuer), say, io);
+    if let Some(replay) = read["replay"].as_str() {
+        say.out(io, &format!("Watch it again: {}", plain(replay)));
+    }
+    0
 }
 
 /// The persona's own recap, what they liked and what got in their way, when
@@ -389,7 +474,35 @@ fn debrief(raw: &Value, say: &Say, io: &mut Io) {
     let back = Some(one_line(raw["wouldReturn"].as_str().unwrap_or(""), MAX_ANSWER))
         .filter(|w| !w.is_empty())
         .map(|w| format!("Would come back: {w}"));
-    if recap.is_empty() && liked.is_empty() && friction.is_empty() && satisfaction.is_none() && back.is_none() {
+    // The rest `--json` has: the researcher's read (its own words lead it), the one change they asked for, what
+    // stood out and the questions they checked. `moments.worked` is left out: it repeats what they liked.
+    let judged = Some(one_line(d["judged"].as_str().unwrap_or(""), MAX_ANSWER)).filter(|j| !j.is_empty());
+    let who = raw["persona"]["name"].as_str().or(raw["persona"].as_str()).map_or("they".into(), plain);
+    let change = Some(one_line(raw["moments"]["wouldMove"].as_str().unwrap_or(""), MAX_ANSWER))
+        .filter(|m| !m.is_empty())
+        .map(|m| format!("One change {who} asked for: {m}"));
+    let stood: Vec<String> = raw["moments"]["items"].as_array().into_iter().flatten()
+        .filter_map(|m| {
+            let title = one_line(m["title"].as_str().unwrap_or(""), MAX_ANSWER);
+            (!title.is_empty()).then(|| match m["step"].as_u64() {
+                Some(n) => format!("  {}  {title}", say.dim(&format!("step {n}"))),
+                None => format!("  {title}"),
+            })
+        })
+        .collect();
+    let questions: Vec<String> = raw["outcome"]["questions"].as_array().or(raw["questions"].as_array()).into_iter().flatten()
+        .filter_map(|q| {
+            let text = one_line(q["text"].as_str().unwrap_or(""), MAX_ANSWER);
+            let mark = match q["answered"].as_bool() {
+                Some(true) => say.green("✓"),
+                Some(false) => say.red("✗"),
+                None => say.dim("?"),
+            };
+            (!text.is_empty()).then(|| format!("  {mark} {text}"))
+        })
+        .collect();
+    let rest = [satisfaction, back, judged, change];
+    if recap.is_empty() && liked.is_empty() && friction.is_empty() && rest.iter().all(Option::is_none) && stood.is_empty() && questions.is_empty() {
         return;
     }
     say.out(io, "");
@@ -405,8 +518,16 @@ fn debrief(raw: &Value, say: &Say, io: &mut Io) {
             say.out(io, &format!("  · {l}"));
         }
     }
-    for line in [satisfaction, back].into_iter().flatten() {
+    for line in rest.into_iter().flatten() {
         say.out(io, &line);
+    }
+    for (label, list) in [("What stood out:", stood), ("Questions they checked:", questions)] {
+        if !list.is_empty() {
+            say.out(io, &say.bold(label));
+            for l in list {
+                say.out(io, &l);
+            }
+        }
     }
 }
 
@@ -415,7 +536,16 @@ fn debrief(raw: &Value, say: &Say, io: &mut Io) {
 fn scores(raw: &Value) -> Option<String> {
     let parts: Vec<String> = ["success", "delight"]
         .iter()
-        .filter_map(|k| raw["scores"][k]["value"].as_f64().map(|v| format!("{k} {}", v.round())))
+        .filter_map(|k| match raw["scores"][k]["value"].as_f64() {
+            Some(v) => Some(format!("{k} {}", v.round())),
+            // No total yet: the parts it has, never a 0 for one it doesn't.
+            None => {
+                let has: Vec<String> = raw["scores"][k]["parts"].as_object().into_iter().flatten()
+                    .filter_map(|(part, v)| v.as_f64().map(|v| format!("{part} {}", v.round())))
+                    .collect();
+                (!has.is_empty()).then(|| format!("{k} ({})", has.join(", ")))
+            }
+        })
         .collect();
     (!parts.is_empty()).then(|| format!("Scores: {}", parts.join(", ")))
 }

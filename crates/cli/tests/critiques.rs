@@ -175,8 +175,8 @@ fn gates_and_service_failures_preserve_the_saved_report() {
     .unwrap();
     // Every refusal keeps the report and says why in one line, with the fix.
     for (status, reason) in [
-        (401, "your sign-in expired; sign in again with npx impeccable login"),
-        (403, "this sign-in can't save critiques; sign in again with npx impeccable login"),
+        (401, &*format!("your sign-in expired; sign in again with {}", impeccable_account::login_command(&env))),
+        (403, &*format!("this sign-in can't save critiques; sign in again with {}", impeccable_account::login_command(&env))),
         (409, "it was made before you deleted your critique history"),
         (429, "you've reached the upload limit (10 a minute, 200 a day); run it again later to save it"),
         (404, "Impeccable had a problem; the report is saved locally. Run it again to save it."),
@@ -772,7 +772,7 @@ fn signed_out_saves_say_nothing_about_pro_or_signing_in() {
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
 }
 
-const STALE_NOTICE: &str = "Saving to your Impeccable account needs a fresh sign-in. Run npx impeccable login to turn it on.\n";
+const STALE_NOTICE: &str = "Saving to your Impeccable account needs a fresh sign-in. Run ";
 
 #[test]
 fn stale_sign_in_notice_is_shared_and_status_checks_current_offerings() {
@@ -824,7 +824,7 @@ fn stale_sign_in_notice_is_shared_and_status_checks_current_offerings() {
         .unwrap();
     assert!(!String::from_utf8_lossy(&hook.stderr).contains(STALE_NOTICE));
     // Once the service offers the scope, each save says why it wasn't saved.
-    let cant = "Not saved to Impeccable: this sign-in can't save critiques; sign in again with npx impeccable login";
+    let cant = format!("Not saved to Impeccable: this sign-in can't save critiques; sign in again with {}", impeccable_account::login_command(&env));
     let out = write(&env, root);
     assert!(out.stderr.is_empty());
     assert_eq!(said(&out), cant);
@@ -836,11 +836,11 @@ fn stale_sign_in_notice_is_shared_and_status_checks_current_offerings() {
     for (args, expected) in [
         (
             vec!["critiques", "status"],
-            "Critique sync: on, but this sign-in can't save yet. Run npx impeccable login.\n",
+            &*format!("Critique sync: on, but this sign-in can't save yet. Run {}.\n", impeccable_account::login_command(&env)),
         ),
         (
             vec!["setup", "status"],
-            "Setup status: on, but this sign-in can't save yet. Run npx impeccable login.\n",
+            "Setup status: on, but this sign-in can't save yet. Run npx impeccable@latest login.\n",
         ),
     ] {
         let out = impeccable(&env, root, &args).output().unwrap();

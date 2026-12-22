@@ -204,10 +204,14 @@ same sign-in and platform) that passes every check — pinned-key signature for
 its engine, that engine's revision floor, unexpired lease, and artifact
 SHA-256 — and runs it while starting a background refresh for the current
 engine. If no verified compatible previous Pro build is installed, dispatch
-never silently falls back to the open rules: it starts a background refresh,
-prints a plain message to stderr (including with `--json`, `--github`, and
-`--quiet`) pointing to `IMPECCABLE_PRO=off`, and exits 1 on `detect`/scans
-(or skips with exit 0 on `hook`/`hook-before-edit` so edits are not blocked).
+starts a background refresh and never falls back in silence. A person's own
+scan runs the open rules and says so on stderr (`Pro rules aren't ready yet;
+using the open rules.`), so a first critique still finds things. A scan whose
+output is for a program (`--json`, `--github`, `--sarif`, `--gitlab`,
+`--quiet`), where that line would go unseen, prints a plain message to stderr
+pointing to `IMPECCABLE_PRO=off` and exits 1, so a build never passes on
+weaker rules. `hook` and `hook-before-edit` skip with exit 0, so edits are not
+blocked.
 Signed-out users, non-entitled accounts, and explicit `IMPECCABLE_PRO=off`
 runs continue to use the open engine unchanged.
 

@@ -336,7 +336,7 @@ fn an_override_without_its_stacks_record_cant_start_over() {
     assert!(service.start_overs().is_empty());
     // The flag alone works with it.
     let out = home.run(&["--local", "whoami"], &[("IMPECCABLE_LOCAL_ACCOUNT_URL", &url)]);
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("Not signed in"), "{}", text(&out.stderr));
 }
 
@@ -391,7 +391,7 @@ fn a_target_home_that_is_a_link_is_refused() {
     // A named pipe stands in for the socket: a socket's path can't be this long.
     assert!(Command::new("/usr/bin/mkfifo").arg(relay.join("host.sock")).status().unwrap().success());
     let out = home.run(&["--staging", "whoami"], &[]);
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("Not signed in"), "{}", text(&out.stderr));
 
     // Catches: a hard link in the rehearsal home giving a flagged run one of the person's own files to read.

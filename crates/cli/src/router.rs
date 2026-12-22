@@ -102,6 +102,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
     if impeccable_mcp::browser::is_extension_origin(verb) {
         return impeccable_mcp::native_host(args, io);
     }
+    crate::engine_cleanup::note_engine_change(io, verb);
     crate::engine_cleanup::consolidate_once(io, verb, rest);
     if verb == "context" {
         if let Err(message) = impeccable_context::taste::explicit_focus(rest) {
@@ -143,12 +144,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
             0
         }
         "--version" | "-v" => {
-            // The installed skill's version, the number `npx impeccable update` moves;
-            // the npm shim answers --version itself, so this reaches direct runs only.
-            let cwd = io.cwd.to_string_lossy().into_owned();
-            let version = impeccable_context::context_cli::installed_skill_version(&io.env, &cwd)
-                .unwrap_or_else(|| format!("{VERSION}+engine"));
-            io.out(&format!("{version}\n"));
+            // The same line the npm shim prints: the release, then this engine. The
+            // release is the shim's, else the installed skill's; without either it
+            // is left out rather than guessed.
+            let release = crate::loop_connect::cli_version(io).map(|v| format!(" {v}")).unwrap_or_default();
+            io.out(&format!("impeccable{release} (engine {VERSION})\n"));
             0
         }
         // Launcher handshake: a cheap discriminator so the launchers can tell
@@ -167,6 +167,11 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "ignores" | "ignore" => impeccable_detect::run_ignores(rest, io),
         // Account sign-in. These never dispatch to the Pro engine.
         "login" => {
+            // `login --agent-files yes|no --setup-report yes|no` records the answers a person gave
+            // their agent, and signs in to nothing.
+            if let Some(code) = crate::login_questions::record(rest, io) {
+                return code;
+            }
             // Login is the one setup command: with no skill in place for this machine's
             // agents yet, it installs as `install -y` does, then signs in.
             let help = rest.iter().any(|a| a == "--help" || a == "-h");
@@ -183,10 +188,13 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 // user scope (`--user`): skills work across repos and Codex hooks land in
                 // `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json`) instead of an untrusted
                 // project `.codex/hooks.json`.
+                // `-y` answers for the skill alone: the design hook in the agents' user settings,
+                // outside any project, is asked for at a terminal and skipped otherwise.
                 let install = vec![
                     "install".to_string(),
                     "-y".to_string(),
                     "--user".to_string(),
+                    "--ask-user-hooks".to_string(),
                 ];
                 if !impeccable_account::sign_in_offered(io) {
                     let code = impeccable_skills::run(&install, io);
@@ -231,17 +239,41 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                 // "the formatting and line breaks in the cli are all over the place").
                 let setup = impeccable_account::setup_status::after_login_here(io, tools_added);
                 sign_in_summary(io, setup.as_ref());
+                // No one at a terminal: the decisions only the person can make, for their agent to ask.
+                crate::login_questions::print_for_agent(io);
             }
             code
         }
         "setup" => impeccable_account::setup::run(rest, io),
         "setup-report" => crate::setup_report::run(io),
         "logout" => {
+            // Agents' files are never cleaned from a sign-in kept in its own Impeccable home (a walk or
+            // a rehearsal), whose agents are the machine's. From the machine's own home they are, signed in
+            // or not, so a logout run again after a failed cleanup finishes it.
+            // Nor while another service's sign-in stands in this home: the lines are the same for both.
+            let clean_agents = !crate::install_sign_in::own_home(&io.env) && !impeccable_account::other_sign_in_recorded(io);
             let code = impeccable_account::run_logout(rest, io);
             // How we build needs a sign-in: session hooks go with it (Claude keeps its hook while Loop is connected).
-            if code == 0 && rest.is_empty() {
+            if code == 0 && rest.is_empty() && clean_agents {
                 crate::claude_session::remove_unused(io);
                 crate::codex_session::remove(io);
+                // And the lines Impeccable put in the agents' rule files.
+                let (changed, failed) = crate::switch_sync::strip_on_logout(io);
+                let home = std::path::PathBuf::from(impeccable_context::util::homedir(&io.env));
+                let shown = |p: &std::path::Path| match p.strip_prefix(&home) {
+                    Ok(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
+                    Err(_) => p.to_string_lossy().replace('\\', "/"),
+                };
+                for file in &changed {
+                    io.err(&format!("Took Impeccable's lines out of {}.\n", shown(file)));
+                }
+                for (file, e) in &failed {
+                    let what = if file.as_os_str().is_empty() { "your agents' rule files".to_string() } else { shown(file) };
+                    io.err(&format!("Couldn't take Impeccable's lines out of {what}: {e}\n"));
+                }
+                if !failed.is_empty() {
+                    return 1;
+                }
             }
             code
         }
@@ -371,7 +403,12 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
                     impeccable_common::proc::spawn_refresh_args(io, &io.cwd, "agent-lines-refresh", &args);
                 }
                 if let Some(on) = impeccable_account::switches::boot_choices(io, key.as_deref()) {
-                    io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on);
+                    // A sign-in that can't read Taste gets no line sending the agent to it.
+                    let lacks_taste = impeccable_account::sign_in_lacks_taste_read(io);
+                    let on: Vec<&str> = on.split(',').filter(|id| !(lacks_taste && *id == "taste")).collect();
+                    if !on.is_empty() {
+                        io.env.insert(impeccable_context::context_cli::HOW_WE_BUILD_ENV.into(), on.join(","));
+                    }
                 }
             }
             // Account-served DESIGN.md fallback: only for signed-in users with `design:read`

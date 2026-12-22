@@ -301,6 +301,18 @@ describe('account session', () => {
     assert.notEqual(keys[2], keys[0], 'a second request reused the first one\'s key');
   });
 
+  // Catches the server's time left dropped on the way in, or one taken that no deadline could be.
+  it('reads the time left the server sends with a waiting journey and with the answer it polls, only as a count of ms', async () => {
+    const { session, server, open } = harness({ grant: kept() });
+    const row = (id, left) => ({ id, page: `https://app.impeccable.style/app/acme/outings/${id}`, persona: 'Dana', site: 'shop.example.com', task: 'Buy a mug.', url: 'https://shop.example.com/', left });
+    server[`${ISSUER}/extension/v1/waiting?auto=1&grants=1&q=1`] = () => json(200, { journeys: [row('o7', 240_000), row('o8', -5), row('o9', '240000')] });
+    const answers = [json(200, { answer: null, left: 180_000 }), json(200, { answer: null, left: 'soon' })];
+    server[`${ISSUER}/extension/v1/journeys/o7/answer`] = () => answers.shift();
+    const ask = async (call) => { const answer = call(); for (let i = 0; i < 4; i++) { await settle(); open(); } return answer; };
+    const listed = await ask(() => session.waiting({ auto: true }));
+    assert.deepEqual([listed.map((j) => j.left ?? null), await ask(() => session.answer('o7')), await ask(() => session.answer('o7'))], [[240_000, null, null], { ok: true, answer: null, left: 180_000 }, { ok: true, answer: null }]);
+  });
+
   // Remote approvals: the person's grant on a waiting journey, and their Yes/No, given where the journey was started.
   it('reads a waiting journey’s grant only as once or always for a site, and the Yes or No given where it was started', async () => {
     const { session, server, open } = harness({ grant: kept() });
@@ -590,7 +602,7 @@ describe('account session', () => {
 // A copy loaded from the app's download, which Chrome doesn't update: told when a newer one is out, and sent only to a
 // page of our own.
 describe('a newer version for a copy Chrome won’t update', async () => {
-  const { keptNewer, newerFrom } = await import('../extension/account/update.js');
+  const { checkNewer, keptNewer, newerFrom } = await import('../extension/account/update.js');
   const SITE = 'https://impeccable.reviews';
   const API = 'https://api.impeccable.style';
   // As the server sends it: both links on the account's app host, the issuer's pair.
@@ -618,6 +630,65 @@ describe('a newer version for a copy Chrome won’t update', async () => {
     assert.equal(newerFrom({ ...latest, page: 'https://evil.example/steps', url: 'https://evil.example/x.zip' }, '1.0', SITE, API), null, 'never off our own hosts');
     assert.equal(newerFrom({ ...latest, version: '2.0 beta' }, '1.0', SITE, API), null, 'a version that isn’t one');
     assert.equal(newerFrom(null, '1.0', SITE, API), null);
+  });
+
+  it('caches the cooldown on non-ok HTTP answers so a missing or failing endpoint is not polled repeatedly', async () => {
+    const EVERY = 6 * 3600_000;
+    let clock = 1000;
+    let stored = null;
+    let calls = 0;
+    let reply = () => json(404, { error: 'not published' });
+    const check = () => checkNewer({
+      issuer: API,
+      site: SITE,
+      version: '1.5.6',
+      every: EVERY,
+      now: () => clock,
+      fetch: async () => { calls += 1; return reply(); },
+      read: async () => stored,
+      write: async (entry) => { stored = entry; },
+    });
+
+    assert.equal(await check(), null);
+    assert.equal(calls, 1);
+    assert.deepEqual(stored, { issuer: API, at: 1000, latest: null });
+
+    // Within the 6-hour cooldown, no second request goes out.
+    clock += 60_000;
+    assert.equal(await check(), null);
+    assert.equal(calls, 1, '404 caches cooldown for six hours');
+
+    // Once the cooldown expires, a published update is picked up.
+    clock += EVERY;
+    reply = () => json(200, { version: '1.5.7', url: `${APP}/app/-/extension/download` });
+    assert.deepEqual(await check(), { version: '1.5.7', link: `${APP}/app/-/extension/download` });
+    assert.equal(calls, 2);
+
+    // A later 500 after cooldown keeps the last known answer and engages cooldown again.
+    clock += EVERY;
+    reply = () => json(500, { error: 'boom' });
+    assert.deepEqual(await check(), { version: '1.5.7', link: `${APP}/app/-/extension/download` });
+    assert.equal(calls, 3);
+    clock += 60_000;
+    assert.deepEqual(await check(), { version: '1.5.7', link: `${APP}/app/-/extension/download` });
+    assert.equal(calls, 3, '500 also engages six-hour cooldown');
+
+    // An explicit 200 { version: null } clears a stale update notice and engages cooldown.
+    clock += EVERY;
+    reply = () => json(200, { version: null });
+    assert.equal(await check(), null);
+    assert.equal(calls, 4);
+    assert.deepEqual(stored, { issuer: API, at: clock, latest: { version: null } });
+
+    // Network failure (no HTTP response) does not lock out retries for six hours.
+    clock += EVERY;
+    reply = () => { throw new TypeError('offline'); };
+    assert.equal(await check(), null);
+    assert.equal(calls, 5);
+    clock += 60_000;
+    reply = () => json(200, { version: '1.5.8', url: `${APP}/app/-/extension/download` });
+    assert.deepEqual(await check(), { version: '1.5.8', link: `${APP}/app/-/extension/download` });
+    assert.equal(calls, 6);
   });
 });
 
@@ -752,17 +823,23 @@ describe('account worker', () => {
     const warned = [];
     const { warn } = console;
     console.warn = (...args) => warned.push(args);
-    const row = (id, url) => ({ id, task: 'Buy a mug.', persona: { name: 'Dana' }, at: 1, outcome: 'issues', issues: 2, url });
+    const row = (id, url, ending, repo) => ({ id, task: 'Buy a mug.', persona: { name: 'Dana' }, at: 1, outcome: 'issues', issues: 2, url, ending, repo });
     globalThis.fetch = async (url) => {
       if (url === `${ISSUER}/.well-known/oauth-authorization-server`) return json(200, META);
       if (url === META.token_endpoint) return json(200, { token_type: 'Bearer', access_token: 'access-history', refresh_token: 'refresh-walk', expires_in: 900 });
-      if (url === `${ISSUER}/extension/v1/journeys`) return json(200, { ok: true, journeys: [row('o7', 'https://app.impeccable.style/app/acme/outings/o7'), row('o8', 'https://evil.example.com/app/acme/outings/o8')] });
+      if (url === `${ISSUER}/extension/v1/journeys`) return json(200, { ok: true, journeys: [row('o7', 'https://app.impeccable.style/app/acme/outings/o7', { outcome: 'said-no', words: 'You said No' }, 'acme/web'), row('o8', 'https://evil.example.com/app/acme/outings/o8'), row('o9', 'https://app.impeccable.style/app/acme/outings/o9', { outcome: 'stuck' }, 'acme/web\u202e')] });
+      // The end screen's re-read: its one journey, by id; one whose review didn't finish says so.
+      if (url === `${ISSUER}/extension/v1/journeys?id=o7`) return json(200, { ok: true, journeys: [{ ...row('o7', 'https://app.impeccable.style/app/acme/outings/o7'), reviewIncomplete: true }] });
       return json(404, {});
     };
     const answer = await ask({ account: 'journeys' }, fromPanel);
     await ask({ account: 'journeys' }, fromPanel);
+    const one = await ask({ account: 'journeys', id: 'o7' }, fromPanel);
     console.warn = warn;
-    assert.deepEqual([answer.ok, answer.journeys.map((j) => [j.id, j.outcome, j.issues, j.url])], [true, [['o7', 'issues', 2, 'https://app.impeccable.style/app/acme/outings/o7']]]);
+    assert.deepEqual(one.journeys.map((j) => [j.id, j.reviewIncomplete]), [['o7', true]]);
+    // How each ended, from the server's one list when it sends a value from it; an older server's, or one it doesn't know, is none.
+    // Its repository as the terminal's list names it; one that isn't an owner/name is none.
+    assert.deepEqual([answer.ok, answer.journeys.map((j) => [j.id, j.outcome, j.ending, j.issues, j.repo, j.url])], [true, [['o7', 'issues', 'said-no', 2, 'acme/web', 'https://app.impeccable.style/app/acme/outings/o7'], ['o9', 'issues', null, 2, null, 'https://app.impeccable.style/app/acme/outings/o9']]]);
     // Said once however often asked: the list and the count, never the row's id or link.
     assert.deepEqual([warned.length, warned[0]?.slice(1), /o8|evil/.test(JSON.stringify(warned))], [1, ['journeys', 1], false]);
   });
@@ -947,6 +1024,20 @@ describe('account worker', () => {
     try {
       for (const early of [true, false]) assert.equal((await ask({ account: 'plan', persona: { preset: 'ines' }, task: 'Read the top story.', tabId: 7, ...(early ? { early } : {}) }, fromPanel)).ok, true);
       assert.deepEqual(asked, [`${ISSUER}/extension/v1/walks/plan?can=hears&early=1`, `${ISSUER}/extension/v1/walks/plan?can=hears`]);
+    } finally {
+      globalThis.fetch = served;
+    }
+  });
+
+  // Catches the side panel losing what a step that can't be undone does: it could then show only a mark.
+  it('keeps what a risky plan step does, and only a kind it knows', async () => {
+    await loaded;
+    const served = globalThis.fetch;
+    const steps = [{ text: 'Pay for it', risky: true, kind: 'pay' }, { text: 'Delete it', risky: true, kind: 'drop-tables' }, { text: 'Look', risky: false }];
+    globalThis.fetch = async (url, init = {}) => (String(url).startsWith(`${ISSUER}/extension/v1/walks/plan`) ? json(200, { plan: { id: 'plan_0123456789abcdef', risky: true, steps } }) : served(url, init));
+    try {
+      const planned = await ask({ account: 'plan', persona: { preset: 'ines' }, task: 'Buy the cheapest one.', tabId: 7 }, fromPanel);
+      assert.deepEqual(planned.plan.steps.map((s) => s.kind), ['pay', undefined, undefined], JSON.stringify(planned));
     } finally {
       globalThis.fetch = served;
     }
@@ -1322,7 +1413,7 @@ describe('agent journeys that start on their own', async () => {
       session, chrome, issuer,
       auto: auto ? {
         busy: async () => h.busy, sites: async () => allowed, allow: async (origin) => { allowed.push(origin); await allowing(); }, start: async (j, still, once) => { starts.push([j.id, typeof still]); onces.push(once ?? null); return start; },
-        ask: (origin) => new Promise((answer) => { panel.push({ origin, answer }); }), withdraw: () => { h.withdrawn += 1; for (const asked of panel) asked.answer('void'); },
+        ask: (origin, left) => new Promise((answer) => { panel.push({ origin, answer, ...(left ? { left } : {}) }); }), withdraw: () => { h.withdrawn += 1; for (const asked of panel) asked.answer('void'); },
       } : null,
     });
     return Object.assign(h, { agent, tabs, starts, onces, asks, declines, allowed, waitedWith, panel, listed });
@@ -1347,6 +1438,14 @@ describe('agent journeys that start on their own', async () => {
     h.listed.splice(0, 1, { ...journey('http://localhost:3000/menu'), id: NEXT });
     await h.agent.checkIn();
     assert.deepEqual([h.starts.map(([id]) => id), h.panel.length], [[ID, NEXT], 1]);
+  });
+
+  // Catches the side panel's question about a waiting journey showing no time left when the server sent one.
+  it('asks about a waiting journey’s site with the time Chrome has left to begin it', async () => {
+    const h = harness();
+    h.listed.splice(0, 1, { ...h.listed[0], left: 120_000 });
+    await h.agent.checkIn();
+    assert.deepEqual(h.panel.map((p) => p.left), [120_000]);
   });
 
   // Allowed since it was shown (Always allow on the agent's own question, say): it starts at the next check-in.
@@ -1571,6 +1670,19 @@ describe('agent journeys that start on their own', async () => {
       assert.ok(waits.every((ms) => ms === ANSWER_EVERY_MS));
     });
   }
+
+  // Catches the time left the server says while a question or a sign-in stands never reaching the side panel.
+  it('passes on the time left the server says while it polls for an answer or a continue', async () => {
+    const { answersFor, continuesFor } = await import('../extension/account/waiting.js');
+    const replies = [{ ok: true, answer: null, left: 200_000 }, { ok: true, answer: null }, given('yes'), { ok: true, answer: null, left: 400_000 }, carried('t2')];
+    const session = { answer: async () => replies.shift() };
+    const chrome = { storage: { session: { get: async (key) => ({ [key]: PAGE_START }) } } };
+    const heard = [];
+    const at = { session, chrome, issuer: () => 'https://api.impeccable.style', wait: async () => {} };
+    const said = await answersFor(at)(ASK, () => true, (ms) => heard.push(ms));
+    const carriedOn = await continuesFor(at)(() => true, null, (ms) => heard.push(ms));
+    assert.deepEqual([said, carriedOn, heard], ['yes', 't2', [200_000, 400_000]]);
+  });
 
   it('checks in not at all in a build that can neither start nor ask about one', async () => {
     const h = harness({ auto: false, sites: ['http://localhost:3000'] });

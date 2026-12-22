@@ -493,6 +493,7 @@ function Thumb({ url }: { url?: string }) {
       // A fixture skill dir keeps the golden off every release cadence.
       setup: (ws) => fs.writeFileSync(path.join(ws, 'SKILL.md'), '---\nname: impeccable\nversion: 9.9.9\n---\n'),
       env: { IMPECCABLE_SKILL_DIR: '<WS>' },
+      normalize: [['\\(engine [^)]+\\)', 'g', '(engine <ENGINE>)']],
     },
 
     // Project config, DESIGN.md, inline ignores (detect-config workspace)

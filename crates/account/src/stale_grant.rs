@@ -8,7 +8,12 @@ use crate::{
 use impeccable_common::Io;
 use std::time::Duration;
 
-const NOTICE: &str = "Saving to your Impeccable account needs a fresh sign-in. Run npx impeccable login to turn it on.\n";
+pub(crate) fn notice(env: &std::collections::HashMap<String, String>) -> String {
+    format!(
+        "Saving to your Impeccable account needs a fresh sign-in. Run {} to turn it on.\n",
+        crate::next_step::login_command(env)
+    )
+}
 const DEADLINE: Duration = Duration::from_secs(2);
 
 /// `within` is what is left of the caller's own wait: the check never extends it.
@@ -151,7 +156,7 @@ pub(crate) fn emit(
     }
     // Do not print if persistence fails: this notice must be at most once.
     if store::write_private(&path, b"shown").is_ok() {
-        io.err(NOTICE);
+        io.err(&notice(&io.env));
     }
 }
 
@@ -210,7 +215,7 @@ mod tests {
         let (mut io, cap) = Io::captured("", home.clone(), Default::default());
         emit(&mut io, &account, 1, Some(oauth::TASTE_READ_SCOPE), DEADLINE, false);
         emit(&mut io, &account, 1, Some(oauth::TASTE_READ_SCOPE), DEADLINE, false);
-        assert_eq!(&*cap.stderr.borrow(), NOTICE.as_bytes());
+        assert_eq!(&*cap.stderr.borrow(), notice(&Default::default()).as_bytes());
         let mut granted = state(&account, 1);
         granted.taste = true;
         assert!(holds(&account, &granted, oauth::TASTE_READ_SCOPE));
@@ -233,16 +238,16 @@ mod tests {
         emit(&mut io, &account, 1, None, DEADLINE, true);
         assert!(cap.stderr.borrow().is_empty());
         emit(&mut io, &account, 1, None, DEADLINE, false);
-        assert_eq!(&*cap.stderr.borrow(), NOTICE.as_bytes());
+        assert_eq!(&*cap.stderr.borrow(), notice(&Default::default()).as_bytes());
         // A scope-gated feature shares the one marker, without metadata I/O.
         emit(&mut io, &account, 1, Some(oauth::CRITIQUES_SCOPE), DEADLINE, false);
         emit(&mut io, &account, 1, None, DEADLINE, false);
-        assert_eq!(&*cap.stderr.borrow(), NOTICE.as_bytes());
+        assert_eq!(&*cap.stderr.borrow(), notice(&Default::default()).as_bytes());
         store.write_state(&state(&account, 2)).unwrap();
         emit(&mut io, &account, 1, None, DEADLINE, false);
-        assert_eq!(&*cap.stderr.borrow(), NOTICE.as_bytes());
+        assert_eq!(&*cap.stderr.borrow(), notice(&Default::default()).as_bytes());
         emit(&mut io, &account, 2, None, DEADLINE, false);
-        assert_eq!(&*cap.stderr.borrow(), NOTICE.repeat(2).as_bytes());
+        assert_eq!(&*cap.stderr.borrow(), notice(&Default::default()).repeat(2).as_bytes());
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -299,7 +304,7 @@ mod tests {
             .into_iter()
             .flat_map(|w| w.join().unwrap())
             .collect();
-        assert_eq!(output, NOTICE.as_bytes());
+        assert_eq!(output, notice(&Default::default()).as_bytes());
         std::fs::remove_dir_all(home).unwrap();
     }
 }

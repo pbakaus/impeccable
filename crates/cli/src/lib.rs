@@ -33,6 +33,8 @@ mod loop_listen;
 mod designer;
 mod designer_hook;
 mod agent_block;
+mod agent_consent;
+mod login_questions;
 mod harness_catalog;
 mod agent_lines;
 mod switch_sync;

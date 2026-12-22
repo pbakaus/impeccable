@@ -87,6 +87,15 @@ impl Kind {
     }
 
     /// One-line plain question asked once in place at the person's own terminal.
+    /// For the choices Impeccable recommends: what saying no means, said before the person
+    /// answers. `None` for the rest, which are asked plainly.
+    pub fn if_no(self) -> Option<&'static str> {
+        match self {
+            Kind::Setup => Some("Nothing is sent. `impeccable status` and your account page can't see this machine's setup, so they can't tell you what's missing or the one next step."),
+            _ => None,
+        }
+    }
+
     pub fn prompt(self) -> &'static str {
         match self {
             Kind::Design => "Save your DESIGN.md to your Impeccable account when it changes?",
@@ -378,6 +387,12 @@ fn save_with_meta(
 
 fn save_for_subject(account: &Account, subject: &str, kinds: &[Kind]) -> Result<(), String> {
     save_with_meta(account, subject, kinds, &[], &StoredMeta::default())
+}
+
+/// Whether a choice can be recorded for the stored sign-in: it is signed in and names its account
+/// (a subject). [`set_explicit_for_signed_in`] saves nothing otherwise.
+pub fn can_record_choice(io: &Io) -> bool {
+    Account::from_env(&io.env).is_ok_and(|a| active_subject_identity(&a).is_some())
 }
 
 /// Whether this machine holds a sign-in (the stored state only: no Keychain prompt, no network).
@@ -805,10 +820,16 @@ fn ask_in_place_with_budget(
         return false;
     }
     let where_to_change = settings_destination(&account);
-    io.err(&format!(
-        "\n{}\nChange this any time in {where_to_change}.\n",
-        kind.sends()
-    ));
+    match kind.if_no() {
+        Some(no) => io.err(&format!(
+            "\nWe strongly recommend yes.\nYes: {}\nNo: {no}\nChange this any time in {where_to_change}.\n",
+            kind.sends()
+        )),
+        None => io.err(&format!(
+            "\n{}\nChange this any time in {where_to_change}.\n",
+            kind.sends()
+        )),
+    }
     let Some(yes) = ask(io, kind.prompt()) else {
         return false;
     };

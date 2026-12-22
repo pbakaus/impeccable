@@ -16,9 +16,13 @@
 //!   Pro build isn't ready yet for an entitled Pro user, a verified compatible
 //!   previous Pro build (same major.minor, strictly older patch) runs instead
 //!   while a background refresh fetches the new build; with none installed,
-//!   scans print a plain notice and exit 1 (hooks skip without running open
-//!   rules) rather than silently downgrading to open rules, unless
-//!   `IMPECCABLE_PRO=off` is set. Signed-out and non-entitled accounts keep
+//!   a person's own scan runs the open rules and says so in one line
+//!   (`WHY_NOT_READY`); a scan with output for a program (`--json`,
+//!   `--github`, `--sarif`, `--gitlab`, `--quiet`) prints a plain notice and
+//!   exits 1 instead, so a
+//!   build never passes on weaker rules unseen, unless `IMPECCABLE_PRO=off` is
+//!   set; hooks skip without running the open rules while the Pro build
+//!   catches up. Signed-out and non-entitled accounts keep
 //!   running the open engine unchanged. Under one day of lease left, a
 //!   background refresh starts; offline, an installed lease runs to its end
 //!   (offline grace), then the open rules.
@@ -770,8 +774,9 @@ pub enum Decision {
         renew: bool,
     },
     /// Signed-in Pro user whose current engine's Pro build isn't ready yet and
-    /// no verified compatible previous Pro build is installed. Never silently
-    /// falls back to the open rules.
+    /// no verified compatible previous Pro build is installed. A person's own scan
+    /// runs the open rules with a one-line note; output for a program exits 1
+    /// with a notice; the edit hooks skip.
     NotReady {
         renew: bool,
     },
@@ -799,7 +804,7 @@ pub const WHY_UNVERIFIED: &str =
 
 /// Flags that mean a program reads this scan's output. The not-entitled line
 /// stays out of it, even on stderr.
-const MACHINE_OUTPUT: &[&str] = &["--json", "-json", "--github", "--quiet"];
+const MACHINE_OUTPUT: &[&str] = &["--json", "-json", "--github", "--sarif", "--gitlab", "--quiet"];
 
 /// Whether this scan prints `why`. An account without Pro hears nothing about
 /// it while Pro isn't on sale (Paul, 17 Nov, replacing REN-1553 decision 1).
@@ -1141,8 +1146,16 @@ pub fn dispatch(args: &[String], io: &mut Io) -> Option<i32> {
                 }
                 _ => {}
             }
-            io.err(&format!("{}\n", not_ready_message()));
-            return Some(1);
+            // Output for a program (CI, a build check) can't show a note: it keeps the exit, so a
+            // build never passes on weaker rules without anyone seeing why.
+            if args.iter().any(|a| MACHINE_OUTPUT.contains(&a.as_str())) {
+                io.err(&format!("{}\n", not_ready_message()));
+                return Some(1);
+            }
+            // A person's own scan runs the open rules and says so in one line: their first
+            // critique still finds things, and nothing falls back in silence.
+            io.err(&format!("{WHY_NOT_READY}\n"));
+            return None;
         }
         Decision::Open { why, .. } => {
             if let Some(why) = why.filter(|w| say(w, args)) {

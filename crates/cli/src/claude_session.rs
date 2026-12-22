@@ -62,6 +62,10 @@ pub(crate) fn set(root: &Path, command: Option<&str>) -> Result<bool, String> {
     if !v.is_object() || !(v["hooks"].is_null() || v["hooks"].is_object()) {
         return Err("Claude Code's settings.json isn't shaped as Claude Code reads it".into());
     }
+    // A removal with no hook of ours there changes nothing: the person's file stays as written.
+    if command.is_none() && our_hooks(&v).is_empty() {
+        return Ok(false);
+    }
     let before = v.clone();
     let list = v["hooks"]["SessionStart"].as_array().cloned().unwrap_or_default();
     let mut next: Vec<Value> = list
@@ -221,6 +225,22 @@ pub(crate) fn remove_unused(io: &Io) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Catches (review): a sign-out deleting or rewriting a person's settings.json that holds no
+    // Impeccable hook (an empty `hooks`, their own formatting).
+    #[test]
+    fn removing_with_no_hook_of_ours_leaves_the_file_as_written() {
+        let root = std::env::temp_dir().join(format!("claude-session-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let settings = root.join("settings.json");
+        for text in ["{\"hooks\":{}}", "{\n  \"model\": \"opus\"\n}\n"] {
+            std::fs::write(&settings, text).unwrap();
+            assert!(!set(&root, None).unwrap());
+            assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_session_hook_is_one_entry_among_the_persons_own() {

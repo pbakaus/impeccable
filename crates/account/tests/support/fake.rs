@@ -128,6 +128,8 @@ pub struct Record {
     pub world_rolls: Vec<(String, Option<String>, Option<String>, bool)>,
     /// Each JSON body sent to an extra route ([`Fake::route`]), with its path.
     pub bodies: Vec<(String, serde_json::Value)>,
+    /// Each request to an extra route ([`Fake::route`]): its path and its query.
+    pub routed: Vec<(String, String)>,
     codes: HashMap<String, (String, String, String)>,
     grant_scopes: HashMap<u64, String>,
     live_refresh: HashSet<String>,
@@ -177,6 +179,9 @@ pub struct Fake {
     pub url: String,
     pub knobs: Arc<Mutex<Knobs>>,
     pub record: Arc<Mutex<Record>>,
+    /// Every home `env` made, removed when the fake goes: a test that copies the debug binary
+    /// into a home leaks about 111 MiB a run without it.
+    homes: Mutex<Vec<TempHome>>,
 }
 
 impl Fake {
@@ -196,7 +201,7 @@ impl Fake {
                 std::thread::spawn(move || serve(stream, &u, &k, &r));
             }
         });
-        Fake { url, knobs, record }
+        Fake { url, knobs, record, homes: Mutex::new(Vec::new()) }
     }
 
     pub fn hits(&self, path: &str) -> usize {
@@ -251,7 +256,7 @@ impl Fake {
 
     /// An env for one test: a fresh IMPECCABLE_HOME, this service, the file backend.
     pub fn env(&self, name: &str) -> HashMap<String, String> {
-        let home = temp_home(name);
+        let home = temp_home(name).keep_in(&self.homes);
         // Someone who installed the skill already, globally: `login` only signs them in.
         let skill = home.join(".claude/skills/impeccable");
         std::fs::create_dir_all(&skill).unwrap();
@@ -283,12 +288,44 @@ impl Fake {
     }
 }
 
-pub fn temp_home(name: &str) -> PathBuf {
+/// A fresh folder under the system temp dir, removed when it goes out of scope (or, through
+/// [`Fake::env`], when the fake does).
+pub struct TempHome(PathBuf);
+
+impl TempHome {
+    /// Hands the folder to `homes` and returns its path, so it lives as long as that list.
+    fn keep_in(self, homes: &Mutex<Vec<TempHome>>) -> PathBuf {
+        let path = self.0.clone();
+        homes.lock().unwrap().push(self);
+        path
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TempHome {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TempHome {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+pub fn temp_home(name: &str) -> TempHome {
     let dir =
         std::env::temp_dir().join(format!("impeccable-account-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempHome(dir)
 }
 
 /// What a browser does with the authorization URL: follow the consent
@@ -393,6 +430,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
         if path.starts_with("/cli/") && !authorized {
             (401, vec![], vec![])
         } else {
+            record.lock().unwrap().routed.push((path.to_string(), query.to_string()));
             if let Ok(sent) = serde_json::from_slice(&body) {
                 record.lock().unwrap().bodies.push((path.to_string(), sent));
             }

@@ -521,6 +521,25 @@ fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, 
     if targets.is_empty() {
         return Ok(false);
     }
+    if user_scope {
+        // A global hook lands in the agents' user settings, outside any project. Only a yes to
+        // that counts: `-y` from the person, or an answer at the terminal now. A project's earlier
+        // consent, or a hook an older version put there, never stands in for it, and a run
+        // nobody is watching leaves the user settings as they are. A "no" always counts.
+        if hook_manifest::get_hook_consent(root).as_deref() == Some("declined") {
+            return Ok(false);
+        }
+        if yes {
+            return Ok(true);
+        }
+        if !prompt.stdin_tty {
+            io.out(USER_HOOK_SKIPPED);
+            return Ok(false);
+        }
+        io.out(USER_HOOK_EXPLAINER);
+        let ans = prompt.ask(io, "Install the design hook in your agents' user settings? (Y/n) ")?;
+        return Ok(!(ans == "n" || ans == "no"));
+    }
     match hook_manifest::get_hook_consent(root).as_deref() {
         Some("declined") => return Ok(false),
         Some("accepted") => return Ok(true),
@@ -537,7 +556,10 @@ fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, 
     if targets.iter().all(installed) {
         return Ok(true);
     }
-    if yes || !prompt.stdin_tty {
+    if yes {
+        return Ok(true);
+    }
+    if !prompt.stdin_tty {
         return Ok(true);
     }
     io.out(HOOK_EXPLAINER);
@@ -546,6 +568,12 @@ fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, 
     hook_manifest::set_hook_consent(root, if accepted { "accepted" } else { "declined" }).map_err(Flow::Throw)?;
     Ok(accepted)
 }
+
+/// The explainer for a global install: its hook goes in the agents' user settings.
+const USER_HOOK_EXPLAINER: &str = "\nImpeccable can install a design hook for all your projects. It checks UI files\nafter your agent edits them and feeds the findings back to the agent. It is\nwritten into your agents' user settings (such as ~/.claude/settings.json),\noutside this project. Change it later with /impeccable hooks on|off.\n";
+
+/// What a global install without a terminal or `-y` says instead of writing user settings.
+const USER_HOOK_SKIPPED: &str = "\nSkipped the design hook: for all your projects it is written into your agents'\nuser settings, outside this project, so it waits for a yes. Run this install at a\nterminal, or add -y to accept it.\n";
 
 /// Update's hook self-heal (triage E8, and the retired Cursor gate): repairs
 /// the manifests at `hook_root` against the skill at `skill_root`. In user
@@ -741,8 +769,15 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
     apply_channel_flag(&mut sys, flags, io)?;
     let force = has_flag(flags, "--force");
     let yes = has_flag(flags, "-y") || has_flag(flags, "--yes");
+    // `--ask-user-hooks` (login's own install): yes to everything but the hooks in the agents'
+    // user settings, on the fresh path and the already-installed one alike.
+    let hooks_yes = yes && !has_flag(flags, "--ask-user-hooks");
     let install_hooks = !has_flag(flags, "--no-hooks");
     let project_root = sys.find_project_root();
+    // A "project" at the home folder is the agents' user settings, and Hermes keeps its plugin in
+    // its user home even on a project install: either way the hook is asked for as a global one
+    // is, never written by a run nobody is watching.
+    let home_project = std::fs::canonicalize(&project_root).ok().is_some_and(|p| std::fs::canonicalize(&sys.home).ok().is_some_and(|h| h == p));
     if !yes {
         print_install_intro(&prompt, io);
     }
@@ -775,7 +810,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         let linked_targets = sys.find_linked_providers(&install_root, &selected_installed, scope_opt);
         let copy_targets: Vec<&'static str> = selected_installed.iter().copied().filter(|p| !linked_targets.contains(p)).collect();
         let hook_targets: Vec<&'static str> = selected_installed.iter().chain(missing_selected_targets.iter()).copied().collect();
-        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, yes, scope == Scope::User)?;
+        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, hooks_yes, scope == Scope::User || home_project || hook_targets.contains(&".hermes"))?;
         let mut bundle_dir: Option<String> = None;
         let outcome: Result<(), String> = (|| {
             if !linked_targets.is_empty() {
@@ -865,7 +900,12 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
             // It runs before the duplicate cleanup below, as `update` does, so a
             // stale project manifest it retargets at the home skill is then
             // pruned rather than left as a second home hook.
-            hook_manifest::repair_stale_hook_manifests(&sys, &hook_root, &hook_targets, Some(&install_root))?;
+            // Not where the person just held back the hook in their agents' user settings: a
+            // repair there could bring a dead hook back to life without their yes.
+            let user_settings = scope == Scope::User || home_project || hook_targets.contains(&".hermes");
+            if want_hooks || !user_settings {
+                hook_manifest::repair_stale_hook_manifests(&sys, &hook_root, &hook_targets, Some(&install_root))?;
+            }
             // A repeat user-scope install whose user hook is already current
             // never sends Claude through copy_provider_hooks, so the
             // duplicate-hook cleanup that function ends with runs here as well.
@@ -916,7 +956,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         return Err(Flow::Exit(1));
     }
 
-    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, yes, scope == Scope::User)?;
+    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, hooks_yes, scope == Scope::User || home_project || targets.contains(&".hermes"))?;
 
     // A person at a terminal watches it download in place (impeccable_common::steps); anything else the plain line.
     let steps = impeccable_common::steps::Steps::new(io);
@@ -1387,6 +1427,78 @@ mod offline_install_tests {
         let (code, stdout, stderr) = run(fx, &[("IMPECCABLE_BUNDLE_PATH", &bundle)]);
         assert_eq!(code, 0, "seed install failed.\nstdout:\n{stdout}\nstderr:\n{stderr}");
         Some(format!("{}/.claude/skills/impeccable/SKILL.md", fx.project))
+    }
+
+    /// A local bundle with one skill, so install stays off the network.
+    fn local_bundle(fx: &Fixture) -> Option<String> {
+        let (os, arch) = platform_tag()?;
+        let bundle = format!("{}/bundle", fx.root);
+        let skill = format!("{bundle}/.claude/skills/impeccable");
+        std::fs::create_dir_all(format!("{skill}/scripts/bin/{os}-{arch}")).unwrap();
+        std::fs::write(format!("{skill}/SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n# impeccable\n").unwrap();
+        std::fs::write(format!("{skill}/scripts/bin/{os}-{arch}/impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
+        Some(bundle)
+    }
+
+    #[test]
+    fn a_global_install_nobody_is_watching_leaves_the_agents_user_settings_alone() {
+        // Catches: a global install run without a terminal or -y writing the design hook into
+        // the agents' user settings, outside the project, with no one asked.
+        let fx = fixture("global-hook-unattended");
+        let Some(bundle) = local_bundle(&fx) else { return };
+        let home = fx.env["HOME"].clone();
+        std::fs::create_dir_all(format!("{home}/.claude")).unwrap();
+        let (code, stdout, stderr) =
+            run_args(&fx, &["install", "--providers=claude", "--scope=user"], &[("IMPECCABLE_BUNDLE_PATH", &bundle)]);
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stdout.contains("Skipped the design hook"), "{stdout}");
+        assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "user settings were written");
+        assert!(std::path::Path::new(&format!("{home}/.claude/skills/impeccable/SKILL.md")).exists(), "the chosen global skill install still happens");
+
+        // A project's earlier yes to its own hook is not a yes to the user settings.
+        crate::hook_manifest::set_hook_consent(&fx.project, "accepted").unwrap();
+        let (code, stdout, _) =
+            run_args(&fx, &["install", "--force", "--providers=claude", "--scope=user"], &[("IMPECCABLE_BUNDLE_PATH", &bundle)]);
+        assert_eq!(code, 0);
+        assert!(stdout.contains("Skipped the design hook"), "{stdout}");
+        assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "project consent opened the user settings");
+    }
+
+    #[test]
+    fn logins_own_first_install_never_answers_for_the_agents_user_settings() {
+        // Catches: login's internal -y on a fresh install counting as a yes to the design hook
+        // in the agents' user settings.
+        let fx = fixture("login-first-install");
+        let Some(bundle) = local_bundle(&fx) else { return };
+        let home = fx.env["HOME"].clone();
+        std::fs::create_dir_all(format!("{home}/.claude")).unwrap();
+        let (code, stdout, stderr) = run_args(
+            &fx,
+            &["install", "-y", "--user", "--ask-user-hooks", "--providers=claude"],
+            &[("IMPECCABLE_BUNDLE_PATH", &bundle)],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stdout.contains("Skipped the design hook"), "{stdout}");
+        assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "user settings were written");
+    }
+
+    #[test]
+    fn a_project_install_at_the_home_folder_asks_like_a_global_one() {
+        // Catches: a "project" install run from the home folder writing the design hook into the
+        // agents' user settings with no one asked, because there the project is home.
+        let fx = fixture("home-as-project");
+        let Some(bundle) = local_bundle(&fx) else { return };
+        let home = fx.env["HOME"].clone();
+        std::fs::create_dir_all(format!("{home}/.claude")).unwrap();
+        let mut env = fx.env.clone();
+        env.insert("IMPECCABLE_BUNDLE_PATH".into(), bundle);
+        let (mut io, captured) = impeccable_common::Io::captured("", PathBuf::from(&home), env);
+        let args: Vec<String> = ["install", "--providers=claude", "--scope=project"].iter().map(|a| a.to_string()).collect();
+        let code = crate::run(&args, &mut io);
+        let stdout = String::from_utf8_lossy(&captured.stdout.borrow()).into_owned();
+        assert_eq!(code, 0, "{stdout}");
+        assert!(stdout.contains("Skipped the design hook"), "{stdout}");
+        assert!(!std::path::Path::new(&format!("{home}/.claude/settings.json")).exists(), "user settings were written");
     }
 
     #[test]
