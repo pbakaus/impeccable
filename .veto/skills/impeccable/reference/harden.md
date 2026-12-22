@@ -128,6 +128,16 @@ new Intl.DateTimeFormat('fa-IR').format(new Date());
 new Intl.DateTimeFormat('ar-SA-u-ca-islamic').format(new Date());
 ```
 
+**Turkish and Azerbaijani casing**: `i` uppercases to `İ`, and `I` lowercases to `ı`. Default casing gets both wrong.
+- Set `lang="tr"` or `lang="az"` on the text so CSS `text-transform` follows the rule.
+- Pass the locale when changing displayed text in code.
+- Where existing rules require lowercase identifiers or keys, keep plain `toLowerCase()` rather than locale-aware casing. Never re-case identifiers, keys, or URL paths and query values that are case-sensitive.
+
+```javascript
+'istanbul'.toUpperCase(); // ❌ ISTANBUL
+'istanbul'.toLocaleUpperCase('tr'); // ✅ İSTANBUL
+```
+
 **Character set support**:
 - Use UTF-8 encoding everywhere
 - Test with Chinese/Japanese/Korean (CJK) characters
