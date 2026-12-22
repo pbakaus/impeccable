@@ -613,18 +613,18 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
 }
 
 fn format_session_error(err: SessionError) -> (String, bool) {
+    let login = impeccable_account::login_command_here();
     match err {
         SessionError::NotSignedIn => (
-            "You are not signed in to Impeccable. Run `impeccable login` and try again.".into(),
+            format!("You are not signed in to Impeccable. Run `{login}` and try again."),
             true,
         ),
         SessionError::Expired => (
-            "Your Impeccable sign-in expired or was revoked. Run `impeccable login` and try again."
-                .into(),
+            format!("Your Impeccable sign-in expired or was revoked. Run `{login}` and try again."),
             true,
         ),
         SessionError::Api(ApiError::Status { status: 401, .. }) => (
-            "Your Impeccable sign-in needs attention. Run `impeccable login` and try again.".into(),
+            format!("Your Impeccable sign-in needs attention. Run `{login}` and try again."),
             true,
         ),
         SessionError::Api(ApiError::Status { status: 403, code, .. }) => (

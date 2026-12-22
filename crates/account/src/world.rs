@@ -362,7 +362,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         },
         Err(e) => {
             io.err(&failure(&id, &e, &io.env));
-            return 1;
+            return crate::next_step::exit_for(&e);
         }
     };
     // Checked before anything is written or printed: a seed that cannot name
