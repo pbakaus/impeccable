@@ -1369,6 +1369,36 @@ fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
 }
 
 #[test]
+fn a_journey_nobody_reviewed_says_nothing_of_issues_and_a_counted_zero_still_does() {
+    // Catches: a journey that stopped before anyone looked for issues (`issueCount: null`) reading "No issues.", like a
+    // clean result, in its status and beside another device's; a real 0 losing that line; --json turning null into 0.
+    let (fake, env) = signed_in("journeys-no-count");
+    let nothing = json!({ "finished": false, "steps": 0, "ms": 0, "replayUrl": null, "doneWhen": [], "issues": [] });
+    for (state, outcome, count, says) in [
+        ("cancelled", Value::Null, Value::Null, false),
+        ("failed", Value::Null, Value::Null, false),
+        ("done", nothing, json!(0), true),
+    ] {
+        let mut end = status(state, outcome);
+        (end["steps"], end["issueCount"]) = (json!([]), count.clone());
+        answer(&fake, "GET", ONE, 200, end);
+        let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+        let said = String::from_utf8_lossy(&run(&["journeys", "status", "j1"]).stdout).to_string();
+        assert_eq!((said.contains("Journey id: j1"), said.contains("No issues.")), (true, says), "{state}: {said}");
+        let read = stdout_json(&run(&["journeys", "status", "j1", "--json"]));
+        assert_eq!((read.get("issueCount"), &read["issues"]), (Some(&count), &json!([])), "{state}: {read}");
+        let row = json!({ "journeys": [{ "id": "j1", "persona": "Mira", "task": "Buy the blue mug", "state": state, "issueCount": count }] });
+        answer(&fake, "GET", START, 200, row.clone());
+        assert!(!String::from_utf8_lossy(&run(&["journeys", "list"]).stdout).contains("issue"), "{state}");
+        assert_eq!(stdout_json(&run(&["journeys", "list", "--json"])), row);
+        started(&fake);
+        let two = run(&["journeys", "add a todo", "--url", "http://localhost:5173", "--repo", "acme/storefront", "--device", "phone,tablet"]);
+        let two = String::from_utf8_lossy(&two.stdout).to_string();
+        assert_eq!((two.contains("\n  phone "), two.contains(", no issues")), (true, says), "{state}: {two}");
+    }
+}
+
+#[test]
 fn a_list_takes_the_agents_filters_says_when_none_match_and_names_each_repository() {
     // Catches: --state, --after and --app refused or not sent, a filter that matches nothing read as an account with no
     // journeys, the hint to older ones dropping the filters, and a row that doesn't say which repository it ran in.
