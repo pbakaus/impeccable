@@ -4552,7 +4552,10 @@ journey has started.
 With `--json`, stdout carries exactly one JSON object and every line goes to
 stderr: the result (the outcome's fields: `finished`, `steps` (a count), `ms`,
 `doneWhen`, `issues`, `replayUrl`, and `answer`, `stoppedEarly`, `stop` when
-sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
+sent, with nothing said twice: beside the review's `findings`, `issues` holds
+only what no finding says and is left out when that is nothing, and
+`replayUrl` is left out when `page`, which opens the replay, is there, though
+`replayUrl: null` stays and means there is no replay; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
 `transcript`, the service's steps as sent (`[{n, did, said, issue?,
 refused?, ...}]`); then every other field of the status answer under its own
 name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer

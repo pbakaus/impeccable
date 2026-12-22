@@ -592,9 +592,19 @@ fn a_journey_read_after_the_fact_leads_with_what_to_fix_and_the_rest_is_a_flag_a
     // Its replay is watched from the page it gave at the start, the one link it keeps, never the replay's own address.
     let mut replayed = reviewed(&fake);
     replayed["outcome"]["replayUrl"] = json!(format!("{}/app/acme/runs/p42-1072c26b/personas/mira", fake.url));
-    answer(&fake, "GET", ONE, 200, replayed);
+    // --json says nothing twice: `page` opens the replay, and an issue a finding says is left to the finding.
+    replayed["findings"][0]["title"] = json!("The total jumped after Pay");
+    let unsaid = json!({ "step": 1, "page": "/cart", "what": "The cart has no picture" });
+    replayed["outcome"]["issues"].as_array_mut().unwrap().push(unsaid.clone());
+    answer(&fake, "GET", ONE, 200, replayed.clone());
     let watched = String::from_utf8_lossy(&run(&[]).stdout).to_string();
     assert!(watched.contains(&format!("Watch it again: {}/app/acme/outings/j1", fake.url)) && !watched.contains("/runs/"), "{watched}");
+    let v = stdout_json(&run(&["--json"]));
+    assert_eq!((v.get("replayUrl"), v["findings"].as_array().map(Vec::len)), (None, Some(2)));
+    assert_eq!(v["issues"], json!([unsaid]));
+    replayed["outcome"]["issues"].as_array_mut().unwrap().pop();
+    answer(&fake, "GET", ONE, 200, replayed);
+    assert_eq!(stdout_json(&run(&["--json"])).get("issues"), None);
     answer(&fake, "GET", ONE, 200, reviewed(&fake));
     let v = stdout_json(&run(&["--json"]));
     assert_eq!((&v["steps"], &v["transcript"][1]["said"]), (&json!(2), &json!("The total jumped to fifteen.")));

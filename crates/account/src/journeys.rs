@@ -129,9 +129,9 @@ const USAGE: &str = "Usage:
       each one by and its repository; with --pr, everyone's journeys
       Impeccable ran on that pull request
   impeccable journeys status <id | run id | link> [--wait <seconds>] [--steps] [--json]
-      how a journey went, or where it stands: the result and the things to
-      fix; with --steps or --json, everything its replay shows; with --wait,
-      follow it for at most that long first
+      how a journey went, or where it stands: the result and the issues
+      they hit; with --steps or --json, everything its replay shows; with
+      --wait, follow it for at most that long first
   impeccable journeys stop <id> [--json]
       call a journey off
   impeccable journeys answer <id> yes|no|continue [--json]
@@ -1069,10 +1069,13 @@ fn parse_args(args: &[String]) -> Option<Args> {
 
 /// What one journey answers with: its exit code, and the object `--json`
 /// prints for it.
+#[derive(Default)]
 struct Done {
     code: i32,
     json: Value,
     device: Option<String>,
+    /// The replay's own address, to open; `json` says it once, as `page`.
+    replay: Option<String>,
 }
 
 /// `--save`: the goal saved as a workflow, once, before any journey; what
@@ -1198,7 +1201,7 @@ fn journey(
             if let Some(device) = device {
                 json["device"] = device.into();
             }
-            return Ok(Done { code: 3, json, device: device.map(str::to_string) });
+            return Ok(Done { code: 3, json, device: device.map(str::to_string), ..Done::default() });
         }
         // Only a reply typed once the plan shows is its yes.
         approve::forget();
@@ -1346,14 +1349,16 @@ fn journey(
             code: 0,
             json,
             device: ctx.device.clone(),
+            ..Done::default()
         });
     }
 
     match watch(&id, chrome, None, door, ctx, say, io) {
         Ok(done) => {
             // The result's page opens in the Chrome that ran it, beside the line that links it.
-            if let Some(replay) = done.json["replayUrl"]
-                .as_str()
+            if let Some(replay) = done
+                .replay
+                .as_deref()
                 .filter(|_| chrome)
                 .and_then(|u| own_page(&door.account.issuer, u))
             {
@@ -1458,6 +1463,7 @@ fn journeys(
                 code: 2,
                 json: json!({ "error": "not-run", "device": device }),
                 device: Some(device.clone()),
+                ..Done::default()
             });
             continue;
         }
@@ -1504,6 +1510,7 @@ fn journeys(
                     code: stop.exit(),
                     json,
                     device: Some(device.clone()),
+                    ..Done::default()
                 });
                 ended = true;
             }
@@ -1795,7 +1802,8 @@ fn result(status: &Status, ctx: &Ctx, printed: bool, say: &Say, io: &mut Io) -> 
         };
         report::print(status, &outcome, end, ctx, say, io);
     }
-    Done { code, json, device }
+    let replay = outcome.get("replayUrl").and_then(Value::as_str).map(str::to_string);
+    Done { code, json, device, replay }
 }
 
 /// Whether a failed journey never began: Chrome never took it (the service
@@ -1846,6 +1854,7 @@ fn going(status: &Status, ctx: &Ctx, say: &Say, io: &mut Io) -> Done {
         code: 3,
         json,
         device,
+        ..Done::default()
     };
     if say.json {
         // The one line that says how to answer, beside the object.
