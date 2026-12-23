@@ -3,7 +3,7 @@
 // ended `no-browser` (the service's `why`), and `answer` an answer that couldn't be used. `cli` is the terminal,
 // `panel` the side panel, `mcp` the person's agent. A null line is a door that never meets the code. `facts` names the
 // shared facts every line of the row must state, as `{name}`. A `-no-page`, `-no-step`, `-no-status` or `-pr` key is
-// the same door's line for when that value is missing or the start was by pull request, `-own` for a run outside a
+// the same door's line when that value is missing or the start or list was by pull request, `-own` for one outside a
 // repository, in the person's own space, and `-held-too-long` for a journey that ended that way; `mcp-repo`,
 // `mcp-owner` and `mcp-apps` are the agent's line when it has that value to name, `cli-personas` and `cli-saved` the
 // terminal's line when that list was refused, where nothing was being started, and `cli-no-workspace` and `cli-moved`
@@ -37,6 +37,7 @@ export default {
     },
     "no-access": {
       "cli": "You can't start journeys in {repo}. Ask someone with access to add you.",
+      "cli-list-pr": "You can't see the journeys on {repo}#{pr}: you can't read that repository on GitHub, or it isn't connected to Impeccable.",
       "cli-personas": "You can't see {repo|that repository}'s personas with this sign-in. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone with access to add you.",
       "cli-saved": "You can't see {repo|that repository}'s saved journeys with this sign-in. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone with access to add you.",
       "cli-no-workspace": "None of your Impeccable workspaces is {owner|that repository's owner}, so journeys can't reach {repo|that repository}. If the repository moved or was renamed, name it with --repo owner/name. Otherwise ask someone at {owner|the owner} to add you.",

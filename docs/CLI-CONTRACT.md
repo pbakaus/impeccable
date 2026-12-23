@@ -4634,7 +4634,10 @@ Requests, all on the account service with the CLI grant:
   (each optional; `pr` with `repo`, rows then also carrying `head` and
   `findings`) answers `{journeys: [{id, persona, task, url, device, state,
   verdict, error?, createdAt, startedAt, finishedAt, page}], older?}`
-  (`more`, a count, from older services is still read).
+  (`more`, a count, from older services is still read). With `pr` the rows
+  are everyone's journeys Impeccable ran on that pull request, for anyone who
+  can read the repository on GitHub; anyone else gets 403 `no-access`, which
+  the CLI words as not being able to see that pull request's journeys.
 - `POST /cli/v1/journeys/<id>/answer` with `{answer: yes | no, q?}` or
   `{answer: continue}` answers `{id, state, answered: {kind, value,
   already?}, chrome}` (`already`: that question was answered before, and

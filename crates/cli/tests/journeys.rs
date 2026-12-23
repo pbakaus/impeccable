@@ -1327,6 +1327,14 @@ fn a_list_reads_on_past_a_short_page_and_a_pr_waits_for_its_preview() {
     let pr_rows = json!({ "journeys": [{ "id": "j1", "persona": "Talia", "task": "Try /leave", "state": "done", "head": "1d33504abc", "findings": null }] });
     answer(&fake, "GET", "/cli/v1/journeys?repo=acme%2Fstorefront&pr=12", 200, pr_rows.clone());
     assert_eq!(stdout_json(&run(&["journeys", "list", "--repo", "acme/storefront", "--pr", "12", "--json"])), pr_rows);
+    // As text: the commit each walked and where to open it, since status reads only your own; and someone who can't
+    // read the repository told so, not told they can't start journeys.
+    let text = String::from_utf8_lossy(&run(&["journeys", "list", "--repo", "acme/storefront", "--pr", "12"]).stdout).to_string();
+    assert!(text.contains("commit 1d33504") && text.contains("Open one at its link"), "{text}");
+    answer(&fake, "GET", "/cli/v1/journeys?repo=acme%2Fstorefront&pr=13", 403, json!({ "error": "no-access" }));
+    let out = run(&["journeys", "list", "--repo", "acme/storefront", "--pr", "13"]);
+    let said = String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("journeys on acme/storefront#13") && !said.contains("start journeys"), "{said}");
     answer(&fake, "GET", "/cli/v1/journeys/i181003016-1072c26b", 200, status("done", json!({ "finished": true, "steps": 1, "ms": 1000, "replayUrl": null, "doneWhen": [], "issues": [] })));
     let out = run(&["journeys", "status", "i181003016-1072c26b", "--json"]);
     assert_eq!((out.status.code(), &stdout_json(&out)["id"]), (Some(0), &json!("j1")));
