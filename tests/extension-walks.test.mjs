@@ -4020,6 +4020,19 @@ describe('walk worker', () => {
         assert.deepEqual(await state(), ['Personal', false, '', []], 'nothing changed or pressed');
         assert.equal(await press('Terms'), 'terms');
         assert.deepEqual((await state()).slice(2), ['#terms', ['click']], 'the link is followed');
+        // What it checked is what it presses: finding "second Details" scrolls the first out of view, and the button
+        // of the same name then counts as the second.
+        const line = 'position:absolute;left:20px;width:200px;height:20px;top:';
+        await tab.setContent(`<!doctype html><body style="height:4000px"><script>window.did = []; addEventListener('click', (e) => did.push(e.target.id), true);</script>
+          <a id="one" href="#one" style="${line}20px">Details</a><a id="two" href="#two" style="${line}560px">Details</a><button id="pay" type="button" style="${line}700px">Details</button>`);
+        assert.equal(await press('second Details'), 'details');
+        assert.deepEqual(await tab.evaluate(() => [window.did, scrollY > 40]), [['two'], true], 'the link it found, though the page scrolled');
+        // The element itself is judged, and followed inside a shadow root or over two lines.
+        await tab.setContent(`<!doctype html><script>window.did = []; addEventListener('click', (e) => { did.push(e.composedPath()[0].id); e.preventDefault(); }, true);</script>
+          <a href="java&#10;script:did.push('ran')">Ran</a> <a href="#a" role="button">Order</a> <a href="#a" role="checkbox">Agree</a> <a href="#a"><button>Buy <b>Now</b></button></a> <a href="#a"><span role="button">Subscribe</span></a>
+          <p style="width:90px">Read the <a id="wrapped" href="#w">shipping information page</a></p><div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML = '<a id="inner" href="#s">Returns</a>';</script>`);
+        for (const name of ['Ran', 'Order', 'Agree', 'Buy Now', 'Subscribe']) assert.equal(await press(name), 'NotAllowed', name);
+        assert.deepEqual([await press('shipping information page'), await press('Returns'), await tab.evaluate(() => window.did)], ['shipping information page', 'returns', ['wrapped', 'inner']]);
       } finally {
         answers['Runtime.evaluate'] = kept;
         await browser.close();

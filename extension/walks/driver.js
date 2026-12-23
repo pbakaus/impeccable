@@ -3363,15 +3363,25 @@ async function serverExpression({ helper, fn, args, undef }, onNew = false) {
 }
 
 /**
- * `clickByText` on a site the walk only looks at: what the name finds is pressed only when it is a link, found and
- * pressed in one go so the page can't change between. Else `false`.
+ * `clickByText` on a site the walk only looks at: what the name finds is pressed only when it is a link, or stands in
+ * one with no control between. Else `false`. Searched for once: a second search could find another, as the first scrolls
+ * the page. The element it chose is the one it scrolls to, heard in the walk's own world, where the page can't reach.
  */
 const linkOnly = `(wanted, opts) => {
-  const press = ${helpers.clickByText};
-  const at = press(wanted, { ...opts, locateOnly: true });
+  const find = ${helpers.clickByText};
+  const { scrollIntoView } = Element.prototype;
+  let link = null;
+  Element.prototype.scrollIntoView = function (how) { link = this; return scrollIntoView.call(this, how); };
+  let at;
+  try { at = find(wanted, { ...opts, locateOnly: true }); } finally { Element.prototype.scrollIntoView = scrollIntoView; }
   if (!at) return at;
-  if (at.href === undefined || /^\\s*javascript:/i.test(at.href) || /^(?:input|select|textarea|label|button)$/.test(at.tag) || /checkbox|radio|switch|option|slider|box$/.test(at.role ?? '')) return false;
-  return press(wanted, opts);
+  for (; link; link = link.parentElement) {
+    if (/^(?:input|select|textarea|label|button|summary)$/i.test(link.tagName) || /button|checkbox|radio|switch|option|slider|box$/i.test(link.getAttribute('role') ?? '')) return false;
+    if (link instanceof HTMLAnchorElement && link.hasAttribute('href')) break;
+  }
+  if (!link || link.protocol === 'javascript:') return false;
+  link.click();
+  return at;
 }`;
 
 /** A function's source called with its arguments, or an expression as it is. */
