@@ -580,7 +580,7 @@ export function onAsk(listener) { asker = listener; }
 async function mayGo(url) {
   const tab = walk;
   const origin = webOrigin(url);
-  if (!(tab?.adopted || tab?.goes) || !askable(url, tab.allowed, tab.goes) || tab.refused.has(origin) || tab.goingBack || tab.asking || hush) return false;
+  if (!(tab?.adopted || tab?.goes) || !askable(url, tab.allowed, tab.goes) || tab.refused.has(origin) || tab.goingBack || tab.asking || tab.emptying || hush) return false;
   if (!(Date.now() - tab.lastInputAt <= ASK_AFTER_INPUT_MS) || tab.sites >= MAX_OTHER_SITES || tab.questions >= MAX_SITE_QUESTIONS) return false;
   tab.questions += 1;
   tab.asking = true;
@@ -768,7 +768,7 @@ function frameEvent(sessionId, method, params) {
       const atSignIn = driver.by === 'sign-in';
       // A frame inside it, before its page loads: its host joins the network rules first, as on the page.
       const ready = params.resourceType === 'Document' ? frameLoads(tab, url) : Promise.resolve();
-      void ready.then(() => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent).then((became) => {
+      void ready.then(() => (walk !== tab || (tab.ending && !tab.emptying) ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent).then((became) => {
         // Counted as the page's are, and a write held at a sign-in tells the panel so (cross-model read).
         if (became === 'refused' && !reads(params)) tab.refusedWrites = (tab.refusedWrites ?? 0) + 1;
         if (became === 'held') {
@@ -812,7 +812,8 @@ async function letGo(tab, why, goes = false) {
   // A tab the walk opened that stays because the person had it: the end screen says so (control.js).
   tab.kept = !goes && why !== 'target_closed' && !tab.adopted && !tab.agent ? tab.handled ?? null : null;
   if (tab.grouped) await chrome.tabs.ungroup(tab.tabId).catch(() => undefined);
-  for (const hook of hooks.closed) { try { await hook(why, tab); } catch { /* a listener's failure is its own */ } }
+  // Told already of one that was emptied first (`emptied`): only the network rules, up until now, come down.
+  if (tab.emptying) await heldMayChange(); else await tellClosed(why, tab);
   // Only the tab, and with it the group `open` made for it alone (Chrome drops a group left empty), never the journey's
   // page. No window comes to the front for it, and the person's tab in front stays in front.
   // Where it is now is read first: nothing watched it since the walk let go (Greptile on this PR).
@@ -820,7 +821,47 @@ async function letGo(tab, why, goes = false) {
   if (at && !personOpened(at.pendingUrl || at.url, tab)) await chrome.tabs.remove(tab.tabId).catch(() => undefined);
 }
 
-/** Ends the walk from in here: the debugger leaves at once, and the other end is told why. */
+async function tellClosed(why, tab) {
+  for (const hook of hooks.closed) { try { await hook(why, tab); } catch { /* a listener's failure is its own */ } }
+}
+
+/** How long the blank page may take to come (`emptied`): past it the tab closes as it is. */
+const EMPTY_MS = 2000;
+/** What is still heard of a tab being emptied: what its guard answers. */
+const GUARDED = new Set(['Fetch.requestPaused', 'Target.attachedToTarget', 'Target.detachedFromTarget', 'Page.frameAttached', 'Page.windowOpen']);
+
+/**
+ * A walk that ends and closes its own tab on a site it only looks at, or just after leaving one: the tab goes to a blank
+ * page first and stays guarded for the moments what the page saves as it is left may take (`LEAVING_MS`), as nothing
+ * holds a tab that closes (measured: a tab's last requests carry no tab a network rule could name). Nothing for any
+ * other ending. The journey is over from its start: the panel is told at once, `walk.url` stays the page it ended on, and
+ * nothing of the blank page is told. An end that comes meanwhile waits for the same one.
+ */
+function emptied(tab, why, goes) {
+  if (tab.emptying || !goes || !ownsTab(tab) || tab.lost || !(lookOnly() || leaving(tab))) return tab.emptying;
+  return (tab.emptying = (async () => {
+    await tellClosed(why, tab);
+    if (lookOnly()) {
+      const blank = new Promise((resolve) => { tab.blank = resolve; });
+      const asked = sendTo(tab.tabId)('Page.navigate', { url: 'about:blank' });
+      if (!(await within(Promise.all([asked, blank]), EMPTY_MS, 'slow').catch(() => null))) return;
+      tab.leftAt = Date.now();
+    }
+    while (walk === tab && !tab.lost && leaving(tab)) await sleep(20);
+  })());
+}
+
+/** An event of a tab being emptied: whether the guard is to answer it. No page loads there any more. */
+function emptying(tab, { sessionId }, method, params) {
+  const to = sendTo(tab.tabId, sessionId);
+  if (method === 'Page.frameNavigated' && !sessionId && !params.frame.parentId) tab.blank?.(true);
+  // "Leave this page?" would keep the tab where it is.
+  if (method === 'Page.javascriptDialogOpening') to('Page.handleJavaScriptDialog', { accept: params.type === 'beforeunload' }).catch(() => undefined);
+  if (method === 'Fetch.requestPaused' && params.resourceType === 'Document') { to('Fetch.failRequest', { requestId: params.requestId, errorReason: 'Aborted' }).catch(() => undefined); return false; }
+  return GUARDED.has(method);
+}
+
+/** Ends the walk from in here: the debugger leaves at once (`emptied` aside), and the other end is told why. */
 export async function endWalk(told, why, { tidy = false } = {}) {
   const tab = walk;
   if (!tab) return;
@@ -829,12 +870,18 @@ export async function endWalk(told, why, { tidy = false } = {}) {
   tab.ending = true;
   if (tidy) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
   if (walk !== tab) return;
+  const slower = emptied(tab, why, goes);
+  if (slower) {
+    say({ ...told, writes: writesOf(tab) });
+    await slower;
+    if (walk !== tab) return;
+  }
   walk = null;
   clearWalkSecrets(tab);
   await unsize(tab);
   await unhook(tab);
   await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
-  say({ ...told, writes: writesOf(tab) });
+  if (!slower) say({ ...told, writes: writesOf(tab) });
   await letGo(tab, why, goes);
 }
 
@@ -1154,8 +1201,8 @@ async function pointer(work) {
 /** Set while the person has taken the tab over (control.js): the film takes nothing of what they do. */
 let theirs = false;
 export function personHas(on) { theirs = on; }
-/** Whether the film takes nothing now: paused, the person's, after a sign-in until sealed, or after secret-store overflow. */
-const blind = (tab) => hush || theirs || Boolean(tab.withdrawn && tab.secret) || Boolean(tab.secretStoreFull);
+/** Whether the film takes nothing now: paused, the person's, over (`emptied`), after a sign-in until sealed, or after secret-store overflow. */
+const blind = (tab) => hush || theirs || Boolean(tab.emptying) || Boolean(tab.withdrawn && tab.secret) || Boolean(tab.secretStoreFull);
 
 async function roll({ format = 'jpeg', quality = 50, maxWidth, maxHeight }) {
   await cut();
@@ -2842,6 +2889,7 @@ function escaped(url) {
 
 chrome.debugger?.onEvent.addListener((source, method, params) => {
   if (!walk || source.tabId !== walk.tabId) return;
+  if (walk.emptying && !emptying(walk, source, method, params)) return;
   // A frame's own target: answered as a frame's (`frameEvent`).
   if (source.sessionId) { frameEvent(source.sessionId, method, params); return; }
   if (method === 'Target.attachedToTarget') { void frameAttached(params); return; }
@@ -2883,7 +2931,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       const asking = asks ? mayGo(params.request.url).catch(() => false) : ready;
       // Not once the walk is ending: a frame's page whose host the rules couldn't take never loads (cross-model read).
       // Nor a move of a journey's own tab that was not let go on, its site allowed by then or not (`mayGo`).
-      void asking.then((went) => (walk !== tab || tab.ending ? undefined : held(sendTo(tab.tabId), params, tab.mainFrame, asks && tab.goes && !went ? [] : allowed, writable, (url) => {
+      void asking.then((went) => (walk !== tab || (tab.ending && !tab.emptying) ? undefined : held(sendTo(tab.tabId), params, tab.mainFrame, asks && tab.goes && !went ? [] : allowed, writable, (url) => {
         for (const listener of tab.watchers) listener({ kind: 'refused', url });
         say({ event: 'blocked', what: 'navigation', url });
       }, holds, tab.agent).then((became) => {
@@ -3067,7 +3115,7 @@ function gone(tab, reason) {
   if (walk !== tab) return;
   walk = null;
   clearWalkSecrets(tab);
-  say({ event: 'detached', reason, writes: writesOf(tab) });
+  if (!tab.emptying) say({ event: 'detached', reason, writes: writesOf(tab) });
   void letGo(tab, reason);
   void unstick(tab, reason);
 }
@@ -3090,6 +3138,7 @@ const REGAIN_MS = 500;
  */
 async function lost(tab) {
   tab.lost = true;
+  if (tab.emptying) return;
   tab.lookout = null;
   tab.reader = null;
   // Its frames' targets went with the debugger: judged afresh when it comes back, never by where they were (cross-model read).
@@ -4273,6 +4322,14 @@ export const ops = {
     // whatever the server says.
     const held = strict && !agent;
     const free = held ? false : req.free;
+    // The last journey's tab, still being emptied (`emptied`): gone in a moment. Stopped meanwhile, this one never opens.
+    if (walk?.emptying && !opening) {
+      const waiting = { stopped: false };
+      opening = waiting;
+      while (walk?.emptying) await sleep(20);
+      opening = null;
+      if (waiting.stopped) throw fail('Stopped', 'the journey ended before its tab opened');
+    }
     if (walk || opening) throw fail('NotSupported', 'an outing has one tab');
     if (adopted && !agent) return adopt(name, allow, free, named, signInPage);
     // Its first tab opens only at the start it was taken on for, and it goes only to the sites it was taken on for: no
@@ -4760,6 +4817,10 @@ export const ops = {
     if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
     if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
+    if (tab && emptied(tab, 'closed', goes)) {
+      await tab.emptying;
+      if (walk !== tab) return { writes: writesOf(tab) };
+    }
     walk = null;
     clearWalkSecrets(tab);
     if (tab) {

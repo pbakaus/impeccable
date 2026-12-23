@@ -3920,6 +3920,79 @@ describe('walk worker', () => {
       assert.deepEqual([held(), await write(THIRD, 'XHR', { from: 'null' })], [[false, true, false, false], goes], 'a while after');
     }, { agent: false }));
 
+    // Nothing holds a tab that closes, so a journey's own tab goes to a blank page first, still held, where it ends on a
+    // site it only looks at. The replay ends on that site: the blank page is never told, read or pictured.
+    it('holds what a visited site saves as the journey closes its tab there, however it ends', journey(async (kit) => {
+      const { ops, command, current, driver, reopen, dispatch, rearm } = kit;
+      const PAY = 'https://pay.example';
+      const removed = [];
+      const { remove } = chrome.tabs;
+      const kept = answers['Page.navigate'];
+      chrome.tabs.remove = async (id) => { removed.push(id); };
+      const visit = async () => {
+        await reopen({ allow: [SITE], free: true, goes: true });
+        assert.deepEqual(await follow(kit, `${PAY}/cart`, 'yes'), ['Fetch.continueRequest']);
+        fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'cart', url: `${PAY}/cart` } });
+        await settle(5);
+        removed.length = 0;
+        return [sent.length, told.length];
+      };
+      const passed = () => { driver.walk.leftAt -= 60_000; };
+      try {
+        for (const [how, state, said, end] of [
+          ['closed by the service, done or out of steps', 'done', [], () => ops.close()],
+          ['stopped by the person', 'stopped', ['stopped'], () => command('stop')],
+          ['the line to the service lost', 'failed', [], () => { dispatch({ type: 'fail', reason: 'connection' }); return ops.close(); }],
+          ['stopped as it closes', 'stopped', ['stopped'], () => Promise.all([command('stop'), ops.close()])],
+        ]) {
+          const [at, heard] = await visit();
+          const ending = end();
+          await settle(30);
+          assert.deepEqual([went(at), removed, current().state, sent.slice(at).includes('Fetch.disable')], [['about:blank'], [], state, false], `${how}: blank, and still held`);
+          assert.deepEqual([await write(`${PAY}/save`, 'Ping', { from: PAY }), await move(`${PAY}/next`), stopped('pay.example', 11)], [['Fetch.failRequest'], ['Fetch.failRequest'], true], how);
+          fire('Page.javascriptDialogOpening', { type: 'beforeunload', message: '' });
+          assert.equal(args[sent.lastIndexOf('Page.handleJavaScriptDialog')]?.accept, true, 'the page can’t keep the tab');
+          passed();
+          await ending;
+          assert.deepEqual([removed, driver.walk, blocks()], [[11], null, []], `${how}: gone`);
+          assert.deepEqual(told.slice(heard).map((m) => m.event), said, `${how}: told nothing of the blank page`);
+          const after = sent.slice(sent.lastIndexOf('Page.navigate'));
+          assert.deepEqual(after.filter((m) => /captureScreenshot|evaluate|createIsolatedWorld/.test(m)), [], `${how}: no picture or read of it`);
+        }
+        // The next journey waits for the tab to go, and its own view is left alone.
+        await visit();
+        const stopping = command('stop');
+        await settle(30);
+        rearm();
+        dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: SITE } });
+        const next = ops.open({ url: `${SITE}/`, name: 'Mira', allow: [SITE], free: true, goes: true });
+        passed();
+        await Promise.all([stopping, next]);
+        assert.deepEqual([current().state, removed], ['walking', [11]]);
+        // On its first site it closes as it always did.
+        const home = sent.length;
+        await ops.close();
+        assert.deepEqual([went(home), removed], [[], [11, 11]]);
+        // Just after a visit: nothing blank, but held until what that site saved has met the hold.
+        await visit();
+        fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'back', url: `${SITE}/` } });
+        const back = sent.length;
+        const closing = ops.close();
+        await settle(30);
+        assert.deepEqual([went(back), removed, await write(`${PAY}/save`, 'Ping', { from: PAY }), await write('https://third.example/save', 'Ping', { from: SITE })], [[], [], ['Fetch.failRequest'], ['Fetch.continueRequest']]);
+        passed();
+        await closing;
+        // A blank page that never comes: closed anyway.
+        await visit();
+        answers['Page.navigate'] = () => new Promise(() => {});
+        await ops.close();
+        assert.deepEqual([removed, driver.walk], [[11], null]);
+      } finally {
+        answers['Page.navigate'] = kept;
+        chrome.tabs.remove = remove;
+      }
+    }, { agent: false }));
+
     // In a real Chrome: the helper that presses what a name finds may follow a link there, and nothing else.
     it('follows a link by the page helper on the other site, and never presses a field or a submit', journey(async (kit) => {
       const { ops } = kit;
@@ -4063,7 +4136,7 @@ describe('walk worker', () => {
 
     it('asks nothing of this machine, or of a site the page goes to by itself', journey(async (kit) => {
       const { ops, current } = kit;
-      const here = ['192.168.1.1', 'localhost.', '0.0.0.0', '[::]', '[::ffff:127.0.0.1]', '[::ffff:192.168.1.1]', '100.64.0.1', '100.127.255.254', '192.168.1.1.', 'printer.local', 'myapp.test', 'nas.lan', 'wiki.internal', 'wiki.internal.', 'router'];
+      const here = ['192.168.1.1', 'localhost.', '0.0.0.0', '[::]', '[::ffff:127.0.0.1]', '[::ffff:192.168.1.1]', '100.64.0.1', '100.127.255.254', '[fe80::1]', '[febf::1]', '[fc00::1]', '[fdff::1]', '192.168.1.1.', 'printer.local', 'myapp.test', 'nas.lan', 'wiki.internal', 'wiki.internal.', 'router'];
       for (const [url, clicked] of [...here.map((host) => [`http://${host}:8080/`, true]), ['https://app.impeccable.style/app', true], ['https://timer.example/', false]]) {
         if (clicked) await ops.mouse(click); else kit.driver.walk.lastInputAt = Date.now() - 11_000;
         assert.deepEqual([await move(url), current().ask], [['Fetch.failRequest'], null], url);
