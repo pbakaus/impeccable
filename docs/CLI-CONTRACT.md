@@ -2612,7 +2612,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   uploads use) goes along in the `Impeccable-Project` header, never in the
   URL. Text output: `Signed in to <account>.`, then `This project: <name>.`
   (with the repository URL when the service has matched one) for the project
-  the service marks `current`, then `Impeccable lines in your agents' rule files:`
+  the service marks `current`, then, when the answer's `plan.tier` is not `free` and
+  sign-in is open, `Your plan adds: journeys, loop, taste, world, walkthrough. Start with:
+  impeccable journeys --help` (the commands `impeccable pro` lists, `login` aside, `journeys`
+  first), then `Impeccable lines in your agents' rule files:`
   followed by `impeccable switches`'s lines (read on this machine, REN-2056), then
   the setup lines below, so `Next:` stays last. `--json` prints
   the service's answer as it came; with none to print, stdout is still one
@@ -3273,6 +3276,8 @@ After the skills are installed, `impeccable install` ends with its own `Done!` l
 
 While sign-in is open, `impeccable pro` (no arguments) prints what Pro and Team add and their commands (`login`, `loop`, `taste`, `world`, `journeys`, `walkthrough`), then `More: https://impeccable.style/pro`, and exits 0. Closed, or with arguments, it answers like any unknown verb: `Unknown command: "pro"` on stderr, exit 1. `impeccable --help` lists only free commands, plus a `pro` row while sign-in is open (the day's cached answer only).
 
+A machine signed in to a paid plan also gets that plan's commands. It reads the last `plan` copy (`pro` or `team`), a recorded sign-in and the last cached sign-in answer (open), each kept even past its day, so a machine signed in days ago still finds them. It reads files only and never waits on the service. On such a machine a lapsed plan copy starts the detached `plan-refresh` that `context` starts, and a lapsed sign-in answer starts its own background read, so a lapsed plan drops the commands from the next run on. Where these commands show: `--help` adds a `Your plan adds:` block before `Options:` with the rows `impeccable pro` lists, `login` aside and `journeys` first, and `impeccable help` prints the same rows after the skills list. On such a machine `journey`, `persona` and `personas` answer ``Unknown command: "<verb>". Did you mean `impeccable journeys`? See: impeccable journeys --help`` on stderr and exit 2, running nothing. Anywhere else (signed out, Free, sign-in closed, or no copy yet) help and those verbs are unchanged and start nothing in the background: no block, and `Unknown command` with exit 1.
+
 ## Whether sign-in is offered at all
 
 Every place that names sign-in or Pro asks `sign_in_offered` first: `impeccable pro` and help's `pro` row,
@@ -3285,7 +3290,8 @@ from); the service sets it once sign-in is open. (`impeccable_sign_in_offered`, 
 earlier read to pitch Pro at install, stays false for good.) A missing field, another
 issuer, no answer within 2 s or any error means not offered. The answer is kept
 per account in `<account dir>/sign-in-open` for a day, or an hour after a
-failed read. Install, a critique save and `loop connect` read it inline when
+failed read. Signing in reads the same document and keeps its answer, so help knows right
+after a `login`. Install, a critique save and `loop connect` read it inline when
 it's stale. `context` never waits on the network: it uses the kept answer only,
 and a missing or stale one counts as not offered for that run while a detached
 `sign-in-offer-refresh` reads it again (at most one start a minute).
