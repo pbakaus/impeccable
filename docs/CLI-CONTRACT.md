@@ -2615,13 +2615,15 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   the service marks `current`, then `Impeccable lines in your agents' rule files:`
   followed by `impeccable switches`'s lines (read on this machine, REN-2056), then
   the setup lines below, so `Next:` stays last. `--json` prints
-  the service's answer as it came. Exit 1, with one line on stderr, when the
+  the service's answer as it came; with none to print, stdout is still one
+  JSON object: `{"signedIn": false, "signInNeeded"?}` signed out, else
+  `{"error"}` with the stderr line (`bad-usage` for a bad option).
+  Exit 1, with one line on stderr, when the
   service has no such read (404: `this account service
   doesn't offer it yet`), or when the answer isn't `version: 1` with a
   `places` list. Signed out, the one stderr line is `Not signed in. Detection and
   the skill work without an account.`, with no sign-in or Pro line (REN-3177),
-  and the exit is 0, since being signed out is an answer here; with `--json`
-  it is 4, as below.
+  and the exit is 4, as below, with `--json` and without.
 - The setup lines are at most four: `Connected: ...` (places `on`, and
   `quiet` marked so), `Not connected yet: ...` (`off`; a `needs-pro` place
   is left out while Pro isn't on sale), the agent place's `fix.line` when the service sets one
@@ -3545,9 +3547,9 @@ helper: upload and keychain lines, `loop listen`, and the sign-in lines of
 `journeys --help` too. A command that stops because it needs a sign-in exits
 4, the code the journeys help lists: `whoami` signed out, expired or refused
 the keychain move, in text and `--json`; `world` when signed out, expired or
-missing the scope; `status --json` signed out; `taste` and `taste note` when
+missing the scope; `status` signed out, in text and `--json`; `taste` and `taste note` when
 they print the sign-in line; `loop listen` when signed out, expired or refused
-(401); and journeys. Plain `status` signed out still exits 0.
+(401); and journeys.
 
 ## DESIGN.md sync
 
@@ -4315,7 +4317,9 @@ trying the page. A cancelled journey with no replay names its page.
   this yet), never as journeys being off.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
-  lists the person's own journeys, newest first: id, when it started, who
+  lists the person's own journeys, newest first, from every repository and
+  their own space, as MCP's `journey.list` does: it never reads the checkout
+  unless `--app` or `--pr` asks about one. Each has its id, when it started, who
   took it, how it ended and the task. How it ended is `ending.words` when
   `ending.outcome` is one this version knows, else `verdict.words`, else
   the state: a failed journey reads "Site didn't load" when its first page
@@ -4550,7 +4554,10 @@ journey has started.
 With `--json`, stdout carries exactly one JSON object and every line goes to
 stderr: the result (the outcome's fields: `finished`, `steps` (a count), `ms`,
 `doneWhen`, `issues`, `replayUrl`, and `answer`, `stoppedEarly`, `stop` when
-sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
+sent, with nothing said twice: beside the review's `findings`, `issues` holds
+only what no finding says and is left out when that is nothing, and
+`replayUrl` is left out when `page`, which opens the replay, is there, though
+`replayUrl: null` stays and means there is no replay; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
 `transcript`, the service's steps as sent (`[{n, did, said, issue?,
 refused?, ...}]`); then every other field of the status answer under its own
 name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer

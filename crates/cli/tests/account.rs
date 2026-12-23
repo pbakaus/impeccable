@@ -1312,6 +1312,45 @@ fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered(
 }
 
 #[test]
+fn status_exits_4_signed_out_and_json_is_always_one_object() {
+    // Catches: a script reading signed-out `status` as success, or `status --json` leaving stdout empty when there is
+    // no answer to print (signed out, a bad option, a service that can't be reached, has no such read, or answers in
+    // another shape).
+    let fake = Fake::start();
+    let env = fake.env("status-codes");
+    let run = |args: &[&str]| {
+        let out = impeccable(&env, args).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let json = |args: &[&str]| {
+        let (code, out, _) = run(args);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("stdout is not one JSON object: {out:?}"));
+        (code, v)
+    };
+    let (code, out, err) = run(&["status"]);
+    assert_eq!((code, out.as_str(), err.lines().count()), (Some(4), "", 1));
+    assert_eq!(json(&["status", "--json"]), (Some(4), serde_json::json!({ "signedIn": false })));
+    assert_eq!(json(&["status", "--json", "--nope"]), (Some(1), serde_json::json!({ "error": "bad-usage" })));
+
+    // Signed in: no such read yet (404), then an answer in another shape, then no answer at all.
+    login_output(&env, std::path::Path::new(&env["HOME"]));
+    let failed = || {
+        let (code, v) = json(&["status", "--json"]);
+        assert_eq!(code, Some(1), "{v}");
+        // The same line text mode prints.
+        assert_eq!(v["error"].as_str().map(|e| format!("{e}\n")), Some(run(&["status"]).2), "{v}");
+    };
+    failed();
+    fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], r#"{"version":2}"#);
+    failed();
+    fake.route("GET", "/cli/v1/setup", 500, vec![], "");
+    failed();
+    // A sign-in the service still refuses after a refresh is signed out.
+    fake.route("GET", "/cli/v1/setup", 401, vec![], "");
+    assert_eq!(json(&["status", "--json"]), (Some(4), serde_json::json!({ "signedIn": false })));
+}
+
+#[test]
 fn a_signed_out_boot_with_usage_data_off_never_asks_the_service() {
     // Catches: a daily request to the account service from a machine that turned telemetry off.
     let fake = Fake::start();
