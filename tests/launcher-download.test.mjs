@@ -589,7 +589,8 @@ const CACHED_ARGS = WINDOWS ? ['/d', '/c', 'echo verified-engine'] : ['engine-pr
 
 async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cached = false, slot = 'sibling', args = ['engine-probe'], homeOnPath = false, homePathSpelling = d => d }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-sibling-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // Windows can hold a just-run .exe open for a moment.
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   // A space and a parenthesis, as in C:\\Program Files (x86).
   const scripts = path.join(root, 'skill (scripts)');
   const home = path.join(root, 'home');
