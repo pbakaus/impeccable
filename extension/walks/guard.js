@@ -258,13 +258,27 @@ function isPrivate(hostname) {
 }
 
 /**
- * Whether the person may be asked to let a walk go to `url`: a web address on another origin, not one of our own
- * pages, and not on this machine or a private network (unless it is already allowed).
+ * Whether a host is near by any other name: a trailing dot, 0.0.0.0/8, 100.64/10, an IPv6 address under `::` (none, this
+ * machine, an IPv4 one inside), a name only a local network gives, or one of a single word.
  */
-export function askable(url, allowed) {
+function isNear(hostname) {
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
+  if (host.startsWith('[')) return host.startsWith('[::');
+  if (!host.includes('.') || /\.(local|test|lan|internal)$/.test(host)) return true;
+  const [a, b] = host.split('.').map(Number);
+  return isLoopback(host) || isPrivate(host) || (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && (a === 0 || (a === 100 && b >= 64 && b <= 127)));
+}
+
+/**
+ * Whether the person may be asked to let a walk go to `url`: a web address on another origin, not one of our own
+ * pages, and not on this machine or a private network (unless it is already allowed). `opened`: the walk is in a tab of
+ * its own, where no other way to name such a host is asked about either.
+ */
+export function askable(url, allowed, opened = false) {
   const origin = webOrigin(url);
   if (!origin || allowed.includes(origin) || isOwnPage(url)) return false;
   const { hostname } = new URL(url);
+  if (opened && isNear(hostname)) return false;
   return !isLoopback(hostname) && !isPrivate(hostname);
 }
 

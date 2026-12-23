@@ -3755,7 +3755,12 @@ describe('walk worker', () => {
       await settle(5);
       return fetched(at);
     };
-    const write = (url, resourceType = 'XHR') => move(url, { resourceType, request: { method: 'POST', url } });
+    const write = (url, resourceType = 'XHR', { from, ...more } = {}) => move(url, { resourceType, request: { method: 'POST', url, headers: from ? { Origin: from } : {} }, ...more });
+    const blocks = () => chrome.declarativeNetRequest.rules.filter((rule) => rule.action.type === 'block');
+    const within = (host, domains = []) => domains.some((one) => host === one || host.endsWith(`.${one}`));
+    /** Whether a network rule stops a POST from `host`, in tab `tabId` (-1 a worker). */
+    const stopped = (host, tabId) => blocks().some(({ condition: c }) => c.requestMethods.includes('post') && !(c.excludedTabIds ?? []).includes(tabId) && (!c.tabIds || c.tabIds.includes(tabId))
+      && (!c.initiatorDomains || within(host, c.initiatorDomains)) && !within(host, c.excludedInitiatorDomains));
     /** `goes`: what the server says on `open`; `agent`: started by the person's agent, its writes held. */
     const journey = (run, { goes = true, agent = true } = {}) => async (t) => {
       const kit = await walked();
@@ -3848,11 +3853,7 @@ describe('walk worker', () => {
     // they come, but never what a worker or another tab sends.
     it('lets nothing a visited site starts write, its workers and tabs too, and leaves the first site’s be', journey(async (kit) => {
       const { ops, command, reopen, driver } = kit;
-      const rules = () => chrome.declarativeNetRequest.rules.filter((rule) => rule.action.type === 'block');
-      const within = (host, domains = []) => domains.some((one) => host === one || host.endsWith(`.${one}`));
-      /** Whether a POST from `host`, in tab `tabId` (-1 a worker), goes nowhere. */
-      const stopped = (host, tabId) => rules().some(({ condition: c }) => c.requestMethods.includes('post') && !(c.excludedTabIds ?? []).includes(tabId) && (!c.tabIds || c.tabIds.includes(tabId))
-        && (!c.initiatorDomains || within(host, c.initiatorDomains)) && !within(host, c.excludedInitiatorDomains));
+      const rules = blocks;
       const home = new URL(SITE).hostname;
       // The last journey's rules come down as they are looked at again.
       for (let i = 0; i < 40 && rules().length > 0; i++) await settle(20);
@@ -3878,6 +3879,99 @@ describe('walk worker', () => {
       await settle(20);
       assert.deepEqual(rules(), [], 'and none outlives the journey');
     }, { agent: false }));
+
+    // A page saves as it is left (`pagehide`), and Chrome says the tab moved on before it hands those requests over: each
+    // is judged by the page that sent it. A frame in a process of its own is gone by then, so a network rule holds its.
+    it('sends nothing a visited site or its frames save as it is left, and what the first site sends as before', journey(async (kit) => {
+      const { driver } = kit;
+      const [PAY, THIRD] = ['https://pay.example', 'https://third.example/save'];
+      const home = new URL(SITE).hostname;
+      const land = async (url) => { fire('Page.frameNavigated', { frame: { id: 'main', loaderId: `at-${(moves += 1)}`, url } }); await settle(5); };
+      const child = async (sessionId, targetId, url) => { fire('Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId, url }, waitingForDebugger: true }); await settle(5); };
+      const fromChild = async (sessionId, url, from) => {
+        const at = sent.length;
+        for (const listener of listeners['debugger-event']) listener({ tabId: 11, sessionId }, 'Fetch.requestPaused', { requestId: `child-${(moves += 1)}`, resourceType: 'Ping', frameId: 'x', request: { method: 'POST', url, headers: { Origin: from } } });
+        await settle(5);
+        return fetched(at);
+      };
+      const [goes, refused] = [['Fetch.continueRequest'], ['Fetch.failRequest']];
+      assert.deepEqual(await follow(kit, `${PAY}/cart`, 'yes'), goes);
+      await land(`${PAY}/cart`);
+      assert.deepEqual(await write(THIRD, 'Ping', { from: SITE }), goes, 'the first site’s own, as it was left');
+      fire('Page.frameAttached', { frameId: 'inner', parentFrameId: 'main' });
+      await child('visited-frame', 'T-visited', 'https://chat.example/box');
+      // '': a sandboxed frame, which names no site.
+      const held = () => ['chat.example', 'pay.example', '', home].map((host) => stopped(host, 11));
+      assert.deepEqual(held(), [true, true, true, false], 'on the visited site');
+      await land(`${SITE}/`);
+      for (const url of [`${PAY}/save`, THIRD]) {
+        assert.deepEqual(await write(url, 'Ping', { from: PAY }), refused, 'its page');
+        assert.deepEqual(await write(url, 'Ping', { from: 'null' }), refused, 'its page, when it names no origin');
+        assert.deepEqual(await write(url, 'Ping', { from: 'https://sub.pay.example', frameId: 'inner' }), refused, 'a frame beside it');
+        assert.deepEqual(await fromChild('visited-frame', url, 'https://chat.example'), refused, 'a frame in a process of its own');
+      }
+      assert.deepEqual(held(), [true, true, true, false], 'just left');
+      // The first site's page and its frames write where they did before the visit; a visited site in a frame of it only looks.
+      await child('own-frame', 'T-own', 'https://chat.example/box');
+      assert.deepEqual([await write(`${SITE}/save`, 'XHR', { from: SITE }), await write(THIRD, 'Ping', { from: SITE }), await write(THIRD, 'XHR', { from: 'null', frameId: 'mine' })], [goes, goes, goes]);
+      assert.deepEqual([await fromChild('own-frame', THIRD, 'https://chat.example'), await fromChild('own-frame', THIRD, PAY)], [goes, refused]);
+      driver.walk.leftAt -= 60_000;
+      await settle(300);
+      assert.deepEqual([held(), await write(THIRD, 'XHR', { from: 'null' })], [[false, true, false, false], goes], 'a while after');
+    }, { agent: false }));
+
+    // In a real Chrome: the helper that presses what a name finds may follow a link there, and nothing else.
+    it('follows a link by the page helper on the other site, and never presses a field or a submit', journey(async (kit) => {
+      const { ops } = kit;
+      const { default: puppeteer } = await import('puppeteer');
+      const browser = await puppeteer.launch({ headless: true });
+      const kept = answers['Runtime.evaluate'];
+      try {
+        const tab = await browser.newPage();
+        answers['Runtime.evaluate'] = async (params) => (/function clickByText/.test(params.expression) ? { result: { value: await tab.evaluate(params.expression) } } : kept(params));
+        const show = () => tab.setContent(`<!doctype html><script>window.did = []; for (const kind of ['input', 'change', 'click', 'submit']) addEventListener(kind, (e) => { did.push(kind); if (kind === 'submit') e.preventDefault(); }, true);</script>
+          <form><label for="plan">Plan</label><select id="plan"><option>Personal</option><option>Business</option></select>
+          <label><input type="checkbox" id="news"> Send me news</label><button>Sign up</button><input type="submit" value="Join"></form>
+          <button type="button" role="switch">Dark mode</button><a href="#alerts" role="switch">Alerts</a> <a href="javascript:did.push('ran')">Apply now</a><p><a href="#terms">Terms</a></p>`);
+        const press = (name, opts) => ops.evaluate({ helper: 'clickByText', args: [name, ...(opts ? [opts] : [])] }).then(({ value }) => value?.clicked ?? null, (err) => err.name);
+        const state = () => tab.evaluate(() => [document.querySelector('#plan').value, document.querySelector('#news').checked, location.hash, window.did]);
+        await show();
+        assert.equal(await press('Business'), 'business');
+        assert.deepEqual((await state()).slice(0, 1), ['Business'], 'on its first site it chooses as before');
+        assert.deepEqual(await follow(kit, 'https://pay.example/', 'yes'), ['Fetch.continueRequest']);
+        fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'other', url: 'https://pay.example/' } });
+        await settle(5);
+        await show();
+        for (const name of ['Business', 'Send me news', 'Sign up', 'Join', 'Dark mode', 'Alerts', 'Apply now']) assert.equal(await press(name), 'NotAllowed', name);
+        assert.deepEqual([await press('Business', { locateOnly: true }), await press('Sign up', { locateOnly: true }), await press('Nowhere')], ['business', 'sign up', null], 'finding one is reading');
+        assert.deepEqual(await state(), ['Personal', false, '', []], 'nothing changed or pressed');
+        assert.equal(await press('Terms'), 'terms');
+        assert.deepEqual((await state()).slice(2), ['#terms', ['click']], 'the link is followed');
+      } finally {
+        answers['Runtime.evaluate'] = kept;
+        await browser.close();
+      }
+    }));
+
+    // A login's page, while the person signs in, posts where it needs to (a captcha, its own API): not a site to only look at.
+    it('leaves a sign-in page’s own writes as they were, unless the person let the journey visit that site', async (t) => {
+      const LOGIN = 'https://tenant.auth0.com';
+      const posts = {};
+      for (const goes of [false, true]) {
+        await journey(async ({ command, driver }) => {
+          await move(`${LOGIN}/login`);
+          await command('takeover');
+          fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'login', url: `${LOGIN}/login` } });
+          await settle(5);
+          const post = async () => [await write(`${LOGIN}/u/login`, 'XHR', { from: LOGIN }), await write('https://captcha.example/check', 'XHR', { from: LOGIN })];
+          posts[goes] = await post();
+          if (!goes) return;
+          driver.walk.allowed.push(LOGIN);
+          posts.visited = (await post())[1];
+        }, { goes, agent: false })(t);
+      }
+      assert.deepEqual(posts, { false: [['Fetch.continueRequest'], ['Fetch.continueRequest']], true: posts.false, visited: ['Fetch.failRequest'] });
+    });
 
     // The rules for the new site take a moment after the Yes: the tab may be the person's by then.
     it('goes nowhere on a Yes when the person pauses or takes the tab before it left', journey(async (kit) => {
@@ -3969,10 +4063,13 @@ describe('walk worker', () => {
 
     it('asks nothing of this machine, or of a site the page goes to by itself', journey(async (kit) => {
       const { ops, current } = kit;
-      for (const [url, clicked] of [['http://192.168.1.1/', true], ['https://app.impeccable.style/app', true], ['https://timer.example/', false]]) {
+      const here = ['192.168.1.1', 'localhost.', '0.0.0.0', '[::]', '[::ffff:127.0.0.1]', '[::ffff:192.168.1.1]', '100.64.0.1', '100.127.255.254', '192.168.1.1.', 'printer.local', 'myapp.test', 'nas.lan', 'wiki.internal', 'wiki.internal.', 'router'];
+      for (const [url, clicked] of [...here.map((host) => [`http://${host}:8080/`, true]), ['https://app.impeccable.style/app', true], ['https://timer.example/', false]]) {
         if (clicked) await ops.mouse(click); else kit.driver.walk.lastInputAt = Date.now() - 11_000;
         assert.deepEqual([await move(url), current().ask], [['Fetch.failRequest'], null], url);
       }
+      // A public address or name is still one to ask about, whatever it looks like.
+      for (const host of ['100.128.0.1', '127.0.0.1.nip.io', 'internal.example', '[2606:4700::1111]']) assert.deepEqual(await follow(kit, `http://${host}/`, 'no'), ['Fetch.failRequest'], host);
     }));
 
     // An older server never says `goes`: its journey ends at the edge of its site, as it always did.

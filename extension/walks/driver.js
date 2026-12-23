@@ -365,11 +365,22 @@ export const writesHeldElsewhere = () => Boolean(walk) && !walk.free && !walk.wr
  * at the agent (REN-2053).
  */
 export const boundaryHeld = () => Boolean(walk) && !walk.free && !walk.agent && driver.by !== 'takeover';
+/** The other sites the person let the walk go to (`mayGo`), which it only looks at. */
+const visited = (tab) => tab.allowed.filter((origin) => !tab.writable.includes(origin));
 /**
- * The other sites a free walk was let onto (`mayGo`), which it only looks at: what they start beyond the walked tab (a
- * worker, a tab) writes nowhere, though the walk's own writes are held nowhere. Its tab's are answered as they come.
+ * Those of a free walk: what they start (a worker, a tab, a frame) writes nowhere, though the walk's own writes are held
+ * nowhere. What their page itself sends is answered as it comes (`writesFreely`).
  */
-export const onlyVisited = () => (walk?.free && walk.goes && driver.by !== 'takeover' ? walk.allowed.filter((origin) => !walk.writable.includes(origin)) : []);
+export const onlyVisited = () => (walk?.free && walk.goes && driver.by !== 'takeover' ? visited(walk) : []);
+/** How long after the tab left a site it only looks at that page and its frames may still be sending what they save. */
+const LEAVING_MS = 2000;
+const leaving = (tab) => Date.now() - (tab.leftAt ?? -Infinity) <= LEAVING_MS;
+/**
+ * The hosts of the frames seen on those sites, while the tab is on one or has just left it: Chrome lets go of a frame in
+ * a process of its own before that frame's last requests, so only a network rule meets them. No longer than that, as the
+ * walk's first site may hold a frame from the same host. `null` at any other time.
+ */
+export const lookedFrames = () => (walk && (lookOnly() || leaving(walk)) ? [...(walk.lookedHosts ?? [])] : null);
 /**
  * At a sign-in pause, the origin of the tab's top document: what it sends itself is the person signing in, and a sign-in
  * on another site posts to itself step after step (Google, Okta, Auth0). Its frames and workers stay held. Else `null`.
@@ -387,6 +398,7 @@ const hostOf = (url) => { try { return new URL(url).hostname.toLowerCase().repla
 function frameLoads(tab, url) {
   const host = hostOf(url);
   if (!host) return Promise.resolve();
+  if (lookOnly()) (tab.lookedHosts ??= new Set()).add(host);
   // A host already asked for gives back that ask, settled or not: a second frame from it, asked for while its rules are
   // still going in, waits for them as the first does (Greptile on #1945).
   const loading = (tab.frameLoading ??= new Map()).get(host);
@@ -568,7 +580,7 @@ export function onAsk(listener) { asker = listener; }
 async function mayGo(url) {
   const tab = walk;
   const origin = webOrigin(url);
-  if (!(tab?.adopted || tab?.goes) || !askable(url, tab.allowed) || tab.refused.has(origin) || tab.goingBack || tab.asking || hush) return false;
+  if (!(tab?.adopted || tab?.goes) || !askable(url, tab.allowed, tab.goes) || tab.refused.has(origin) || tab.goingBack || tab.asking || hush) return false;
   if (!(Date.now() - tab.lastInputAt <= ASK_AFTER_INPUT_MS) || tab.sites >= MAX_OTHER_SITES || tab.questions >= MAX_SITE_QUESTIONS) return false;
   tab.questions += 1;
   tab.asking = true;
@@ -651,11 +663,29 @@ async function reloadSized() {
   }
 }
 
-/** Whether the walked tab is on a site the walk only looks at: another site the person let it go to. */
-export const lookOnly = () => Boolean((walk?.adopted || walk?.goes) && !stillHome(walk.url, walk.writable));
+/**
+ * Whether the walked tab is on a site the walk only looks at: another site the person let it go to. In a tab of the
+ * walk's own, a sign-in the person is doing on a site they never said Yes to is not one.
+ */
+export const lookOnly = () => Boolean(walk?.goes ? onSite(walk.url, visited(walk)) : walk?.adopted && !stillHome(walk.url, walk.writable));
 
 /** As {@link lookOnly}, for a walk in a tab of its own (`goes`): there a key or a page helper changes no field either. */
 const looksOnlyHere = () => walk?.goes === true && lookOnly();
+
+/**
+ * Whether a free walk lets a page's write go to an origin that is not its own: never one a site it only looks at sends.
+ * Judged by the page that sent it, as Chrome names it (`Origin`), and by its frame, not by where the tab is alone: a page
+ * still sends some as it is left, which come once the tab has moved on. `target`: the frame target it came from, if one.
+ */
+function writesFreely(tab, params, target) {
+  if (!tab.free) return false;
+  const from = webOrigin(Object.entries(params.request?.headers ?? {}).find(([name]) => name.toLowerCase() === 'origin')?.[1]);
+  if (tab.lookedAt?.has(target ?? params.frameId) || visited(tab).includes(from)) return false;
+  // The first site's own, as it is left for another.
+  if (tab.goes && !target && tab.writable.includes(from)) return true;
+  // A page that names no origin (a sandboxed one) may be the one just left.
+  return !lookOnly() && !(from === null && params.frameId === tab.mainFrame && leaving(tab));
+}
 
 /** A debugger command on a tab, or on one of its frames' own targets (`sessionId`), as Chrome answers it. */
 export const send = (tabId, method, params, sessionId) => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params);
@@ -692,6 +722,7 @@ async function armFrame(tab, { sessionId, targetInfo, waitingForDebugger }) {
   // is turned on, are heard and guarded too (cross-model floor read on #1950). Its top frame is the target itself.
   (tab.frames ??= new Set()).add(sessionId);
   (tab.frameTargets ??= new Map()).set(sessionId, { targetId: targetInfo.targetId, url: targetInfo.url });
+  if (lookOnly()) (tab.lookedAt ??= new Set()).add(targetInfo.targetId);
   try {
     await to('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
     await to('Page.enable');
@@ -732,7 +763,7 @@ function frameEvent(sessionId, method, params) {
       const url = params.request?.url;
       const signIn = heldAtSignIn && isSignInPage(url) ? [webOrigin(url)] : [];
       const allowed = signIn.length ? [...tab.allowed, ...signIn] : tab.allowed;
-      const writable = [...tab.writable, ...signIn, ...(tab.free && !lookOnly() ? [webOrigin(url)] : [])];
+      const writable = [...tab.writable, ...signIn, ...(writesFreely(tab, params, tab.frameTargets?.get(sessionId)?.targetId) ? [webOrigin(url)] : [])];
       const holds = holding(tab, Date.now());
       const atSignIn = driver.by === 'sign-in';
       // A frame inside it, before its page loads: its host joins the network rules first, as on the page.
@@ -2842,7 +2873,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       const allowed = consent ? [] : signIn.length ? [...tab.allowed, ...signIn] : tab.allowed;
       // A free walk's page may write to any origin but our own pages (guard.js `verdict`), from its own site: never a form
       // the top of the page sends off the site, nor anything on another site the person let it go to, where it only looks.
-      const writable = [...tab.writable, ...signIn, ...(tab.free && !top && !lookOnly() ? [webOrigin(params.request?.url)] : [])];
+      const writable = [...tab.writable, ...signIn, ...(!top && writesFreely(tab, params) ? [webOrigin(params.request?.url)] : [])];
       // A sign-in page asked for: paused before the guard answers, whatever it answers; unless the person is the one
       // signing in.
       if (!heldAtSignIn && top && isSignInPage(params.request?.url)) spotted();
@@ -2908,8 +2939,12 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       fromNewTab(params);
       break;
     }
+    case 'Page.frameAttached':
+      if (lookOnly()) (walk.lookedAt ??= new Set()).add(params.frameId);
+      break;
     case 'Page.frameNavigated':
       if (params.frame.parentId) break;
+      if (lookOnly()) walk.leftAt = Date.now();
       walk.mainFrame = params.frame.id;
       walk.loader = params.frame.loaderId;
       noteDocument(walk, params);
@@ -3277,6 +3312,18 @@ async function serverExpression({ helper, fn, args, undef }, onNew = false) {
   if (walk?.named) throw fail('NotAllowed', 'a journey runs only the page helpers this extension carries');
   return expression({ fn, args, undef });
 }
+
+/**
+ * `clickByText` on a site the walk only looks at: what the name finds is pressed only when it is a link, found and
+ * pressed in one go so the page can't change between. Else `false`.
+ */
+const linkOnly = `(wanted, opts) => {
+  const press = ${helpers.clickByText};
+  const at = press(wanted, { ...opts, locateOnly: true });
+  if (!at) return at;
+  if (at.href === undefined || /^\\s*javascript:/i.test(at.href) || /^(?:input|select|textarea|label|button)$/.test(at.tag) || /checkbox|radio|switch|option|slider|box$/.test(at.role ?? '')) return false;
+  return press(wanted, opts);
+}`;
 
 /** A function's source called with its arguments, or an expression as it is. */
 function expression({ fn, args, undef }) {
@@ -4357,9 +4404,14 @@ export const ops = {
     if (!tab) throw fail('OutingClosed', 'no tab is open');
     if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
     const at = fences;
-    const source = await serverExpression(req);
+    const asked = await serverExpression(req);
+    let source;
     const run = async () => {
-      if (req.helper === 'typeInto' && looksOnlyHere()) throw fail('NotAllowed', 'on another site a journey only looks');
+      source = asked;
+      if (looksOnlyHere()) {
+        if (req.helper === 'typeInto') throw fail('NotAllowed', 'on another site a journey only looks');
+        if (req.helper === 'clickByText' && !req.args?.[1]?.locateOnly) source = expression({ fn: linkOnly, args: req.args ?? [], undef: req.undef });
+      }
       let world = {};
       // A helper names its world; an older server's code is matched for the consent rules' mark.
       if (req.helper !== undefined ? !pageWorld.includes(req.helper) : !PAGE_WORLD.test(source)) {
@@ -4383,6 +4435,7 @@ export const ops = {
     }
     let { result, exceptionDetails } = answer;
     if (exceptionDetails) throw fail('Error', redactWalkText(String(exceptionDetails.exception?.description ?? exceptionDetails.text)).slice(0, 500));
+    if (source !== asked && result.value === false) throw fail('NotAllowed', 'on another site a journey only looks');
     // No field in the top document: the same helper in its frames, where a rich-text editor keeps its own.
     if (req.helper === 'typeInto' && result.value == null && fences === at) result = (await typeInFrames(source, at)) ?? result;
     // The page helper that fills a field leaves it focused: its name is kept for the end, as typing's is (Greptile on #1960).
