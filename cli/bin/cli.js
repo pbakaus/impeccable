@@ -28,7 +28,6 @@ const CACHE_ROOT = process.env.IMPECCABLE_HOME || path.join(os.homedir(), '.impe
 const CACHED = path.join(CACHE_ROOT, 'bin', VERSION, EXE);
 const BASE = (process.env.IMPECCABLE_DOWNLOAD_BASE || 'https://github.com/pbakaus/impeccable/releases/download').replace(/\/$/, '');
 const ASSET = `impeccable-${TARGET}${OS === 'windows' ? '.exe' : ''}`;
-const URL = `${BASE}/engine-v${VERSION}/${ASSET}`;
 const MANIFEST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skill', 'scripts', 'engine-checksums.txt');
 const STAMP = `${CACHED}.verified`;
 const SELF_PATH = (() => {
@@ -79,6 +78,13 @@ function expectedDigest(wanted = ASSET) {
   } catch { /* no manifest: nothing verifies */ }
   return '';
 }
+// The release assets this machine can run, best first, keeping only those the
+// manifest has a digest for. Windows on ARM runs x64 binaries, so x64 follows
+// the native asset there, the order the skill launchers use.
+function candidates() {
+  const assets = TARGET === 'windows-arm64' ? [ASSET, 'impeccable-windows-x64.exe'] : [ASSET];
+  return assets.map((asset) => ({ asset, digest: expectedDigest(asset) })).filter((c) => c.digest);
+}
 function fromPackage() {
   try { return path.join(path.dirname(require.resolve(`${PLATFORM_PKG}/package.json`)), 'bin', EXE); } catch { return null; }
 }
@@ -87,26 +93,53 @@ async function download() {
   // Fail closed, like the skill launcher and `impeccable install`: no digest
   // on record refuses the download before any request, and nothing is written
   // until the hash matches, so a refusal leaves the cache dir untouched.
-  const expected = expectedDigest();
-  if (!expected) {
+  const wanted = candidates();
+  if (!wanted.length) {
     throw new Error(`no checksum for engine ${VERSION} (${ASSET}) in ${MANIFEST}; refusing the unverified download`);
   }
-  const res = await fetch(URL, { redirect: 'follow' });
-  if (!res.ok) {
-    if (res.status >= 500 && res.status < 600) {
-      const host = new globalThis.URL(res.url).hostname;
+  // An asset that cannot be fetched passes to the next one. An asset that
+  // arrives with the wrong bytes does not: that refuses outright.
+  let buf = null;
+  let expected = '';
+  let failedResponse = null;
+  let failure = null;
+  for (const { asset, digest } of wanted) {
+    const url = `${BASE}/engine-v${VERSION}/${asset}`;
+    let body;
+    try {
+      const res = await fetch(url, { redirect: 'follow' });
+      if (!res.ok) {
+        failedResponse = res;
+        failure = null;
+        await res.body?.cancel().catch(() => {});
+        continue;
+      }
+      body = Buffer.from(await res.arrayBuffer());
+    } catch (err) {
+      failure = err;
+      failedResponse = null;
+      continue;
+    }
+    if (createHash('sha256').update(body).digest('hex') !== digest) {
+      throw new Error(`checksum mismatch downloading ${url}`);
+    }
+    buf = body;
+    expected = digest;
+    break;
+  }
+  if (!buf) {
+    if (failure) throw failure;
+    const { status } = failedResponse;
+    if (status >= 500 && status < 600) {
+      const host = new globalThis.URL(failedResponse.url).hostname;
       const github = host === 'github.com' || host.endsWith('.github.com')
         || host === 'githubusercontent.com' || host.endsWith('.githubusercontent.com');
       const detail = github
-        ? `GitHub's downloads are failing right now (HTTP ${res.status} from ${host}). This is an outage on GitHub's side, not a problem with your setup or the CLI, so updating won't help. Check https://www.githubstatus.com and run the same command again once GitHub has recovered.`
-        : `${host} is failing right now (HTTP ${res.status}), a server error on ${host}'s side. Try again later.`;
+        ? `GitHub's downloads are failing right now (HTTP ${status} from ${host}). This is an outage on GitHub's side, not a problem with your setup or the CLI, so updating won't help. Check https://www.githubstatus.com and run the same command again once GitHub has recovered.`
+        : `${host} is failing right now (HTTP ${status}), a server error on ${host}'s side. Try again later.`;
       process.stderr.write(`impeccable: could not download engine ${VERSION}: ${detail}\n`);
     }
     return null;
-  }
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (createHash('sha256').update(buf).digest('hex') !== expected) {
-    throw new Error(`checksum mismatch downloading ${URL}`);
   }
   fs.mkdirSync(path.dirname(CACHED), { recursive: true });
   const tmp = `${CACHED}.part.${process.pid}`;
@@ -176,8 +209,7 @@ async function locate() {
     if (ensureExecutable(fromPkg)) return fromPkg;
   }
   if (exists(CACHED)) {
-    // Windows on ARM runs x64 binaries, and the launchers fall back to that asset.
-    const accepted = [expectedDigest(), TARGET === 'windows-arm64' && expectedDigest('impeccable-windows-x64.exe')].filter(Boolean);
+    const accepted = candidates().map((c) => c.digest);
     if (stampValid(accepted) && ensureExecutable(CACHED)) return CACHED;
     let digest = '';
     try { digest = createHash('sha256').update(fs.readFileSync(CACHED)).digest('hex'); } catch { /* unreadable: unverified */ }

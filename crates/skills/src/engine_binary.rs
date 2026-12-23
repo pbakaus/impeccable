@@ -87,6 +87,17 @@ pub fn asset_url(base: &str, version: &str, os: &str, arch: &str) -> String {
     format!("{}/engine-v{version}/{}", base.trim_end_matches('/'), asset_name(os, arch))
 }
 
+/// The architectures whose release binary `(os, arch)` can run, best first.
+/// Windows on ARM runs x64 binaries, so x64 follows the native one there, the
+/// order the launchers use.
+fn runnable_arches<'a>(os: &str, arch: &'a str) -> Vec<&'a str> {
+    if os == "windows" && arch == "arm64" {
+        vec![arch, "x64"]
+    } else {
+        vec![arch]
+    }
+}
+
 fn asset_name(os: &str, arch: &str) -> String {
     let ext = if os == "windows" { ".exe" } else { "" };
     format!("impeccable-{os}-{arch}{ext}")
@@ -151,13 +162,17 @@ pub fn install_engine_binaries(sys: &Sys, io: &mut Io, skill_dirs: &[String]) {
         ensure_executable_scripts(skill_dir);
     }
     let Some((os, arch)) = platform_tag() else { return };
+    install_engine_binaries_for(os, arch, sys, io, skill_dirs);
+}
+
+fn install_engine_binaries_for(os: &str, arch: &str, sys: &Sys, io: &mut Io, skill_dirs: &[String]) {
     let base = sys
         .env
         .get("IMPECCABLE_DOWNLOAD_BASE")
         .filter(|v| !v.is_empty())
         .cloned()
         .unwrap_or_else(|| DEFAULT_DOWNLOAD_BASE.to_string());
-    let asset = asset_name(os, arch);
+    let arches = runnable_arches(os, arch);
     // One attempt per version, whatever the number of skill dirs.
     let mut done: HashMap<String, ()> = HashMap::new();
     for skill_dir in skill_dirs {
@@ -174,28 +189,49 @@ pub fn install_engine_binaries(sys: &Sys, io: &mut Io, skill_dirs: &[String]) {
         done.insert(version.clone(), ());
         // Resolve the digest before any network traffic: no line, no download.
         let manifest = jsp::join(&[skill_dir, "scripts", "engine-checksums.txt"]);
-        let Some(expected) = util::read_text(&manifest).ok().and_then(|text| manifest_digest(&text, &version, &asset)) else {
+        let text = util::read_text(&manifest).unwrap_or_default();
+        let wanted: Vec<(&str, String)> = arches
+            .iter()
+            .filter_map(|&a| manifest_digest(&text, &version, &asset_name(os, a)).map(|d| (a, d)))
+            .collect();
+        if wanted.is_empty() {
+            let asset = asset_name(os, arch);
             io.err(&format!(
                 "Could not download the impeccable engine v{version} for {os}-{arch}: no checksum for engine {version} ({asset}) in {manifest}; refusing the unverified download. The launcher fetches it on first run.\n"
             ));
             continue;
-        };
+        }
         let cached = cache_binary_path(sys, &version, os);
-        if cache_is_verified(&cached, &expected) {
+        if wanted.iter().any(|(_, expected)| cache_is_verified(&cached, expected)) {
             // A cache restored without modes would pass the stamp yet be
             // skipped by the POSIX launcher, so put the bit back.
             let _ = util::set_executable(&cached);
             continue;
         }
-        let url = asset_url(&base, &version, os, arch);
-        let bytes = match fetch_binary(&url, &expected) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                io.err(&format!(
-                    "Could not download the impeccable engine v{version} for {os}-{arch} ({url}): {e}. The launcher fetches it on first run.\n"
-                ));
-                continue;
+        // An asset that cannot be fetched passes to the next one. An asset
+        // that arrives with the wrong bytes does not.
+        let mut fetched = None;
+        let mut failure = String::new();
+        for (a, expected) in &wanted {
+            let url = asset_url(&base, &version, os, a);
+            match fetch_binary(&url, expected) {
+                Ok(bytes) => {
+                    fetched = Some((*a, expected.clone(), bytes));
+                    break;
+                }
+                Err(e) => {
+                    failure = format!(
+                        "Could not download the impeccable engine v{version} for {os}-{a} ({url}): {e}. The launcher fetches it on first run.\n"
+                    );
+                    if e.starts_with("checksum mismatch") {
+                        break;
+                    }
+                }
             }
+        }
+        let Some((arch, expected, bytes)) = fetched else {
+            io.err(&failure);
+            continue;
         };
         // Stage beside the target and rename, so a launcher never runs half a file.
         let staging = format!("{cached}.part.{}", std::process::id());
@@ -327,6 +363,122 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&captured.stderr.borrow()), "", "a cache hit makes no request");
         assert_eq!(std::fs::metadata(&cached).unwrap().permissions().mode() & 0o111, 0o111);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Serves `files` by path on 127.0.0.1, 404 otherwise, and records each path.
+    fn routing_server(files: &'static [(&'static str, &'static [u8])]) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let path = request.split_whitespace().nth(1).unwrap_or_default().to_string();
+                let body = files.iter().find(|(p, _)| *p == path).map(|(_, b)| *b);
+                log.lock().unwrap().push(path);
+                let (status, body) = body.map_or(("404 Not Found", &b""[..]), |b| ("200 OK", b));
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body));
+            }
+        });
+        (base, seen)
+    }
+
+    const ENGINE: &[u8] = b"engine";
+    const ARM_PATH: &str = "/engine-v7.7.9/impeccable-windows-arm64.exe";
+    const X64_PATH: &str = "/engine-v7.7.9/impeccable-windows-x64.exe";
+
+    /// Runs the install as Windows on ARM against a manifest listing `assets`
+    /// (each with the digest of `ENGINE`). Returns (cached bytes, requests, stderr).
+    fn install_on_windows_arm(
+        name: &str,
+        assets: &[&str],
+        files: &'static [(&'static str, &'static [u8])],
+    ) -> (Option<Vec<u8>>, Vec<String>, String) {
+        let digest = hex(&Sha256::digest(ENGINE));
+        let root = std::env::temp_dir().join(format!("impeccable-woa-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let skill = root.join("skill");
+        std::fs::create_dir_all(skill.join("scripts")).unwrap();
+        std::fs::write(skill.join("scripts/VERSION"), "7.7.9\n").unwrap();
+        let manifest: String = assets.iter().map(|a| format!("7.7.9 {a} {digest}\n")).collect();
+        std::fs::write(skill.join("scripts/engine-checksums.txt"), manifest).unwrap();
+        let (base, seen) = routing_server(files);
+        let env: util::Env = [
+            ("IMPECCABLE_DOWNLOAD_BASE".to_string(), base),
+            ("IMPECCABLE_HOME".to_string(), root.join("cache").to_string_lossy().into_owned()),
+        ].into();
+        let sys = Sys::new(env.clone(), root.to_string_lossy().into_owned());
+        let (mut io, captured) = Io::captured("", root.clone(), env);
+        let dirs = [skill.to_string_lossy().into_owned()];
+        // Twice: a cache filled by either asset must count as verified.
+        install_engine_binaries_for("windows", "arm64", &sys, &mut io, &dirs);
+        install_engine_binaries_for("windows", "arm64", &sys, &mut io, &dirs);
+        let cached = std::fs::read(cache_binary_path(&sys, "7.7.9", "windows")).ok();
+        let requests = seen.lock().unwrap().clone();
+        let stderr = String::from_utf8_lossy(&captured.stderr.borrow()).into_owned();
+        let _ = std::fs::remove_dir_all(&root);
+        (cached, requests, stderr)
+    }
+
+    #[test]
+    fn only_windows_on_arm_has_a_second_runnable_arch() {
+        assert_eq!(runnable_arches("windows", "arm64"), ["arm64", "x64"]);
+        for (os, arch) in [("windows", "x64"), ("linux", "arm64"), ("darwin", "arm64"), ("darwin", "x64")] {
+            assert_eq!(runnable_arches(os, arch), [arch], "{os}-{arch}");
+        }
+    }
+
+    #[test]
+    fn windows_on_arm_installs_x64_when_the_manifest_has_no_arm64_line() {
+        let (cached, requests, stderr) = install_on_windows_arm(
+            "x64-only",
+            &["impeccable-windows-x64.exe"],
+            &[(X64_PATH, ENGINE)],
+        );
+        assert_eq!(cached.as_deref(), Some(ENGINE), "{stderr}");
+        assert_eq!(requests, [X64_PATH]);
+        assert_eq!(stderr, "");
+    }
+
+    #[test]
+    fn windows_on_arm_prefers_the_native_asset() {
+        let (cached, requests, stderr) = install_on_windows_arm(
+            "native",
+            &["impeccable-windows-arm64.exe", "impeccable-windows-x64.exe"],
+            &[(ARM_PATH, ENGINE), (X64_PATH, ENGINE)],
+        );
+        assert_eq!(cached.as_deref(), Some(ENGINE), "{stderr}");
+        assert_eq!(requests, [ARM_PATH]);
+    }
+
+    #[test]
+    fn windows_on_arm_falls_back_when_the_native_asset_is_missing() {
+        let (cached, requests, stderr) = install_on_windows_arm(
+            "missing",
+            &["impeccable-windows-arm64.exe", "impeccable-windows-x64.exe"],
+            &[(X64_PATH, ENGINE)],
+        );
+        assert_eq!(cached.as_deref(), Some(ENGINE), "{stderr}");
+        assert_eq!(requests, [ARM_PATH, X64_PATH]);
+        assert_eq!(stderr, "");
+    }
+
+    #[test]
+    fn windows_on_arm_does_not_fall_back_past_a_checksum_mismatch() {
+        let (cached, requests, stderr) = install_on_windows_arm(
+            "mismatch",
+            &["impeccable-windows-arm64.exe", "impeccable-windows-x64.exe"],
+            &[(ARM_PATH, b"tampered"), (X64_PATH, ENGINE)],
+        );
+        assert_eq!(cached, None);
+        assert_eq!(requests, [ARM_PATH, ARM_PATH], "one attempt per run");
+        assert!(stderr.contains("checksum mismatch"), "{stderr}");
     }
 
     #[test]
