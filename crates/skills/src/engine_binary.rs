@@ -183,7 +183,7 @@ fn install_engine_binaries_for(os: &str, arch: &str, sys: &Sys, io: &mut Io, ski
             continue;
         }
         // An offline bundle stages its own binary; the launcher runs it.
-        if util::exists(&binary_path(skill_dir, os, arch)) {
+        if arches.iter().any(|a| util::exists(&binary_path(skill_dir, os, a))) {
             continue;
         }
         done.insert(version.clone(), ());
@@ -479,6 +479,23 @@ mod tests {
         assert_eq!(cached, None);
         assert_eq!(requests, [ARM_PATH, ARM_PATH], "one attempt per run");
         assert!(stderr.contains("checksum mismatch"), "{stderr}");
+    }
+
+    #[test]
+    fn windows_on_arm_leaves_an_x64_offline_bundle_alone() {
+        let root = std::env::temp_dir().join(format!("impeccable-woa-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let skill = root.join("skill");
+        std::fs::create_dir_all(skill.join("scripts/bin/windows-x64")).unwrap();
+        std::fs::write(skill.join("scripts/bin/windows-x64/impeccable.exe"), "MZ").unwrap();
+        std::fs::write(skill.join("scripts/VERSION"), "7.7.9\n").unwrap();
+        // No manifest: anything past the bundle check would print a refusal.
+        let env: util::Env = [("IMPECCABLE_DOWNLOAD_BASE".to_string(), "http://127.0.0.1:9".to_string())].into();
+        let sys = Sys::new(env.clone(), root.to_string_lossy().into_owned());
+        let (mut io, captured) = Io::captured("", root.clone(), env);
+        install_engine_binaries_for("windows", "arm64", &sys, &mut io, &[skill.to_string_lossy().into_owned()]);
+        assert_eq!(String::from_utf8_lossy(&captured.stderr.borrow()), "");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
