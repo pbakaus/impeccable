@@ -100,13 +100,26 @@ pub(crate) fn is_pro(account: &Account) -> bool {
 /// or unreadable copy, or sign-in closed is `None`. The offer is asked last, so a boot
 /// with no paid plan on file never starts its background read.
 pub fn at_boot(io: &Io) -> Option<&'static str> {
+    paid_on_file(io, true, crate::sign_in_offered_at_boot)
+}
+
+/// For `--help`, `help` and the CLI's near-miss answer: the last plan this sign-in was told,
+/// even past its day, while sign-in was last known open, so a machine signed in days ago still
+/// finds its commands. Files only, never waiting on the service. A lapsed offer copy starts its
+/// background read here and the caller starts `plan-refresh` ([`claim_refresh`]), so a lapsed
+/// plan drops out from the next run on; the service still answers every paid command itself.
+pub fn last_known(io: &Io) -> Option<&'static str> {
+    paid_on_file(io, false, crate::sign_in_offer::offered_last_known)
+}
+
+fn paid_on_file(io: &Io, current: bool, offered: fn(&Io) -> bool) -> Option<&'static str> {
     let account = Account::from_env(&io.env).ok()?;
     let word = match cached(&account)? {
-        (word @ ("pro" | "team"), true) => word,
+        (word @ ("pro" | "team"), fresh) if fresh || !current => word,
         _ => return None,
     };
     let signed_in = Store::new(&account).state().is_some_and(|s| s.signed_in);
-    (signed_in && crate::sign_in_offered_at_boot(io)).then_some(word)
+    (signed_in && offered(io)).then_some(word)
 }
 
 /// Credential-free gate for the detached `plan-refresh`: a recorded sign-in whose copy is

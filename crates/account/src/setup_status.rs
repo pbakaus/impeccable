@@ -364,14 +364,14 @@ pub fn plan_includes_loop(v: &Value) -> bool {
     matches!(v["plan"]["tier"].as_str(), Some(tier) if tier != "free")
 }
 
-const USAGE: &str = "Usage: impeccable status [--json]\n\nShows what Impeccable is connected to for your account (your agent, its tools,\nLoop, the Chrome extension and GitHub pull requests), this project when your\naccount knows it, and the one next step.\n\n  --json   Print the account service's answer as it came.\n";
+const USAGE: &str = "Usage: impeccable status [--json]\n\nShows what Impeccable is connected to for your account (your agent, its tools,\nLoop, the Chrome extension and GitHub pull requests), this project when your\naccount knows it, and the one next step.\n\n  --json   Print the account service's answer as it came, or one object saying\n           why there is none.\n\nExits 4 when you aren't signed in.\n";
 
 /// `impeccable status [--json]`.
 pub fn run(args: &[String], io: &mut Io) -> i32 {
-    run_with(args, io, false, &|_| String::new())
+    run_with(args, io, false, &|_, _| String::new())
 }
 
-/// `run`, with `local` building (only when text output prints it) what this machine knows that the service doesn't, such as the
+/// `run`, with `local` building (only when text output prints it, from the service's answer) what this machine adds, such as the
 /// Impeccable block in each agent's rule file) printed after the project line and before
 /// the service's own lines, so the next step stays last. The JSON form never carries it.
 /// When `local_mcp_registered` is true, an `"off"` `agent-tools` place is displayed as
@@ -380,23 +380,31 @@ pub fn run_with(
     args: &[String],
     io: &mut Io,
     local_mcp_registered: bool,
-    local: &dyn Fn(&Io) -> String,
+    local: &dyn Fn(&Io, &Value) -> String,
 ) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         io.out(USAGE);
         return 0;
     }
+    let json = args.iter().any(|a| a == "--json");
+    // With --json stdout is always one JSON object: what went wrong, beside the line on stderr.
+    let fail = |io: &mut Io, line: &str| {
+        if json {
+            io.out(&format!("{}\n", serde_json::json!({ "error": line })));
+        }
+        io.err(&format!("{line}\n"));
+        1
+    };
     if args.iter().any(|a| a != "--json") {
+        if json {
+            io.out(&format!("{}\n", serde_json::json!({ "error": "bad-usage" })));
+        }
         io.err(USAGE);
         return 1;
     }
-    let json = !args.is_empty();
     let account = match Account::from_env(&io.env) {
         Ok(a) => a,
-        Err(e) => {
-            io.err(&format!("{e}.\n"));
-            return 1;
-        }
+        Err(e) => return fail(io, &format!("{e}.")),
     };
     let cwd = io.cwd.to_string_lossy().into_owned();
     let env = io.env.clone();
@@ -420,30 +428,31 @@ pub fn run_with(
     let v = match result {
         Ok(v) if usable(&v) => v,
         Ok(_) => {
-            io.err(&format!(
-                "Couldn't read your setup: the account service answered in a shape this version doesn't know. Run {}.\n",
-                crate::next_step::command(&io.env, "update")
-            ));
-            return 1;
+            let update = crate::next_step::command(&io.env, "update");
+            return fail(io, &format!("Couldn't read your setup: the account service answered in a shape this version doesn't know. Run {update}."));
         }
-        Err(SessionError::NotSignedIn | SessionError::Expired) => {
-            // Not an error, and no pitch: Impeccable is whole without an account (REN-2886, REN-3177).
+        // 401: a sign-in the service still refuses after a refresh.
+        Err(SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. })) => {
+            if json {
+                io.out("{\"signedIn\":false}\n");
+            }
+            // No pitch: Impeccable is whole without an account (REN-2886, REN-3177). The code still says so, as every
+            // command that reads the account does (REN-4676).
             io.err("Not signed in. Detection and the skill work without an account.\n");
-            // --json promises the service's answer as it came; signed out there is none, so a script still sees a failure.
-            return if json { crate::next_step::SIGNED_OUT } else { 0 };
+            return crate::next_step::SIGNED_OUT;
         }
         Err(SessionError::Api(ApiError::Status { status: 404, .. })) => {
-            io.err("Couldn't read your setup: this account service doesn't offer it yet.\n");
-            return 1;
+            return fail(io, "Couldn't read your setup: this account service doesn't offer it yet.");
         }
         Err(SessionError::KeychainMigrationRefused(msg)) => {
+            if json {
+                let needed = crate::session::SignInNeeded::KeychainRefused.as_str();
+                io.out(&format!("{}\n", serde_json::json!({ "signedIn": false, "signInNeeded": needed })));
+            }
             io.err(&format!("{msg}\n"));
             return crate::next_step::SIGNED_OUT;
         }
-        Err(e) => {
-            io.err(&format!("Couldn't read your setup: {e}.\n"));
-            return 1;
-        }
+        Err(e) => return fail(io, &format!("Couldn't read your setup: {e}.")),
     };
     if json {
         io.out(&format!("{v}\n"));
@@ -457,7 +466,7 @@ pub fn run_with(
         io.out(&line);
     }
     // Built only here, where it prints: help, --json and errors never read the files.
-    let local = local(io);
+    let local = local(io, &v);
     io.out(&local);
     let shown = if local_mcp_registered { closing(v, true, false) } else { v };
     io.out(&lines_for(&shown, Some(&io.env)));

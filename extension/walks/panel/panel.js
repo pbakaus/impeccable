@@ -13,7 +13,7 @@ import { emptyView, isLive, reduce } from '../view.js';
 import { BUILD } from '../../shared/build.js';
 import { BARS, listen, meter, speechCtor } from './voice.js';
 import { isLoopback } from '../guard.js';
-import OPTIONS from '../persona-options.json' with { type: 'json' };
+import OPTIONS from '../persona-options.js';
 
 const params = new URLSearchParams(location.search);
 const sitePrompt = params.get('prompt') === 'site';

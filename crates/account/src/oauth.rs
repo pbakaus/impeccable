@@ -85,6 +85,8 @@ fn metadata_inner(client: &Client, account: &Account) -> Result<(Metadata, bool)
     if s("issuer").as_deref() != Some(account.issuer.as_str()) {
         return Err("the account service named a different issuer".into());
     }
+    // The same document says whether sign-in is open: kept, so help right after a sign-in knows.
+    crate::sign_in_offer::heard(account, &doc);
     let s256 = doc
         .get("code_challenge_methods_supported")
         .and_then(|v| v.as_array())

@@ -2619,16 +2619,21 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   uploads use) goes along in the `Impeccable-Project` header, never in the
   URL. Text output: `Signed in to <account>.`, then `This project: <name>.`
   (with the repository URL when the service has matched one) for the project
-  the service marks `current`, then `Impeccable lines in your agents' rule files:`
+  the service marks `current`, then, when the answer's `plan.tier` is not `free` and
+  sign-in is open, `Your plan adds: journeys, loop, taste, world, walkthrough. Start with:
+  impeccable journeys --help` (the commands `impeccable pro` lists, `login` aside, `journeys`
+  first), then `Impeccable lines in your agents' rule files:`
   followed by `impeccable switches`'s lines (read on this machine, REN-2056), then
   the setup lines below, so `Next:` stays last. `--json` prints
-  the service's answer as it came. Exit 1, with one line on stderr, when the
+  the service's answer as it came; with none to print, stdout is still one
+  JSON object: `{"signedIn": false, "signInNeeded"?}` signed out, else
+  `{"error"}` with the stderr line (`bad-usage` for a bad option).
+  Exit 1, with one line on stderr, when the
   service has no such read (404: `this account service
   doesn't offer it yet`), or when the answer isn't `version: 1` with a
   `places` list. Signed out, the one stderr line is `Not signed in. Detection and
   the skill work without an account.`, with no sign-in or Pro line (REN-3177),
-  and the exit is 0, since being signed out is an answer here; with `--json`
-  it is 4, as below.
+  and the exit is 4, as below, with `--json` and without.
 - The setup lines are at most four: `Connected: ...` (places `on`, and
   `quiet` marked so), `Not connected yet: ...` (`off`; a `needs-pro` place
   is left out while Pro isn't on sale), the agent place's `fix.line` when the service sets one
@@ -3278,6 +3283,8 @@ After the skills are installed, `impeccable install` ends with its own `Done!` l
 
 While sign-in is open, `impeccable pro` (no arguments) prints what Pro and Team add and their commands (`login`, `loop`, `taste`, `world`, `journeys`, `walkthrough`), then `More: https://impeccable.style/pro`, and exits 0. Closed, or with arguments, it answers like any unknown verb: `Unknown command: "pro"` on stderr, exit 1. `impeccable --help` lists only free commands, plus a `pro` row while sign-in is open (the day's cached answer only).
 
+A machine signed in to a paid plan also gets that plan's commands. It reads the last `plan` copy (`pro` or `team`), a recorded sign-in and the last cached sign-in answer (open), each kept even past its day, so a machine signed in days ago still finds them. It reads files only and never waits on the service. On such a machine a lapsed plan copy starts the detached `plan-refresh` that `context` starts, and a lapsed sign-in answer starts its own background read, so a lapsed plan drops the commands from the next run on. Where these commands show: `--help` adds a `Your plan adds:` block before `Options:` with the rows `impeccable pro` lists, `login` aside and `journeys` first, and `impeccable help` prints the same rows after the skills list. On such a machine `journey`, `persona` and `personas` answer ``Unknown command: "<verb>". Did you mean `impeccable journeys`? See: impeccable journeys --help`` on stderr and exit 2, running nothing. Anywhere else (signed out, Free, sign-in closed, or no copy yet) help and those verbs are unchanged and start nothing in the background: no block, and `Unknown command` with exit 1.
+
 ## Whether sign-in is offered at all
 
 Every place that names sign-in or Pro asks `sign_in_offered` first: `impeccable pro` and help's `pro` row,
@@ -3290,7 +3297,8 @@ from); the service sets it once sign-in is open. (`impeccable_sign_in_offered`, 
 earlier read to pitch Pro at install, stays false for good.) A missing field, another
 issuer, no answer within 2 s or any error means not offered. The answer is kept
 per account in `<account dir>/sign-in-open` for a day, or an hour after a
-failed read. Install, a critique save and `loop connect` read it inline when
+failed read. Signing in reads the same document and keeps its answer, so help knows right
+after a `login`. Install, a critique save and `loop connect` read it inline when
 it's stale. `context` never waits on the network: it uses the kept answer only,
 and a missing or stale one counts as not offered for that run while a detached
 `sign-in-offer-refresh` reads it again (at most one start a minute).
@@ -3552,9 +3560,9 @@ helper: upload and keychain lines, `loop listen`, and the sign-in lines of
 `journeys --help` too. A command that stops because it needs a sign-in exits
 4, the code the journeys help lists: `whoami` signed out, expired or refused
 the keychain move, in text and `--json`; `world` when signed out, expired or
-missing the scope; `status --json` signed out; `taste` and `taste note` when
+missing the scope; `status` signed out, in text and `--json`; `taste` and `taste note` when
 they print the sign-in line; `loop listen` when signed out, expired or refused
-(401); and journeys. Plain `status` signed out still exits 0.
+(401); and journeys.
 
 ## DESIGN.md sync
 
@@ -4255,7 +4263,9 @@ service sends them, worst first (P0 before P1 before P2), each with its
 severity, step, title and its `fix` on the line under it; else the outcome's
 `issues`. Their count is the service's `issueCount` when it sends one, the
 same number its list and the extension's History say, else how many are
-listed. Why the journey stopped is a line of its own and never counted:
+listed. An `issueCount` of null with none listed (the journey stopped before
+anyone looked for issues) prints no line about issues; only a 0 reads "No
+issues." Why the journey stopped is a line of its own and never counted:
 `outcome.stop` when the service sends it, else a first issue of a journey that
 didn't get there saying the persona left or ran out of time. `reviewing:
 true` adds a line that the review is still running; `reviewIncomplete: true`
@@ -4320,7 +4330,9 @@ trying the page. A cancelled journey with no replay names its page.
   this yet), never as journeys being off.
 - `journeys saved` lists the app's saved journeys.
 - `journeys list [--repo <owner/name>] [--limit <n>] [--before <time>]`
-  lists the person's own journeys, newest first: id, when it started, who
+  lists the person's own journeys, newest first, from every repository and
+  their own space, as MCP's `journey.list` does: it never reads the checkout
+  unless `--app` or `--pr` asks about one. Each has its id, when it started, who
   took it, how it ended and the task. How it ended is `ending.words` when
   `ending.outcome` is one this version knows, else `verdict.words`, else
   the state: a failed journey reads "Site didn't load" when its first page
@@ -4555,7 +4567,10 @@ journey has started.
 With `--json`, stdout carries exactly one JSON object and every line goes to
 stderr: the result (the outcome's fields: `finished`, `steps` (a count), `ms`,
 `doneWhen`, `issues`, `replayUrl`, and `answer`, `stoppedEarly`, `stop` when
-sent; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
+sent, with nothing said twice: beside the review's `findings`, `issues` holds
+only what no finding says and is left out when that is nothing, and
+`replayUrl` is left out when `page`, which opens the replay, is there, though
+`replayUrl: null` stays and means there is no replay; then `id`, `state`, `device`, `error` for a failed journey, `page`, and
 `transcript`, the service's steps as sent (`[{n, did, said, issue?,
 refused?, ...}]`); then every other field of the status answer under its own
 name, such as `persona`, `task`, `findings`, `debrief`, so a field a newer
