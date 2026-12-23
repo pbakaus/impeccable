@@ -149,6 +149,7 @@ fn issues_and_stop(outcome: &Map<String, Value>) -> (Vec<Value>, Option<Value>) 
 
 /// How many issues a result has, as the line of several devices counts them:
 /// the review's findings when the service sends them, else the outcome's.
+/// `None` when nobody looked for any.
 pub(super) fn to_fix(result: &Value) -> Option<String> {
     let outcome = result.as_object()?;
     let listed = match findings(result, outcome, None) {
@@ -158,15 +159,20 @@ pub(super) fn to_fix(result: &Value) -> Option<String> {
             issues_and_stop(outcome).0.len()
         }
     };
-    let n = counted(result, listed);
+    let n = counted(result, listed)?;
     Some(if n == 0 { "no issues".into() } else { plural(n, "issue") })
 }
 
 /// How many issues a journey has: the service's one count (`issueCount`, the
 /// same on the list, the status and the extension) when it sends it, else
-/// the ones listed here.
-pub(super) fn counted(raw: &Value, listed: usize) -> u64 {
-    raw["issueCount"].as_u64().unwrap_or(listed as u64)
+/// the ones listed here. `None` when the service sends it as null and none are
+/// listed: the journey stopped before anyone looked for issues, which is not
+/// the same as having none.
+pub(super) fn counted(raw: &Value, listed: usize) -> Option<u64> {
+    match raw.get("issueCount") {
+        Some(Value::Null) if listed == 0 => None,
+        count => Some(count.and_then(Value::as_u64).unwrap_or(listed as u64)),
+    }
 }
 
 /// Where an issue was: "step 3 on /signup".
@@ -346,9 +352,9 @@ pub(super) fn print(
 pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: Option<&str>, say: &Say, io: &mut Io) {
     let (issues, _) = issues_and_stop(outcome);
     match findings(raw, outcome, issuer) {
-        Some(list) if list.is_empty() && counted(raw, 0) == 0 => say.out(io, "No issues."),
+        Some(list) if list.is_empty() && counted(raw, 0) == Some(0) => say.out(io, "No issues."),
         Some(list) if !list.is_empty() => {
-            say.out(io, &say.bold(&say.yellow(&plural(counted(raw, list.len()), "issue"))));
+            say.out(io, &say.bold(&say.yellow(&plural(counted(raw, list.len()).unwrap_or(0), "issue"))));
             for f in &list {
                 let severity = f.severity.to_ascii_uppercase();
                 let lead = match severity.as_str() {
@@ -375,8 +381,9 @@ pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: O
         }
         _ => {
             match counted(raw, issues.len()) {
-                0 => say.out(io, "No issues."),
-                n => say.out(io, &say.bold(&say.yellow(&plural(n, "issue")))),
+                None => {}
+                Some(0) => say.out(io, "No issues."),
+                Some(n) => say.out(io, &say.bold(&say.yellow(&plural(n, "issue")))),
             }
             for i in &issues {
                 let what = plain(i["what"].as_str().unwrap_or(""));

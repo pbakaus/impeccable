@@ -4248,7 +4248,9 @@ service sends them, worst first (P0 before P1 before P2), each with its
 severity, step, title and its `fix` on the line under it; else the outcome's
 `issues`. Their count is the service's `issueCount` when it sends one, the
 same number its list and the extension's History say, else how many are
-listed. Why the journey stopped is a line of its own and never counted:
+listed. An `issueCount` of null with none listed (the journey stopped before
+anyone looked for issues) prints no line about issues; only a 0 reads "No
+issues." Why the journey stopped is a line of its own and never counted:
 `outcome.stop` when the service sends it, else a first issue of a journey that
 didn't get there saying the persona left or ran out of time. `reviewing:
 true` adds a line that the review is still running; `reviewIncomplete: true`
