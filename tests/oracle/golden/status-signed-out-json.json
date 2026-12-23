@@ -1,5 +1,5 @@
 {
-  "stdout": "",
+  "stdout": "{\"signedIn\":false}\n",
   "stderr": "Not signed in. Detection and the skill work without an account.\n",
   "exit": 4,
   "signal": null,

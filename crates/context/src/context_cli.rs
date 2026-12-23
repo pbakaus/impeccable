@@ -19,6 +19,13 @@ const FETCH_TIMEOUT_MS: u64 = 1200;
 // Claude Code truncates Bash output at 30,000 characters by default; the headroom keeps the trailing directives visible.
 const OUTPUT_BUDGET_CHARS: usize = 24_000;
 
+/// The look-pick reminder under a `NO_PRODUCT_MD` intro that names no seeded
+/// world, unless the same reply prints `TASTE_APPLY`. It pairs with the pick stop
+/// on a direction roll (`seed_text::STOP_PICK`) and reaches the runs that build
+/// without rolling. The wording is the measured one: change it only with a new
+/// side-by-side run.
+const LOOK_PICK: &str = "LOOK PICK: when this request needs a new or replacement look (first page of a project, redesign, rebrand), the user picks it on the decision page (concept-seed, then serve-question --start) before any site file or site image. That page is the next piece of work, not a permission request; code-first or a clear brief is not a pick.";
+
 pub fn hook_manifests_for(provider_id: &str) -> &'static [&'static str] {
     match provider_id {
         "antigravity" => &[".agents/hooks.json"],
@@ -1661,6 +1668,14 @@ pub fn run_with_hook_repair(
             parts.push(u);
         }
         append_account(&mut parts, &env, crate::taste::focus(args, &ctx));
+        // With no seeded world, a new or replacement look is still to be picked,
+        // and the boot is the one reply that reaches a run that never rolls. A
+        // TASTE_APPLY in this same reply has already told the agent to skip the pick.
+        if !has_seed && !parts.0.iter().any(|p| p.text().starts_with(TASTE_APPLY)) {
+            if let Some(Part::Text(intro)) = parts.0.iter_mut().find(|p| p.text().starts_with("NO_PRODUCT_MD:")) {
+                intro.push_str(&format!("\n{LOOK_PICK}"));
+            }
+        }
         io.out(&parts.render());
         return 0;
     }
@@ -2098,6 +2113,8 @@ mod skill_version_tests {
                     assert!(applies.is_empty(), "skip {skip}, settled {settled}: {text}");
                 }
                 assert!(!text.contains("Build in the settled look.") || skip && settled, "{text}");
+                // The look-pick reminder would send this person through the chooser they turned off.
+                assert_eq!(text.contains(super::LOOK_PICK), !(skip && settled), "skip {skip}, settled {settled}: {text}");
                 for word in ["Pro", "sign in", "Sign in", "login"] { assert!(!text.contains(word), "{word}: {text}"); }
             }
         }

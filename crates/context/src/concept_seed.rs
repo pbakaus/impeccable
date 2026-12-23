@@ -525,7 +525,15 @@ fn render_concept_seed(env: &Env, cwd: &str, budget: &mut ApiBudget, auth_roll: 
         Some(r) => fill(t::SEED_REFERENCE, &[("REFERENCE", &r)]),
         None => t::SEED_REFERENCE_UNAVAILABLE.to_string(),
     };
-    Ok((roll + &reference + &presentation_block(env, cwd, scope, reroll, degraded, register.as_deref(), a.mode.clone().flatten().as_deref(), a.build_path.as_ref()), meta))
+    // The pick stop leads a first direction roll only: a re-roll already has
+    // its page, and a surface round picks no look. IMPECCABLE_OFFLINE forbids
+    // the rerun the unreachable form asks for, so that hand takes the plain one.
+    let stop = match (scope, reroll, degraded && !telemetry::offline(env)) {
+        ("direction", 0, true) => t::STOP_UNREACHABLE,
+        ("direction", 0, false) => t::STOP_PICK,
+        _ => "",
+    };
+    Ok((stop.to_string() + &roll + &reference + &presentation_block(env, cwd, scope, reroll, degraded, register.as_deref(), a.mode.clone().flatten().as_deref(), a.build_path.as_ref()), meta))
 }
 
 /// The roll itself: (scope, re-roll round, text, degraded, records).
@@ -1055,6 +1063,26 @@ mod tests {
         let code = run(&argv, &mut io);
         let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
         (code, out.replace('\\', "/"))
+    }
+
+    /// Catches the pick stop leaving a first direction roll, or reaching a round
+    /// whose own text contradicts it (a re-roll updates its page; a surface
+    /// round picks no look).
+    #[test]
+    fn a_first_direction_roll_opens_with_the_pick_stop() {
+        let (proj, skill) = fixture("pick-stop", &[("mode-persuade", MODE_FILE)]);
+        let roll = |catalog: bool, args: &[&str]| seed(&proj, &skill, catalog, args).1;
+        let first = ["--scope", "direction", "--mode", "persuade", "--from", "k1"];
+        assert!(roll(true, &first).starts_with(&format!("{}DIRECTION CONCEPT SEED", t::STOP_PICK)), "{}", roll(true, &first));
+        // The roll service out of reach: the rerun comes before the page.
+        assert!(roll(false, &first).starts_with(&format!("{}DIRECTION CONCEPT SEED", t::STOP_UNREACHABLE)), "{}", roll(false, &first));
+        for catalog in [true, false] {
+            for args in [&["--scope", "direction", "--mode", "persuade", "--from", "k1", "--reroll", "1"][..], &["--scope", "surface", "--from", "k1"]] {
+                let out = roll(catalog, args);
+                assert!(out.contains("CONCEPT SEED") && !out.contains("STOP:"), "{args:?}: {out}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(proj.parent().unwrap());
     }
 
     /// Catches help running a roll: a fresh key drawn, the roll record and seed
@@ -2229,10 +2257,13 @@ mod tests {
         let mut offline_env = make_env();
         offline_env.insert("IMPECCABLE_OFFLINE".into(), "1".into());
         let mut auth_called = false;
-        let (mut io, _) = Io::captured("", proj.clone(), offline_env);
+        let (mut io, cap) = Io::captured("", proj.clone(), offline_env);
         let code = run_with_roll(&args, &mut io, Some(&mut |_, _, _, _| { auth_called = true; None }));
         assert_eq!(code, 0);
         assert!(!auth_called);
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
+        // Its body forbids a rerun with network, so its pick stop must not ask for one.
+        let out = String::from_utf8(cap.stdout.borrow().clone()).unwrap();
+        assert!(out.starts_with(t::STOP_PICK) && out.contains("IMPECCABLE_OFFLINE is set"), "{out}");
     }
 }

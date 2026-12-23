@@ -7786,3 +7786,7 @@ A direction round with no image generation (no OPENAI_API_KEY and no built-in im
 ## Recorded 2026-12-21: `--version` prints one line on every path
 
 `npx impeccable --version` printed the npm version, the binary run inside a project printed the installed skill's version, and anywhere else it printed `<engine>+engine`, so one install answered three ways. Every path now prints `impeccable <release> (engine <engine>)`: the shim from its own `package.json` and the engine it pins, the binary from the shim's `IMPECCABLE_CLI_VERSION`, else the installed skill, and its own engine version. With no release to name the binary prints `impeccable (engine <engine>)`. The `cli-version` case keeps its 9.9.9 fixture skill and masks the engine version (`(engine <ENGINE>)`), so the golden still does not move with a release. Re-recorded from the binary and reviewed by hand: `9.9.9` became `impeccable 9.9.9 (engine <ENGINE>)`, nothing else.
+
+## Recorded 2026-12-22: signed-out `status` exits 4 with and without `--json`
+
+`whoami`, `world`, `taste`, `loop listen` and journeys exit 4 when they need a sign-in, while plain `status` signed out exited 0 and `status --json` exited 4 with nothing on stdout. Plain `status` now exits 4 too, with the same one line on stderr, and `--json` prints `{"signedIn":false}`. Re-recorded `status-signed-out-offered`, `status-signed-out-closed` (exit code only) and `status-signed-out-json` (stdout only).

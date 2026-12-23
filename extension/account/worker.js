@@ -18,7 +18,7 @@ import { PLAN_ID, appOf, createSession, idbStore } from './session.js';
 import { ALARM, answersFor, checkIns, continuesFor } from './waiting.js';
 import { liveState, serveLive } from './live/worker.js';
 import { serveLoop } from './live/loop.js';
-import OPTIONS from '../walks/persona-options.json' with { type: 'json' };
+import OPTIONS from '../walks/persona-options.js';
 
 const POPUP = chrome.runtime.getURL('popup/');
 /** The ids the server's sign-in knows: the store's, and the one the manifest key pins for a copy loaded unpacked. */
