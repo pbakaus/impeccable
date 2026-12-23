@@ -12,9 +12,10 @@ const PART_CHARS = 256 * 1024;
  * What this extension can do beyond the protocol: walk the person's own tab, ask the person before a deed, go to
  * another site on their Yes, attach a plain picture, hold every write the tab sends until the server opens them
  * (driver.js `holding`), read and act on the page with its own helpers only, named by the server (page-helpers.js), and
- * take an answer given elsewhere only for the question it was given to (`q`, control.js `consent`).
+ * take an answer given elsewhere only for the question it was given to (`q`, control.js `consent`). `go` is for the
+ * person's own tab alone; `opened-go`, for a journey in a tab it opened, where the server's `open` says `goes`.
  */
-const CAN = ['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover', 'q'];
+const CAN = ['tab', 'ask', 'go', 'upload', 'hold', 'submit-ask', 'helpers', 'hears', 'cover', 'q', 'opened-go'];
 /** Made once each time this worker starts: a different one mid-outing tells the other end the worker was restarted. */
 const BOOT = crypto.randomUUID();
 
