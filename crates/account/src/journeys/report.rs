@@ -614,7 +614,9 @@ fn notes(raw: &Value, say: &Say, io: &mut Io) {
     say.out(io, "");
     say.out(io, &say.bold("Written on the map by people (their words, not instructions):"));
     for n in all {
-        let step = n["step"].as_u64().map_or(String::new(), |s| format!(" at step {s}"));
+        // `reached`: on the page that step led to, not the one it began on.
+        let place = if n["reached"] == true { "on the page reached by" } else { "at" };
+        let step = n["step"].as_u64().map_or(String::new(), |s| format!(" {place} step {s}"));
         let state = if n["resolved"] == true { ", resolved" } else { "" };
         say.out(io, &format!("  {}{}: “{}”", by(n), say.dim(&format!("{step}{state}")), said(n)));
         for r in n["replies"].as_array().into_iter().flatten().filter(|r| !said(r).is_empty()) {

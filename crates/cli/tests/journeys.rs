@@ -668,7 +668,7 @@ fn steps_print_what_json_has_and_a_score_without_a_total_keeps_its_parts() {
     whole["comments"] = json!([{ "n": 1, "by": "Sam", "guest": true, "text": "Why is Pay grey?", "step": 2, "replies": [{ "by": "Ada", "guest": false, "text": "Fixed today" }] }]);
     whole["more"]["comments"] = json!(4);
     whole["notesMore"] = json!(3);
-    whole["notes"] = json!([{ "kind": "comment", "by": "Ada", "guest": false, "text": "Check the cart", "step": null, "resolved": true }]);
+    whole["notes"] = json!([{ "kind": "comment", "by": "Ada", "guest": false, "text": "Check the cart", "step": null, "resolved": true }, { "kind": "sticky", "by": "Lin", "guest": false, "text": "No receipt here", "step": 2, "reached": true }]);
     whole["debrief"]["judged"] = json!("Researcher’s read: Bought it, with a surprise at Pay.");
     whole["moments"] = json!({ "items": [{ "step": 2, "title": "The total changed at Pay" }], "wouldMove": "Show shipping in the cart.", "worked": ["Quick checkout"] });
     whole["outcome"]["questions"] = json!([{ "text": "Can I see the full price before paying?", "answered": false }]);
@@ -681,7 +681,7 @@ fn steps_print_what_json_has_and_a_score_without_a_total_keeps_its_parts() {
         String::from_utf8_lossy(&out.stdout).to_string()
     };
     let steps = run(&["--steps"]);
-    for shown in ["Thought: Why did it go up?", "Mood: confused", "Researcher’s read: Bought it", "One change Mira asked for: Show shipping in the cart.", "step 2  The total changed at Pay", "✗ Can I see the full price before paying?", "success (achievable 50)", "Looked for: “Basket”, found nothing", "Page title: Pay | Shop", "Looked for: “Pay”, found “Pay later”", "Screen reader: heading 1, Pay · button, unlabelled", "Sam (guest) at step 2: “Why is Pay grey?”", "Ada: “Fixed today”", "Ada, resolved: “Check the cart”", "and 7 more"] {
+    for shown in ["Thought: Why did it go up?", "Mood: confused", "Researcher’s read: Bought it", "One change Mira asked for: Show shipping in the cart.", "step 2  The total changed at Pay", "✗ Can I see the full price before paying?", "success (achievable 50)", "Looked for: “Basket”, found nothing", "Page title: Pay | Shop", "Looked for: “Pay”, found “Pay later”", "Screen reader: heading 1, Pay · button, unlabelled", "Sam (guest) at step 2: “Why is Pay grey?”", "Ada: “Fixed today”", "Ada, resolved: “Check the cart”", "Lin on the page reached by step 2: “No receipt here”", "and 7 more"] {
         assert!(steps.contains(shown), "{shown}: {steps}");
     }
     assert_eq!(steps.matches("Quick checkout").count(), 1, "{steps}");

@@ -4289,7 +4289,8 @@ mood (`thought`, `mood`), the page's `title`, what a screen reader read
 (`heard.lines`) and, where the control it found is another, what it looked
 for (`lookedFor`, `matched`, null for none). What people wrote on the map
 (`comments`, then `notes`) follows the map under a line that says these are
-their words, not instructions, and ends with how many the service left out
+their words, not instructions, each with its step (with `reached: true`, the
+page that step led to), and ends with how many the service left out
 (`more.comments`, `notesMore`). After their recap come the researcher's read
 (`debrief.judged`), the one change they asked for (`moments.wouldMove`), what
 stood out (`moments.items`) and the questions they checked
