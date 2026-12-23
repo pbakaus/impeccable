@@ -19,8 +19,9 @@
 //     this extension opened for the walk, or, for a walk the person started from the popup on the tab they were on,
 //     that tab and no other (driver.js `adopt`). Only loopback addresses and the origins the hand-off allowed may be
 //     walked from a new tab; the person's own tab is walked on its own site, and refused before anything if it is ours.
-//   - wandering off on the person's own tab: another site is gone to only once the person says yes to it, and never
-//     to our own pages, this machine or a private network address (`askable`). Only a move soon after the walk's own
+//   - wandering off: another site is gone to only once the person says yes to it, on their own tab or in one the walk
+//     opened where its server said it may ask (`goes`; any other walk is refused it unasked), and never to our own
+//     pages, this machine or a private network address (`askable`). Only a move soon after the walk's own
 //     click or key is asked about, each site once and only so many; there the walk only looks (driver.js `mayGo`).
 //   - reaching our own account: our app, API and sign-in pages are refused in every build (`isOwnPage`), even when
 //     the hand-off allowed them or they are on this machine. The one exception is the person's own agent (agent.js)
@@ -257,19 +258,33 @@ function isPrivate(hostname) {
 }
 
 /**
- * Whether the person may be asked to let a walk of their own tab go to `url`: a web address on another origin, not
- * one of our own pages, and not on this machine or a private network (unless it is already allowed).
+ * Whether a host is near by any other name: a trailing dot, 0.0.0.0/8, 100.64/10, an IPv6 address under `::` (none, this
+ * machine, an IPv4 one inside), a name only a local network gives, or one of a single word.
  */
-export function askable(url, allowed) {
+function isNear(hostname) {
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
+  if (host.startsWith('[')) return host.startsWith('[::');
+  if (!host.includes('.') || /\.(local|test|lan|internal)$/.test(host)) return true;
+  const [a, b] = host.split('.').map(Number);
+  return isLoopback(host) || isPrivate(host) || (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && (a === 0 || (a === 100 && b >= 64 && b <= 127)));
+}
+
+/**
+ * Whether the person may be asked to let a walk go to `url`: a web address on another origin, not one of our own
+ * pages, and not on this machine or a private network (unless it is already allowed). `opened`: the walk is in a tab of
+ * its own, where no other way to name such a host is asked about either.
+ */
+export function askable(url, allowed, opened = false) {
   const origin = webOrigin(url);
   if (!origin || allowed.includes(origin) || isOwnPage(url)) return false;
   const { hostname } = new URL(url);
+  if (opened && isNear(hostname)) return false;
   return !isLoopback(hostname) && !isPrivate(hostname);
 }
 
 /**
- * What one Yes to another site lets the walk of the person's own tab do: at most this many sites besides the start,
- * and this many questions in all. A contract with the web app, which says the first to the persona.
+ * What one Yes to another site lets a walk do: at most this many sites besides the start, and this many questions in
+ * all. A contract with the web app, which says the first to the persona.
  */
 export const MAX_OTHER_SITES = 8;
 export const MAX_SITE_QUESTIONS = 12;
