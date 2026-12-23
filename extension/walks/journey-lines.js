@@ -215,9 +215,9 @@ export default {
       "note": "The side panel's own, when Impeccable couldn't write the plan it asked for (a 502)."
     },
     "no-credits": {
-      "cli": "This month's journey credits are used up. Buy more on the Plan page in Impeccable, then run this again.",
+      "cli": "You're out of journey credits. The Plan page in Impeccable shows how to get more. Then run this again.",
       "panel": null,
-      "mcp": "This month's journey credits are used up. The person can buy more on the Plan page in Impeccable."
+      "mcp": "The person is out of journey credits. The Plan page in Impeccable shows how to get more."
     },
     "wallet-frozen": {
       "cli": "Journeys are paused because of a payment hold on this account. Email support@impeccable.style to sort it out.",

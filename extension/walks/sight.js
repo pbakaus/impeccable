@@ -3,7 +3,7 @@
 // sends (stills and film) is drawn the way those eyes see it, with a small label in the corner. The persona works from that picture, and the replay is made of the
 // same pictures, so whoever watches sees what it saw. Off, a picture goes as it came.
 import { COPY } from './panel/copy.js';
-import OPTIONS from './persona-options.json' with { type: 'json' };
+import OPTIONS from './persona-options.js';
 
 /** sRGB to linear light, and back (the colour-blind matrix is meant for linear light). */
 const LINEAR = Float32Array.from({ length: 256 }, (_, v) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });

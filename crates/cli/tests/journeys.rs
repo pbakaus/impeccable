@@ -592,9 +592,19 @@ fn a_journey_read_after_the_fact_leads_with_what_to_fix_and_the_rest_is_a_flag_a
     // Its replay is watched from the page it gave at the start, the one link it keeps, never the replay's own address.
     let mut replayed = reviewed(&fake);
     replayed["outcome"]["replayUrl"] = json!(format!("{}/app/acme/runs/p42-1072c26b/personas/mira", fake.url));
-    answer(&fake, "GET", ONE, 200, replayed);
+    // --json says nothing twice: `page` opens the replay, and an issue a finding says is left to the finding.
+    replayed["findings"][0]["title"] = json!("The total jumped after Pay");
+    let unsaid = json!({ "step": 1, "page": "/cart", "what": "The cart has no picture" });
+    replayed["outcome"]["issues"].as_array_mut().unwrap().push(unsaid.clone());
+    answer(&fake, "GET", ONE, 200, replayed.clone());
     let watched = String::from_utf8_lossy(&run(&[]).stdout).to_string();
     assert!(watched.contains(&format!("Watch it again: {}/app/acme/outings/j1", fake.url)) && !watched.contains("/runs/"), "{watched}");
+    let v = stdout_json(&run(&["--json"]));
+    assert_eq!((v.get("replayUrl"), v["findings"].as_array().map(Vec::len)), (None, Some(2)));
+    assert_eq!(v["issues"], json!([unsaid]));
+    replayed["outcome"]["issues"].as_array_mut().unwrap().pop();
+    answer(&fake, "GET", ONE, 200, replayed);
+    assert_eq!(stdout_json(&run(&["--json"])).get("issues"), None);
     answer(&fake, "GET", ONE, 200, reviewed(&fake));
     let v = stdout_json(&run(&["--json"]));
     assert_eq!((&v["steps"], &v["transcript"][1]["said"]), (&json!(2), &json!("The total jumped to fifteen.")));
@@ -1369,6 +1379,36 @@ fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
 }
 
 #[test]
+fn a_journey_nobody_reviewed_says_nothing_of_issues_and_a_counted_zero_still_does() {
+    // Catches: a journey that stopped before anyone looked for issues (`issueCount: null`) reading "No issues.", like a
+    // clean result, in its status and beside another device's; a real 0 losing that line; --json turning null into 0.
+    let (fake, env) = signed_in("journeys-no-count");
+    let nothing = json!({ "finished": false, "steps": 0, "ms": 0, "replayUrl": null, "doneWhen": [], "issues": [] });
+    for (state, outcome, count, says) in [
+        ("cancelled", Value::Null, Value::Null, false),
+        ("failed", Value::Null, Value::Null, false),
+        ("done", nothing, json!(0), true),
+    ] {
+        let mut end = status(state, outcome);
+        (end["steps"], end["issueCount"]) = (json!([]), count.clone());
+        answer(&fake, "GET", ONE, 200, end);
+        let run = |args: &[&str]| impeccable(&env, args).output().unwrap();
+        let said = String::from_utf8_lossy(&run(&["journeys", "status", "j1"]).stdout).to_string();
+        assert_eq!((said.contains("Journey id: j1"), said.contains("No issues.")), (true, says), "{state}: {said}");
+        let read = stdout_json(&run(&["journeys", "status", "j1", "--json"]));
+        assert_eq!((read.get("issueCount"), &read["issues"]), (Some(&count), &json!([])), "{state}: {read}");
+        let row = json!({ "journeys": [{ "id": "j1", "persona": "Mira", "task": "Buy the blue mug", "state": state, "issueCount": count }] });
+        answer(&fake, "GET", START, 200, row.clone());
+        assert!(!String::from_utf8_lossy(&run(&["journeys", "list"]).stdout).contains("issue"), "{state}");
+        assert_eq!(stdout_json(&run(&["journeys", "list", "--json"])), row);
+        started(&fake);
+        let two = run(&["journeys", "add a todo", "--url", "http://localhost:5173", "--repo", "acme/storefront", "--device", "phone,tablet"]);
+        let two = String::from_utf8_lossy(&two.stdout).to_string();
+        assert_eq!((two.contains("\n  phone "), two.contains(", no issues")), (true, says), "{state}: {two}");
+    }
+}
+
+#[test]
 fn a_list_takes_the_agents_filters_says_when_none_match_and_names_each_repository() {
     // Catches: --state, --after and --app refused or not sent, a filter that matches nothing read as an account with no
     // journeys, the hint to older ones dropping the filters, and a row that doesn't say which repository it ran in.
@@ -1473,6 +1513,31 @@ fn personas_of_your_own_are_made_and_removed_outside_any_repository() {
     let out = impeccable(&env, &["journeys", "create", "--url", "http://localhost:5173/"]).output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("journeys personas create"), "{}", String::from_utf8_lossy(&out.stdout));
     assert_eq!((fake.hits("/cli/v1/personas"), fake.hits(START)), (before, 0));
+}
+
+#[test]
+fn a_list_covers_every_repository_as_its_help_says() {
+    // Catches: the help promising that `journeys list` in a checkout lists only that repository, or the list narrowing
+    // itself to the checkout without a filter that asks about one. MCP's `journey.list` covers every repository too.
+    let (fake, env) = signed_in("journeys-list-everywhere");
+    let checkout = std::path::PathBuf::from(&env["HOME"]).join("storefront");
+    std::fs::create_dir_all(&checkout).unwrap();
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/acme/storefront.git"]] {
+        assert!(Command::new("git").args(args).current_dir(&checkout).status().unwrap().success());
+    }
+    let row = |id: &str, repo: Value| json!({ "journeys": [{ "id": id, "persona": "Mira", "task": "Buy the blue mug", "state": "done", "repo": repo }] });
+    answer(&fake, "GET", START, 200, row("j-elsewhere", json!("acme/docs")));
+    answer(&fake, "GET", "/cli/v1/journeys?repo=acme%2Fstorefront&app=web", 200, row("j-here", json!("acme/storefront")));
+    let run = |args: &[&str]| {
+        let out = impeccable(&env, args).current_dir(&checkout).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert!(run(&["journeys", "list"]).contains("j-elsewhere"));
+    assert!(run(&["journeys", "list", "--app", "web"]).contains("j-here"));
+    let help = run(&["journeys", "--help"]).split_whitespace().collect::<Vec<_>>().join(" ");
+    let repo_option = help.split("--repo <owner/name> the repository").nth(1).and_then(|h| h.split("--app <key> the app").next()).unwrap();
+    assert!(repo_option.contains("journeys list covers every repository"), "{repo_option}");
 }
 
 #[test]

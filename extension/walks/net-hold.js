@@ -46,7 +46,7 @@
 // other, and its page's own timers may still send what it holds to its own site (ruled 8 Dec, REN-3192). Every rule
 // of ours is removed when this worker starts, looked at again with each request the tab asks for, and often while any
 // is up, so none outlives its walk.
-import { boundaryHeld, endWalk, fail, frameHosts, hooks, note, signingInFrom, walk, writesHeld, writesHeldElsewhere } from './driver.js';
+import { boundaryHeld, endWalk, fail, frameHosts, hooks, lookedFrames, note, onlyVisited, signingInFrom, walk, writesHeld, writesHeldElsewhere } from './driver.js';
 import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED, isOwnPage } from './guard.js';
 
 /**
@@ -72,13 +72,21 @@ const STAGING_FIRST = 20550;
 /** The exact origins the walk may write to, one allow rule each, numbered from here (no more than `WRITABLE_MAX`). */
 const WRITABLE_FIRST = 20600;
 const WRITABLE_MAX = 40;
+/** The sites a free walk visited that sit above one of its own, a rule each, numbered from here (`visitedRules`). */
+const VISITED_FIRST = 20700;
+const VISITED_MAX = 10;
+/** What those sites and their frames write from the walked tab: a rule, and one for each that sits above, as VISITED_FIRST. */
+const VISITED_TAB = 20547;
+/** What a frame that names no site (a sandboxed one) writes there, while the tab is on such a site or has just left it. */
+const VISITED_UNNAMED = 20548;
+const VISITED_TAB_FIRST = VISITED_FIRST + VISITED_MAX;
 const WRITES = ['post', 'put', 'patch', 'delete', 'connect', 'other'];
 /** Every kind of request, the top of a tab included: a rule leaves that out unless it is named. */
 const EVERY_KIND = { resourceTypes: ['main_frame', 'sub_frame', 'stylesheet', 'script', 'image', 'font', 'object', 'xmlhttprequest', 'ping', 'csp_report', 'media', 'websocket', 'webtransport', 'webbundle', 'other'] };
 const RECHECK_MS = 250;
 /** Each page refused whatever the method, then each the agent may only look at: its filter and the methods held. */
 const STAGING_PAGES = [...STAGING_REFUSED.map((p) => [stagingFilter(p), null]), ...STAGING_READ_ONLY.map((p) => [stagingFilter(p), WRITES])];
-const OURS = [FRAMES, ELSEWHERE, FRAMES_OUT, ELSEWHERE_OUT, POPUP_POSTS, POPUP_HOLD, ...STAGING_PAGES.flatMap((_, n) => [STAGING_FIRST + 2 * n, STAGING_FIRST + 2 * n + 1]), ...Array.from({ length: WRITABLE_MAX }, (_, n) => WRITABLE_FIRST + n)];
+const OURS = [FRAMES, ELSEWHERE, FRAMES_OUT, ELSEWHERE_OUT, POPUP_POSTS, POPUP_HOLD, VISITED_TAB, VISITED_UNNAMED, ...STAGING_PAGES.flatMap((_, n) => [STAGING_FIRST + 2 * n, STAGING_FIRST + 2 * n + 1]), ...Array.from({ length: WRITABLE_MAX }, (_, n) => WRITABLE_FIRST + n), ...Array.from({ length: 2 * VISITED_MAX }, (_, n) => VISITED_FIRST + n)];
 /** Every kind but a tab's top document, which the Fetch hold answers in the walked tab. */
 const NOT_TOP = { resourceTypes: EVERY_KIND.resourceTypes.filter((kind) => kind !== 'main_frame') };
 
@@ -145,9 +153,8 @@ function wanted() {
     { id: FRAMES_OUT, priority: 1, action: block, condition: { tabIds: [walk.tabId], ...(signingIn ? { excludedInitiatorDomains: hostsOf([signingIn]) } : {}), requestMethods: WRITES, ...NOT_TOP } },
     { id: ELSEWHERE_OUT, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, requestMethods: WRITES, ...EVERY_KIND } },
     { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
-    // Never a write rule for our own app, whatever a walk was given (cross-model read).
-    ...exactOrigins(walk.writable).filter((origin) => !isOwnPage(`${origin}/`, walk.agent)).slice(0, WRITABLE_MAX).map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } })),
-  ] : [];
+    ...writableRules(),
+  ] : visitedRules(block);
   // The write hold, above WRITABLE: the walked tab's follows the Fetch hold (lifted for the moments after the person's
   // own press at a sign-in); beyond it (a tab the walk or a page opened, a worker), it never lifts for that. A tab that
   // is neither the walk's nor the person's writes nowhere while writes are held, its own site's pages included: an
@@ -158,6 +165,45 @@ function wanted() {
       { id: ELSEWHERE, priority: 3, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, requestMethods: WRITES, ...EVERY_KIND } },
       { id: POPUP_HOLD, priority: 3, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
     ] : []),
+  ];
+}
+
+/** What lets a write through to the exact origins the walk may write to. Never our own app's, whatever a walk was given (cross-model read). */
+const writableRules = (where = {}) => exactOrigins(walk.writable).filter((origin) => !isOwnPage(`${origin}/`, walk.agent)).slice(0, WRITABLE_MAX)
+  .map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { ...where, urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } }));
+
+/**
+ * On a free walk, once the person let it onto another site: that site only looks, so what it or a frame starts beyond
+ * the walked tab writes nowhere, nor does a tab that is neither the walk's nor the person's. In the walked tab, what it
+ * and its frames send goes to the walk's own sites alone, as the Fetch hold has it, which hears nothing of a frame in a
+ * process of its own once its page is left (measured on Chrome for Testing 160). The walk's own sites'
+ * workers stay theirs, one under a visited site included (a rule's domain takes in its subdomains): that visited site
+ * has a rule of its own, so what it leaves out never lets go of another visited site (Greptile on this PR).
+ */
+function visitedRules(block) {
+  const visited = hostsOf(onlyVisited());
+  if (visited.length === 0) return [];
+  const own = hostsOf(walk.writable);
+  const framed = (hosts) => hostsOf(hosts.map((host) => `http://${host}`)).filter((host) => !own.includes(host));
+  const under = (site) => own.filter((host) => host.endsWith(`.${site}`));
+  const startedBy = (sites, id, first, where) => {
+    const starters = [...new Set(sites)];
+    const above = starters.filter((site) => under(site).length > 0).slice(0, VISITED_MAX);
+    const plain = starters.filter((site) => !above.includes(site));
+    return [
+      ...(plain.length ? [{ id, priority: 1, action: block, condition: { ...where, requestMethods: WRITES, initiatorDomains: plain } }] : []),
+      ...above.map((site, n) => ({ id: first + n, priority: 1, action: block, condition: { ...where, requestMethods: WRITES, initiatorDomains: [site], excludedInitiatorDomains: under(site) } })),
+    ];
+  };
+  const looked = lookedFrames();
+  return [
+    ...startedBy([...visited, ...framed(frameHosts())], ELSEWHERE_OUT, VISITED_FIRST, { excludedTabIds: [walk.tabId, ...theirs], ...EVERY_KIND }),
+    // Not a host the first site shares, on another port or scheme: a rule can't tell the two apart.
+    ...startedBy([...visited.filter((host) => !own.includes(host)), ...framed(looked ?? [])], VISITED_TAB, VISITED_TAB_FIRST, { tabIds: [walk.tabId], ...NOT_TOP }),
+    // Such a frame can only be told by what it is not: every named site is left to the rules above.
+    ...(looked ? [{ id: VISITED_UNNAMED, priority: 1, action: block, condition: { tabIds: [walk.tabId], excludedInitiatorDomains: [...new Set([...own, ...visited, ...framed(frameHosts())])], requestMethods: WRITES, ...NOT_TOP } }] : []),
+    ...writableRules({ tabIds: [walk.tabId] }),
+    { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
   ];
 }
 
