@@ -12,7 +12,8 @@ const KNOWN_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]
 const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 // Full-value header secrets (do NOT stop at ';', so multi-pair Cookie / Set-Cookie / Authorization values are fully scrubbed).
 const HEADER_SECRET_RE = /\b(authorization|cookie|set-cookie)(["']?)\s*([:=])\s*("[^"]*"|'[^']*'|[^\r\n}\]]+)/gi;
-const LABELED_SECRET_RE = /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|cvv|cvc|otp|one[_-]?time[_-]?code|card[_-]?number|credit[_-]?card)(["']?)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
+// A typed value may itself be a label ("password"), which reads "(hidden)" by the time this runs.
+const LABELED_SECRET_RE = /(\(hidden\)[\w-]*|\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?id|cvv|cvc|otp|one[_-]?time[_-]?code|card[_-]?number|credit[_-]?card))(["']?)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
 const URL_IN_TEXT_RE = /https?:\/\/[^\s"'<>)\]]+/gi;
 const PROTO_REL_URL_RE = /(^|[\s"'(\[])(\/\/[^\s"'<>)\]]+)/g;
 const REL_URL_WITH_QF_RE = /(^|[\s"'(\[])(\/[^\s"'<>)\]]*[?#][^\s"'<>)\]]*)/g;
@@ -106,8 +107,7 @@ export function redactText(raw, maxLen = MAX_TEXT, secretValues = null) {
   text = text.replace(HEADER_SECRET_RE, `$1$2$3${REDACTED}`);
   text = text.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
   if (!text) return '';
-  // A typed value may itself be a label ("password"): once it is hidden, what it labels goes here.
-  if (secretValues) text = redactRemembered(text, secretValues).replace(/(\(hidden\)["']?\s*[:=]\s*["']?)[^\s"',;&}]+/g, `$1${REDACTED}`);
+  if (secretValues) text = redactRemembered(text, secretValues);
   text = text.replace(URL_IN_TEXT_RE, (match) => redactUrl(match, maxLen));
   text = text.replace(PROTO_REL_URL_RE, (_, pre, url) => `${pre}${redactUrl(url, maxLen)}`);
   text = text.replace(REL_URL_WITH_QF_RE, (_, pre, url) => `${pre}${redactUrl(url, maxLen)}`);
