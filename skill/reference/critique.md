@@ -6,7 +6,7 @@ Resolve one stable target, run two independent assessments, synthesize a design 
 
 - Both Assessment A (design review) and Assessment B (detector and browser evidence) are required. Native platforms run A alone (see Assessment Orchestration).
 - Whenever a sub-agent tool is exposed, Assessment A and Assessment B MUST run as two isolated sub-agents. Running inline when a sub-agent tool exists is a degraded run and is forbidden unless no sub-agent tool exists (or the user declined on harnesses that require permission).
-- Any degraded run MUST open its report with one italic plain-words line: `*Reviewed in one pass instead of two independent reviews, because <reason>.*` A silent degraded critique is a failed critique. Dual-agent and native runs print no such line.
+- Any degraded run MUST open its report with one italic plain-words line: `*Reviewed in one pass instead of two independent reviews, because <reason>.*` A silent degraded critique is a failed critique. Dual-agent and native runs print none.
 - The chat reply never shows finding IDs (`F3`), severity codes (`P1`), heuristic names or numbers, "Assessment A/B" or "DEGRADED"; those belong to the archive's **Reference block**.
 - Assessment A must complete before detector findings enter synthesis so deterministic findings never anchor design judgment.
 - Skipping `impeccable detect` fails the critique unless the platform is native or the detector is missing or crashes after a real attempt.
@@ -134,7 +134,7 @@ Where: <file:line, selector, crop path or measurement>.
 - **<Headline.>** <Fix, and where.>
 
 ### How different visitors fare
-- **<Role>** <the exact element that fails them on the primary action>.
+- **<Role>** <the exact element or interaction that fails them on the primary action>.
 
 ### Design health: <total> of <applicable max>, <rating>
 | | Score | What would raise it |
