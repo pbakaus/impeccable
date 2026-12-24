@@ -103,7 +103,7 @@ Codex final-answer note: `$impeccable critique` produces a full report artifact,
 
 #### Write it for a person
 
-**Every surviving finding from both assessments appears once**, none capped, bundled or dropped: P0 and P1 under **Fix first**, P2 under **Worth fixing**, P3 under **Polish**, so counts equal `p0_count + p1_count`, `p2_count`, `p3_count`. Say "the design review" and "the automated scan"; name people by role ("someone on a phone who gets interrupted"), never by the rubric's persona names, and findings by headline, never by ID, the health table included. Leave out target, viewport, method, slug and steps that went fine; mention a failed step only when it limits trust in a finding. Print this shape:
+**Every surviving finding from both assessments appears**, none capped or dropped; one fix in several places is one item naming each place: P0 and P1 under **Fix first**, P2 under **Worth fixing**, P3 under **Polish**, so counts equal `p0_count + p1_count`, `p2_count`, `p3_count`. Say "the design review" and "the automated scan"; name people by role ("someone on a phone who gets interrupted"), never by the rubric's persona names, and findings by headline, never by ID, the health table included. Leave out target, viewport, method, slug and steps that went fine; mention a failed step only when it limits trust in a finding. Print this shape:
 
 ```markdown
 ## <Page or product name>: design critique
@@ -171,7 +171,7 @@ Run Details covers only steps before the report, so stale save status is never a
 
 ### Deliver the Report
 
-Deliver the complete report in chat before running any persistence steps, because composing straight into a file without delivering in chat fails the command. Continue after persistence with the trend line and the closing offer.
+Deliver the complete report in chat before running any persistence steps, because a report written only to a file fails the command. Continue after persistence with the trend line and the closing offer.
 
 ### Since Last Run
 
@@ -202,7 +202,7 @@ Save the report to `.impeccable/critique/` so `{{command_prefix}}impeccable poli
 
 In the same message after the report and trend line, ask one question built from the findings, with 2 to 3 options. {{ask_instruction}} Name the work: "Want me to fix the four Fix first problems now?" with options such as those now, everything listed, or choosing which. Never ask generic audience questions, stack questions, or end on an open-ended prompt.
 
-Skipping is permitted only when the report has **fewer than 3 findings** or on a read-only or delegated run. Emit the offer or the literal line `Questions skipped: <reason>` naming the count or delegated run. A delegated run has no archive, so it prints the reference block, `#### All Findings` first, directly before its skip line.
+Skip only when the report has **fewer than 3 findings** or on a read-only or delegated run. Emit the offer or the literal line `Questions skipped: <reason>` naming the count or delegated run. A delegated run has no archive, so it prints the reference block, `#### All Findings` first, directly before its skip line.
 
 ### After the answer
 
