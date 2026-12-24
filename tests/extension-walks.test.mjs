@@ -1556,7 +1556,7 @@ describe('walk worker', () => {
       // Reverse cross-frame: secret field inside a same-origin iframe redacts its echo in the top frame on the first read,
       // even when the 64-entry walk secret store is already at capacity and evicts the oldest entry.
       clearSecrets();
-      const { rememberSecret, compileSecretMatcher } = await import('../extension/walks/redact.js');
+      const { rememberSecret, compileSecretMatcher, formatConsoleArgs } = await import('../extension/walks/redact.js');
       // Any letter case, outside ASCII too; three characters must stand alone.
       const uniMatcher = compileSecretMatcher(['hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc', 'My Pass&1']);
       assert.equal(uniMatcher.redact('İİİİİİİİ hunter22'), 'İİİİİİİİ (hidden)');
@@ -1564,6 +1564,13 @@ describe('walk worker', () => {
       assert.equal(uniMatcher.redact('CVV842 and order 18429'), 'CVV(number hidden) and order 18429');
       // An overlapping longer number before a code, wide gaps, and ß in capitals.
       assert.equal(compileSecretMatcher(['111', '719204', 'Straße9']).redact('1 111 / 719    204 / STRASSE9'), '1 (number hidden) / (number hidden) / (hidden)');
+      // Letter cases of another length, and a space the page put in; never letters read across two ordinary words.
+      assert.equal(compileSecretMatcher(['İstanbul9', 'STRAẞE7', 'hunter22', 'cats']).redact('i\u0307stanbul9 / strasse7 / hun\n  ter22 / the cat sat'), '(hidden) / (hidden) / (hidden) / the cat sat');
+      // A typed value that is itself a label still hides what it labels, and a long one can't stall the page.
+      assert.equal(formatConsoleArgs([{ type: 'string', value: 'password=other-secret' }], compileSecretMatcher(['password'])), '(hidden)=[redacted]');
+      const began = performance.now();
+      compileSecretMatcher(['a '.repeat(1023) + 'b']).redact('a'.repeat(2_000_000));
+      assert.ok(performance.now() - began < 5000, 'a long value with spaces stays quick on long text');
 
       // Typing 70 characters one by one into a field keeps 1 live entry (zero prefix spam, never evicts earlier secrets), and settles cleanly.
       rememberSecret(now.secretValues, 'earlySecret00');

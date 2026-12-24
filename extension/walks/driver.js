@@ -1850,24 +1850,43 @@ export function coverEchoes(on, forMs, needles) {
   }
 
   // The same rules as `compileSecretMatcher` in redact.js, repeated because this function runs inside the page.
+  // Text without its spaces (for a number, its hyphens too) and in one letter case, with where each character stood.
+  // Lower, upper, lower: letters whose other case is longer (\u00df and SS, \u0130) come out the same either way.
+  const squeeze = (text, drop) => {
+    const from = [], to = [], gaps = [];
+    let out = '', i = 0, gap = 0;
+    for (const c of text) {
+      if (drop.test(c)) gap += 1;
+      else {
+        const same = c.toLowerCase().toUpperCase().toLowerCase();
+        out += same;
+        for (let k = 0; k < same.length; k++) { from.push(i); to.push(i + c.length); gaps.push(gap); }
+      }
+      i += c.length;
+    }
+    return { out, from, to, gaps };
+  };
+  const SPACE = /\s/, SPACE_OR_HYPHEN = /[\s-]/;
   const known = [...vals].map((v) => {
     const digits = v.replace(/[\s-]/g, '');
     const number = digits.length >= 3 && digits.length <= 32 && /^\d+$/.test(digits);
-    const source = number ? [...digits].join('[\\s-]*') : [...v].map((c) => (c === ' ' ? '\\s*' : c.toUpperCase().length > c.length ? `(?:${c}|${c.toUpperCase()})` : c.replace(/[.*+?^${}()|[\]\\/]/, '\\$&'))).join('');
-    return { re: new RegExp(source, 'giu'), short: (number ? digits : v).length === 3, letter: number ? /\d/ : /[\p{L}\p{N}]/u };
+    return { find: number ? digits : squeeze(v, SPACE).out, number, short: (number ? digits : v).length === 3, spaced: SPACE.test(v), letter: number ? /\d/ : /[\p{L}\p{N}]/u };
   });
   const matchSpans = (text) => {
     const inWord = (i, letter) => i > 0 && i < text.length && letter.test(text[i - 1]) && letter.test(text[i]);
-    const out = [];
-    for (const { re, short, letter } of known) {
-      re.lastIndex = 0;
-      for (let m = re.exec(text); m; m = re.exec(text)) {
-        const start = m.index, end = start + m[0].length;
-        re.lastIndex = start + (text.codePointAt(start) > 0xffff ? 2 : 1);
-        if (!short || (!inWord(start, letter) && !inWord(end, letter))) out.push([start, end]);
+    const words = squeeze(text, SPACE), numbers = known.some((k) => k.number) ? squeeze(text, SPACE_OR_HYPHEN) : words;
+    const spans = [];
+    for (const { find, number, short, spaced, letter } of known) {
+      const { out, from, to, gaps } = number ? numbers : words;
+      for (let k = out.indexOf(find); k >= 0; k = out.indexOf(find, k + 1)) {
+        const last = k + find.length - 1, start = from[k], end = to[last];
+        // Three characters turn up inside ordinary words and longer numbers, and so do letters read across a space
+        // ("cat sat" holds "cats"), so these must stand alone.
+        const alone = short || (!number && !spaced && gaps[k] !== gaps[last]);
+        if (!alone || (!inWord(start, letter) && !inWord(end, letter))) spans.push([start, end]);
       }
     }
-    return out;
+    return spans;
   };
 
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK', 'OPTION', 'OPTGROUP']);

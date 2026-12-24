@@ -106,7 +106,8 @@ export function redactText(raw, maxLen = MAX_TEXT, secretValues = null) {
   text = text.replace(HEADER_SECRET_RE, `$1$2$3${REDACTED}`);
   text = text.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
   if (!text) return '';
-  if (secretValues) text = redactRemembered(text, secretValues);
+  // A typed value may itself be a label ("password"): once it is hidden, what it labels goes here.
+  if (secretValues) text = redactRemembered(text, secretValues).replace(/(\(hidden\)["']?\s*[:=]\s*["']?)[^\s"',;&}]+/g, `$1${REDACTED}`);
   text = text.replace(URL_IN_TEXT_RE, (match) => redactUrl(match, maxLen));
   text = text.replace(PROTO_REL_URL_RE, (_, pre, url) => `${pre}${redactUrl(url, maxLen)}`);
   text = text.replace(REL_URL_WITH_QF_RE, (_, pre, url) => `${pre}${redactUrl(url, maxLen)}`);
@@ -169,27 +170,42 @@ export function rememberSecret(store, raw) {
  * `coverEchoes` in driver.js carries the same rules, since it runs inside the page.
  */
 export function compileSecretMatcher(values) {
+  // Text without its spaces (for a number, its hyphens too) and in one letter case, with where each character stood.
+  // Lower, upper, lower: letters whose other case is longer (\u00df and SS, \u0130) come out the same either way.
+  const squeeze = (text, drop) => {
+    const from = [], to = [], gaps = [];
+    let out = '', i = 0, gap = 0;
+    for (const c of text) {
+      if (drop.test(c)) gap += 1;
+      else {
+        const same = c.toLowerCase().toUpperCase().toLowerCase();
+        out += same;
+        for (let k = 0; k < same.length; k++) { from.push(i); to.push(i + c.length); gaps.push(gap); }
+      }
+      i += c.length;
+    }
+    return { out, from, to, gaps };
+  };
+  const SPACE = /\s/, SPACE_OR_HYPHEN = /[\s-]/;
   const known = [...new Set([...(values ?? [])].map((v) => String(v ?? '').replace(/\s+/g, ' ').trim()))].filter((v) => v.length >= 3 && !MASK_ONLY_RE.test(v)).map((v) => {
     const digits = v.replace(/[\s-]/g, '');
     const number = digits.length >= 3 && digits.length <= 32 && /^\d+$/.test(digits);
-    // A space in the value may be missing where the page splits it across pieces of text; ß is SS in capitals.
-    const source = number ? [...digits].join('[\\s-]*') : [...v].map((c) => (c === ' ' ? '\\s*' : c.toUpperCase().length > c.length ? `(?:${c}|${c.toUpperCase()})` : c.replace(/[.*+?^${}()|[\]\\/]/, '\\$&'))).join('');
-    return { re: new RegExp(source, 'giu'), short: (number ? digits : v).length === 3, letter: number ? /\d/ : /[\p{L}\p{N}]/u, label: number ? '(number hidden)' : '(hidden)' };
+    return { find: number ? digits : squeeze(v, SPACE).out, number, short: (number ? digits : v).length === 3, spaced: SPACE.test(v), letter: number ? /\d/ : /[\p{L}\p{N}]/u };
   });
 
   const matchSpans = (text) => {
-    if (typeof text !== 'string' || !text) return [];
+    if (typeof text !== 'string' || !text || !known.length) return [];
     const inWord = (i, letter) => i > 0 && i < text.length && letter.test(text[i - 1]) && letter.test(text[i]);
+    const words = squeeze(text, SPACE), numbers = known.some((k) => k.number) ? squeeze(text, SPACE_OR_HYPHEN) : words;
     const spans = [];
-    for (const { re, short, letter, label } of known) {
-      re.lastIndex = 0;
-      for (let m = re.exec(text); m; m = re.exec(text)) {
-        const start = m.index, end = start + m[0].length;
-        // From the next character, not past the match: one that doesn't count may overlap one that does.
-        // A whole character, since a search from the middle of an emoji starts again at its beginning.
-        re.lastIndex = start + (text.codePointAt(start) > 0xffff ? 2 : 1);
-        // Three characters turn up inside ordinary words and longer numbers, so they must stand alone.
-        if (!short || (!inWord(start, letter) && !inWord(end, letter))) spans.push({ start, end, label });
+    for (const { find, number, short, spaced, letter } of known) {
+      const { out, from, to, gaps } = number ? numbers : words;
+      for (let k = out.indexOf(find); k >= 0; k = out.indexOf(find, k + 1)) {
+        const last = k + find.length - 1, start = from[k], end = to[last];
+        // Three characters turn up inside ordinary words and longer numbers, and so do letters read across a space
+        // ("cat sat" holds "cats"), so these must stand alone.
+        const alone = short || (!number && !spaced && gaps[k] !== gaps[last]);
+        if (!alone || (!inWord(start, letter) && !inWord(end, letter))) spans.push({ start, end, label: number ? '(number hidden)' : '(hidden)' });
       }
     }
     const merged = [];
