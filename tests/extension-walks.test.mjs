@@ -1568,6 +1568,7 @@ describe('walk worker', () => {
       assert.equal(compileSecretMatcher(['İstanbul9', 'STRAẞE7', 'hunter22', 'cats']).redact('i\u0307stanbul9 / strasse7 / hun\n  ter22 / the cat sat'), '(hidden) / (hidden) / (hidden) / the cat sat');
       // A typed value that is itself a label still hides what it labels, and a long one can't stall the page.
       assert.equal(formatConsoleArgs([{ type: 'string', value: 'password="alpha beta" api_key=other-key' }], compileSecretMatcher(['password', 'api'])), '(hidden)=[redacted] (hidden)_key=[redacted]');
+      assert.doesNotMatch(formatConsoleArgs([{ type: 'string', value: 'debug: password: madeup' }], compileSecretMatcher(['debug'])), /madeup/);
       assert.equal(formatConsoleArgs([{ type: 'string', value: `key ${['sk', 'proj', 'madeupmadeupmadeup'].join('-')}` }], compileSecretMatcher(['s k'])), 'key [redacted]');
       assert.equal(formatConsoleArgs([{ type: 'string', value: 's k / sk' }], compileSecretMatcher(['s k'])), '(hidden) / sk');
       assert.equal(formatConsoleArgs([{ type: 'string', value: `https://ex.test/?a=${'ghp'}_madeupmadeup&b=madeup` }], compileSecretMatcher(['zebra'])), 'https://ex.test/');
