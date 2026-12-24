@@ -107,14 +107,15 @@ export function redactText(raw, maxLen = MAX_TEXT, secretValues = null) {
   text = text.replace(HEADER_SECRET_RE, `$1$2$3${REDACTED}`);
   text = text.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
   if (!text) return '';
+  // Keys first: a short typed value may be part of one, and would hide the start that gives it away.
+  text = text.replace(JWT_RE, REDACTED);
+  text = text.replace(KNOWN_TOKEN_RE, REDACTED);
   if (secretValues) text = redactRemembered(text, secretValues);
   text = text.replace(URL_IN_TEXT_RE, (match) => redactUrl(match, maxLen));
   text = text.replace(PROTO_REL_URL_RE, (_, pre, url) => `${pre}${redactUrl(url, maxLen)}`);
   text = text.replace(REL_URL_WITH_QF_RE, (_, pre, url) => `${pre}${redactUrl(url, maxLen)}`);
   text = text.replace(BARE_QF_RE, (_, pre, qf) => (qf.includes('=') || /[A-Za-z0-9_-]{8,}/.test(qf) ? `${pre}${REDACTED}` : `${pre}${qf}`));
   text = text.replace(AUTH_SCHEME_RE, `$1 ${REDACTED}`);
-  text = text.replace(JWT_RE, REDACTED);
-  text = text.replace(KNOWN_TOKEN_RE, REDACTED);
   text = text.replace(LABELED_SECRET_RE, `$1$2$3${REDACTED}`);
   text = redactCards(text);
   if (secretValues) text = redactRemembered(text, secretValues);

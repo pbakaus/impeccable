@@ -1568,6 +1568,7 @@ describe('walk worker', () => {
       assert.equal(compileSecretMatcher(['İstanbul9', 'STRAẞE7', 'hunter22', 'cats']).redact('i\u0307stanbul9 / strasse7 / hun\n  ter22 / the cat sat'), '(hidden) / (hidden) / (hidden) / the cat sat');
       // A typed value that is itself a label still hides what it labels, and a long one can't stall the page.
       assert.equal(formatConsoleArgs([{ type: 'string', value: 'password="alpha beta" api_key=other-key' }], compileSecretMatcher(['password', 'api'])), '(hidden)=[redacted] (hidden)_key=[redacted]');
+      assert.equal(formatConsoleArgs([{ type: 'string', value: `key ${['sk', 'proj', 'madeupmadeupmadeup'].join('-')}` }], compileSecretMatcher(['s k'])), 'key [redacted]');
       const began = performance.now();
       compileSecretMatcher(['a '.repeat(1023) + 'b']).redact('a'.repeat(2_000_000));
       assert.ok(performance.now() - began < 5000, 'a long value with spaces stays quick on long text');
