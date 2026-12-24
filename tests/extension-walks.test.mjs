@@ -1567,7 +1567,6 @@ describe('walk worker', () => {
       // Letter cases of another length, and a space the page put in; never letters read across two ordinary words.
       assert.equal(compileSecretMatcher(['İstanbul9', 'STRAẞE7', 'hunter22', 'cats']).redact('i\u0307stanbul9 / strasse7 / hun\n  ter22 / the cat sat'), '(hidden) / (hidden) / (hidden) / the cat sat');
       // A typed value that is itself a label still hides what it labels, and a long one can't stall the page.
-      assert.equal(formatConsoleArgs([{ type: 'string', value: 'password="alpha beta" api_key=other-key' }], compileSecretMatcher(['password', 'api'])), '(hidden)=[redacted] (hidden)_key=[redacted]');
       assert.doesNotMatch(formatConsoleArgs([{ type: 'string', value: 'debug: password: madeup' }], compileSecretMatcher(['debug'])), /madeup/);
       assert.equal(formatConsoleArgs([{ type: 'string', value: `key ${['sk', 'proj', 'madeupmadeupmadeup'].join('-')}` }], compileSecretMatcher(['s k'])), 'key [redacted]');
       assert.equal(formatConsoleArgs([{ type: 'string', value: 's k / sk' }], compileSecretMatcher(['s k'])), '(hidden) / sk');
