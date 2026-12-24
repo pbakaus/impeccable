@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>low-contrast reads stylesheets in document order</title>
+<!--
+  A browser cascades a page's <style> elements and linked stylesheets in the
+  order the document lists them, so a <style> after a <link> wins their ties.
+  Each paragraph below gets one color from low-contrast-sheet-order.css and
+  another from a later <style>. Read with every <style> first, each would take
+  the linked sheet's color, so the four on the left would pass and the four on
+  the right would be reported. The browser engine reads the computed color, so
+  both engines flag the same four.
+-->
+<link rel="stylesheet" href="low-contrast-sheet-order.css">
+<style>
+  body { font-family: system-ui, sans-serif; font-size: 16px; color: #1a1a1a; background: #fff; margin: 24px; }
+  .col { display: inline-block; width: 440px; vertical-align: top; }
+  h2 { font-size: 20px; margin: 0 0 16px; }
+  p { margin: 0 0 16px; line-height: 1.5; }
+
+  .lead-fail { color: #c4c4c4; }
+  .lead-pass { color: #1f2937; }
+  .badge-fail { color: #c8c8c8 !important; }
+  .badge-pass { color: #1f2937 !important; }
+  :root { --fail-ink: #cecece; --pass-ink: #1f2937; }
+</style>
+</head>
+<body>
+
+<div class="col" id="fails">
+  <h2>Fails</h2>
+
+  <!-- the page's class over the linked sheet's: #c4c4c4 -->
+  <p class="lead-fail">Three agents at forty dollars a seat, with the report cited line by line.</p>
+
+  <!-- the page's !important over the linked sheet's: #c8c8c8 -->
+  <p class="badge-fail">Two reviewers and one owner for each change, with the audit trail kept.</p>
+
+  <!-- the page's custom property over the linked sheet's: #cecece -->
+  <p class="var-fail">Read receipts and delivery notes stay on the page for thirty days.</p>
+
+  <!-- a <style> in the body over the linked sheet: #d0d0d0 -->
+  <p class="foot-fail">The weekly summary reaches the account owner on Monday morning.</p>
+</div>
+
+<div class="col" id="passes">
+  <h2>Passes</h2>
+
+  <!-- the page's class over the linked sheet's -->
+  <p class="lead-pass">Three agents at forty dollars a seat, with the report cited line by line.</p>
+
+  <!-- the page's !important over the linked sheet's -->
+  <p class="badge-pass">Two reviewers and one owner for each change, with the audit trail kept.</p>
+
+  <!-- the page's custom property over the linked sheet's -->
+  <p class="var-pass">Read receipts and delivery notes stay on the page for thirty days.</p>
+
+  <!-- a <style> in the body over the linked sheet -->
+  <p class="foot-pass">The weekly summary reaches the account owner on Monday morning.</p>
+</div>
+
+<style>
+  .foot-fail { color: #d0d0d0; }
+  .foot-pass { color: #1f2937; }
+</style>
+
+</body>
+</html>

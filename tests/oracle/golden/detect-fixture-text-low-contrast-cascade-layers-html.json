@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "\n<REPO>/tests/fixtures/antipatterns/low-contrast-cascade-layers.html\n  line 62: [low-contrast] 1.7:1 (need 4.5:1) — text #c4c4c4 on #ffffff\n    → Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.\n  line 65: [low-contrast] 1.7:1 (need 4.5:1) — text #c8c8c8 on #ffffff\n    → Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.\n  line 68: [low-contrast] 1.6:1 (need 4.5:1) — text #cecece on #ffffff\n    → Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.\n  line 71: [low-contrast] 1.5:1 (need 4.5:1) — text #d0d0d0 on #ffffff\n    → Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.\n  line 74: [low-contrast] 1.6:1 (need 4.5:1) — text #cccccc on #ffffff\n    → Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.\n\n5 anti-patterns found.\n",
+  "exit": 2,
+  "signal": null,
+  "files": {}
+}

@@ -174,6 +174,7 @@ fn meta_from(j: &Js) -> Option<DeclMeta> {
     Some(DeclMeta {
         important: truthy(get(j, "important")),
         inline: truthy(get(j, "inline")),
+        layer: 0,
         specificity: [s(0), s(1), s(2)],
         order: get(j, "order").map(to_number).unwrap_or(f64::NAN) as i64,
     })

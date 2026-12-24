@@ -62,6 +62,9 @@
 //!   style rule's block (`a { &:hover {...} }`) are not collected: the JS
 //!   only walks top-level and at-rule-nested `Rule` nodes and only reads
 //!   `Declaration` children.
+//! - **Layer order (a deliberate divergence).** The JS read through `@layer`
+//!   as if the block were not there. Each rule now carries the rank of its
+//!   layer ([`LayerOrder`]), which the cascade sorts by before specificity.
 //! - **Empty / whitespace-only stylesheets, CDO/CDC (`<!--` `-->`), and
 //!   `/*! */` comments** contribute nothing.
 //! - Selectors are split on top-level commas of the *generated* prelude
@@ -79,6 +82,7 @@ use super::shorthand::{
     background_longhands, expand_static_box_values, expand_static_declaration, Expanded,
 };
 use super::values::split_css_tokens;
+use cssparser::{ParseError, Parser, ParserInput, Token};
 use impeccable_common::jsp;
 use impeccable_core::js;
 use indexmap::IndexMap;
@@ -88,10 +92,12 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 /// The cascade metadata carried by a specified declaration
-/// (`{ important, specificity, order, inline }`).
+/// (`{ important, specificity, order, inline }`, plus the rank of its
+/// cascade layer, see [`LayerOrder`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclMeta {
     pub important: bool,
+    pub layer: usize,
     pub specificity: [u32; 3],
     pub order: i64,
     pub inline: bool,
@@ -122,6 +128,10 @@ pub fn compare_static_priority(a: Option<&DeclMeta>, b: &DeclMeta) -> bool {
     }
     if b.inline != a.inline {
         return b.inline;
+    }
+    // The later layer wins, or the earlier one between `!important`s.
+    if b.layer != a.layer {
+        return (b.layer > a.layer) != b.important;
     }
     for i in 0..3 {
         if b.specificity[i] != a.specificity[i] {
@@ -615,12 +625,119 @@ pub struct RuleDecl {
 pub struct CssRule {
     pub selector: String,
     pub declarations: Vec<RuleDecl>,
+    /// The rank of the rule's cascade layer, highest for unlayered rules
+    /// (see [`LayerOrder`]).
+    pub layer: usize,
     pub specificity: [u32; 3],
     pub order: i64,
     pub is_hover: bool,
     /// The state-stripped selector for :hover rules (`None` when the rule
     /// is not a hover rule or the stripped selector is unusable).
     pub match_selector: Option<String>,
+}
+
+/// The cascade layers a page declares, ordered by the first mention of each
+/// name across all its sheets. Layer 0 stands for the unlayered rules, and
+/// every other layer sits under its parent.
+#[derive(Debug)]
+pub struct LayerOrder {
+    children: Vec<Vec<usize>>,
+    named: HashMap<(usize, String), usize>,
+}
+
+impl Default for LayerOrder {
+    fn default() -> Self {
+        LayerOrder {
+            children: vec![Vec::new()],
+            named: HashMap::new(),
+        }
+    }
+}
+
+impl LayerOrder {
+    /// Adds the layers an `@layer` prelude names under `parent` and returns
+    /// the last one, or `None` for a prelude a browser drops the rule over. A
+    /// block names one layer at most; without a name it opens an anonymous one.
+    fn declare(&mut self, parent: usize, prelude: Option<&Node>, block: bool) -> Option<usize> {
+        let names = match prelude {
+            Some(Node::Raw { value }) => layer_names(value)?,
+            _ => Vec::new(),
+        };
+        if block && names.len() > 1 {
+            return None;
+        }
+        let mut last = None;
+        for name in names {
+            let mut layer = parent;
+            for part in name {
+                let key = (layer, part);
+                layer = match self.named.get(&key) {
+                    Some(&known) => known,
+                    None => {
+                        let new = self.add(layer);
+                        self.named.insert(key, new);
+                        new
+                    }
+                };
+            }
+            last = Some(layer);
+        }
+        Some(last.unwrap_or_else(|| self.add(parent)))
+    }
+
+    fn add(&mut self, parent: usize) -> usize {
+        let layer = self.children.len();
+        self.children.push(Vec::new());
+        self.children[parent].push(layer);
+        layer
+    }
+
+    /// Turns the layer each rule was collected in into that layer's rank,
+    /// weakest first. A layer's own rules outrank its sublayers, so the
+    /// unlayered rules come last. Walked from the strongest down, without
+    /// recursion: `@layer a.a.a...` nests as deep as the file likes.
+    pub fn rank(&self, rules: &mut [CssRule]) {
+        let mut ranks = vec![0; self.children.len()];
+        let mut above = ranks.len();
+        let mut stack = vec![0];
+        while let Some(layer) = stack.pop() {
+            above -= 1;
+            ranks[layer] = above;
+            stack.extend(&self.children[layer]);
+        }
+        for rule in rules {
+            rule.layer = ranks[rule.layer];
+        }
+    }
+}
+
+/// The names in an `@layer` prelude, each split at its dots (`a, b.c`), or
+/// `None` when one of them is malformed.
+fn layer_names(prelude: &str) -> Option<Vec<Vec<String>>> {
+    let mut input = ParserInput::new(prelude);
+    let mut input = Parser::new(&mut input);
+    if input.is_exhausted() {
+        return Some(Vec::new());
+    }
+    input.parse_comma_separated(layer_name).ok()
+}
+
+/// One dotted name. No space may stand around its dots.
+fn layer_name<'i>(input: &mut Parser<'i, '_>) -> Result<Vec<String>, ParseError<'i, ()>> {
+    let mut parts = vec![input.expect_ident()?.to_string()];
+    while input
+        .try_parse(|i| match i.next_including_whitespace() {
+            Ok(Token::Delim('.')) => Ok(()),
+            _ => Err(()),
+        })
+        .is_ok()
+    {
+        match input.next_including_whitespace()? {
+            Token::Ident(part) => parts.push(part.to_string()),
+            _ => return Err(input.new_custom_error(())),
+        }
+    }
+    Ok(parts)
 }
 
 static HOVER_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i):hover(?-u:\b)").expect("HOVER_RE"));
@@ -671,17 +788,24 @@ fn star_empty_compounds(s: &str) -> String {
 
 /// JS: css-cascade.mjs#collectStaticCssRules(cssText, csstree)
 pub fn collect_static_css_rules(css_text: &str) -> Vec<CssRule> {
-    collect_static_css_rules_from(css_text, 0, None)
+    let mut layers = LayerOrder::default();
+    let mut rules = collect_static_css_rules_from(css_text, 0, None, &mut layers);
+    layers.rank(&mut rules);
+    rules
 }
 
 /// `collect_static_css_rules` for one stretch of a page's CSS: `order_start`
 /// continues the cascade order of the stretches before it, and `url_base`,
 /// set for a stylesheet linked from another directory, resolves that sheet's
-/// relative `url()`s against the sheet (see [`UrlBase`]).
+/// relative `url()`s against the sheet (see [`UrlBase`]). `layers` is shared
+/// by the stretches of one page; the rules leave here with the layer they sit
+/// in, and the caller ranks them once every stretch is read
+/// ([`LayerOrder::rank`]).
 pub fn collect_static_css_rules_from(
     css_text: &str,
     order_start: i64,
     url_base: Option<&UrlBase>,
+    layers: &mut LayerOrder,
 ) -> Vec<CssRule> {
     let mut rules: Vec<CssRule> = Vec::new();
     let ast = match csstree::parse_stylesheet(css_text) {
@@ -692,7 +816,7 @@ pub fn collect_static_css_rules_from(
     let Node::StyleSheet { children } = &ast else {
         return rules;
     };
-    walk_list(children, &[], &mut rules, &mut order, url_base);
+    walk_list(children, &[], &mut rules, &mut order, url_base, layers);
     rules
 }
 
@@ -1202,6 +1326,7 @@ fn resolve_nested_selectors(
 
 fn emit_rules_for_selectors(
     selectors: &[ResolvedSelector],
+    layer: usize,
     declarations: Vec<RuleDecl>,
     rules: &mut Vec<CssRule>,
     order: &mut i64,
@@ -1234,6 +1359,7 @@ fn emit_rules_for_selectors(
         rules.push(CssRule {
             selector: selector.clone(),
             declarations: declarations.clone(),
+            layer,
             specificity,
             order: *order,
             is_hover,
@@ -1265,18 +1391,21 @@ fn walk_list(
     rules: &mut Vec<CssRule>,
     order: &mut i64,
     url_base: Option<&UrlBase>,
+    layers: &mut LayerOrder,
 ) {
-    walk_list_nested(list, at_rule_stack, &[], rules, order, url_base, 0);
+    walk_list_nested(list, at_rule_stack, 0, &[], rules, order, url_base, layers, 0);
 }
 
 fn walk_style_children(
     children: &[Node],
     at_rule_stack: &[String],
+    layer: usize,
     selectors: &[ResolvedSelector],
     emit_if_empty: bool,
     rules: &mut Vec<CssRule>,
     order: &mut i64,
     url_base: Option<&UrlBase>,
+    layers: &mut LayerOrder,
     depth: usize,
 ) {
     if depth >= MAX_NESTING_DEPTH {
@@ -1293,16 +1422,18 @@ fn walk_style_children(
             } => push_declaration(&mut pending, important, property, value, url_base),
             Node::Rule { .. } | Node::Atrule { .. } => {
                 if !pending.is_empty() {
-                    emit_rules_for_selectors(selectors, std::mem::take(&mut pending), rules, order);
+                    emit_rules_for_selectors(selectors, layer, std::mem::take(&mut pending), rules, order);
                 }
                 saw_nested = true;
                 walk_list_nested(
                     std::slice::from_ref(child),
                     at_rule_stack,
+                    layer,
                     selectors,
                     rules,
                     order,
                     url_base,
+                    layers,
                     depth + 1,
                 );
             }
@@ -1310,17 +1441,19 @@ fn walk_style_children(
         }
     }
     if !pending.is_empty() || (emit_if_empty && !saw_nested) {
-        emit_rules_for_selectors(selectors, pending, rules, order);
+        emit_rules_for_selectors(selectors, layer, pending, rules, order);
     }
 }
 
 fn walk_list_nested(
     list: &[Node],
     at_rule_stack: &[String],
+    layer: usize,
     parent_selectors: &[ResolvedSelector],
     rules: &mut Vec<CssRule>,
     order: &mut i64,
     url_base: Option<&UrlBase>,
+    layers: &mut LayerOrder,
     depth: usize,
 ) {
     if depth >= MAX_NESTING_DEPTH {
@@ -1345,23 +1478,44 @@ fn walk_list_nested(
                     walk_style_children(
                         children,
                         at_rule_stack,
+                        layer,
                         &own_selectors,
                         parent_selectors.is_empty(),
                         rules,
                         order,
                         url_base,
+                        layers,
                         depth,
                     );
                 } else if parent_selectors.is_empty() {
-                    emit_rules_for_selectors(&own_selectors, Vec::new(), rules, order);
+                    emit_rules_for_selectors(&own_selectors, layer, Vec::new(), rules, order);
+                }
+            }
+            // `@layer a, b;` sets the order at the top level; inside a style
+            // rule it is invalid.
+            Node::Atrule {
+                name,
+                prelude,
+                block: None,
+            } => {
+                if parent_selectors.is_empty() && js::to_lower_case(name) == "layer" {
+                    layers.declare(layer, prelude.as_deref(), false);
                 }
             }
             Node::Atrule {
                 name,
+                prelude,
                 block: Some(block),
-                ..
             } => {
                 let lower = js::to_lower_case(name);
+                let layer = if lower == "layer" {
+                    match layers.declare(layer, prelude.as_deref(), true) {
+                        Some(layer) => layer,
+                        None => continue,
+                    }
+                } else {
+                    layer
+                };
                 if lower == "media" || lower == "supports" || lower == "layer" {
                     if let Node::Block { children } = &**block {
                         let mut stack: Vec<String> = at_rule_stack.to_vec();
@@ -1370,21 +1524,25 @@ fn walk_list_nested(
                             walk_list_nested(
                                 children,
                                 &stack,
+                                layer,
                                 &[],
                                 rules,
                                 order,
                                 url_base,
+                                layers,
                                 depth + 1,
                             );
                         } else {
                             walk_style_children(
                                 children,
                                 &stack,
+                                layer,
                                 parent_selectors,
                                 false,
                                 rules,
                                 order,
                                 url_base,
+                                layers,
                                 depth + 1,
                             );
                         }

@@ -1,0 +1,11 @@
+/* The site's sheet. low-contrast-sheet-order.html links it before its own
+   <style> elements, which set each of these again at the same specificity. */
+.lead-fail { color: #1f2937; }
+.lead-pass { color: #b8b8b8; }
+.badge-fail { color: #1f2937 !important; }
+.badge-pass { color: #bababa !important; }
+:root { --fail-ink: #1f2937; --pass-ink: #bcbcbc; }
+.var-fail { color: var(--fail-ink); }
+.var-pass { color: var(--pass-ink); }
+.foot-fail { color: #1f2937; }
+.foot-pass { color: #bebebe; }

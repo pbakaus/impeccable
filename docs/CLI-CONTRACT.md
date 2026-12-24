@@ -53,7 +53,14 @@ valid values do not match; `none` and `no-preference` are false in boolean form.
 Dimensions support min/max, equality, and range syntax in px or initial-font
 em/rem (16px). Unsupported features, units, functions, and malformed conditions
 are excluded, including when negated. Use a rendered scan at the desired viewport
-for other environments. Existing `@supports` and `@layer` behavior is unchanged.
+for other environments. Existing `@supports` behavior is unchanged.
+
+Cascade layers sort before specificity in a static HTML scan, as they do in a
+browser: a later layer beats an earlier one, unlayered rules beat every layer,
+a layer's own rules beat its sublayers, and `!important` turns all three around.
+Names are ordered by their first mention across the page's sheets. A name that
+appears only in `@import ... layer(x)` or inside `@container` does not set the
+order, and `revert-layer` does not bring back a lower layer's value.
 
 For local linked stylesheets, literal assignments to `this.media` or `media`
 in `onload` supply the media value after loading. The last assignment wins,
