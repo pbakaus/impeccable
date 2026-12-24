@@ -1424,6 +1424,8 @@ fn login_help_never_offers_to_connect_loop() {
 /// The taste block before REN-2056, which the first write folds into the one block.
 const TASTE_START: &str = "<!-- impeccable:taste -->";
 const TASTE_END: &str = "<!-- /impeccable:taste -->";
+/// What the old taste block held: only a block holding nothing else is Impeccable's to fold in.
+const OLD_TASTE_BODY: &str = "Impeccable Taste: before design or UI work, call the impeccable MCP's taste.get once per task (pass since: the rev it last returned, only while those rules are still in your context) and follow its rules; say \"Applied your taste: <rule>\" when one shaped a choice. When the person makes or corrects a design call, record it with taste.note and the lasting rule.";
 /// The one Impeccable block (REN-2056) and the taste switch's line in it.
 const START: &str = "<!-- impeccable start -->";
 const END: &str = "<!-- impeccable end -->";
@@ -1486,7 +1488,7 @@ fn an_older_taste_block_is_replaced_where_it_stands() {
     let codex_md = b.home().join(".codex/AGENTS.md");
     fs::write(
         &codex_md,
-        format!("top\n{TASTE_START}\nold wording\n{TASTE_END}\nbottom\n"),
+        format!("top\n{TASTE_START}\n{OLD_TASTE_BODY}\n{TASTE_END}\nbottom\n"),
     )
     .unwrap();
     // No flag and no terminal: an existing block in Codex is brought up to date in place.
@@ -1494,7 +1496,7 @@ fn an_older_taste_block_is_replaced_where_it_stands() {
     assert!(out.status.success(), "{}", text(&out));
     let t = read(&codex_md);
     assert_eq!(taste_blocks(&codex_md), 1, "{t}");
-    assert!(!t.contains("old wording"), "{t}");
+    assert!(!t.contains(OLD_TASTE_BODY), "{t}");
     assert!(!t.contains(TASTE_START), "{t}");
     assert!(t.starts_with(&format!("top\n{START}\n{TASTE_LINE}")) && t.contains(&format!("{INSTRUCTION}\n{END}\nbottom")), "{t}");
     assert!(t.contains(&format!("{END}\nbottom\n")), "{t}");
@@ -1502,7 +1504,7 @@ fn an_older_taste_block_is_replaced_where_it_stands() {
     let claude_md = b.home().join(".claude/CLAUDE.md");
     fs::write(
         &claude_md,
-        format!("top\n{TASTE_START}\nold wording\n{TASTE_END}\nbottom\n"),
+        format!("top\n{TASTE_START}\n{OLD_TASTE_BODY}\n{TASTE_END}\nbottom\n"),
     )
     .unwrap();
     let out = b.run(&["loop", "connect", "--agent", "claude"]);
@@ -1822,12 +1824,12 @@ fn json_reports_nothing_for_a_block_already_up_to_date() {
     let b = Box::new("taste-json-updated");
     b.install_loop();
     let codex_md = b.home().join(".codex/AGENTS.md");
-    fs::write(&codex_md, format!("{TASTE_START}\nold wording\n{TASTE_END}\n")).unwrap();
+    fs::write(&codex_md, format!("{TASTE_START}\n{OLD_TASTE_BODY}\n{TASTE_END}\n")).unwrap();
     let out = b.run(&["loop", "connect", "--agent", "codex", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(v.get("taste").is_none(), "{v}");
     let t = read(&codex_md);
-    assert!(!t.contains("old wording") && taste_blocks(&codex_md) == 1, "{t}");
+    assert!(!t.contains(OLD_TASTE_BODY) && taste_blocks(&codex_md) == 1, "{t}");
     let out = b.run(&["loop", "connect", "--agent", "codex", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(v.get("taste").is_none(), "{v}");

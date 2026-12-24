@@ -2927,7 +2927,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   A line the engine doesn't know is kept, after the known ones. When no switch is
   left on, the block goes. The pre-REN-2056 taste block (`<!-- impeccable:taste -->`
   to `<!-- /impeccable:taste -->`) reads as the taste switch being on and is replaced
-  by the Impeccable block where it stood on the first write. **Taste:** after a connect (text, `--agent`, `--json`, the one after
+  by the Impeccable block where it stood on the first write, and taken out when taste
+  goes, only while it holds nothing but a taste line in a wording the engine knows. A
+  block the person edited (a line of their own added, or the line reworded) is theirs:
+  it does not read as the taste switch, and no write or cleanup changes it. **Taste:** after a connect (text, `--agent`, `--json`, the one after
   `loop install`, or a yes to login's offer), each agent the engine now holds a
   committed installation for is offered the taste line, telling the agent to call the
   MCP's `taste.get` with the task focus (web, slides or motion), or `impeccable taste --focus <kind>` without MCP, once per task; retain its rev for `since` while the rules stay in context, and record choices or corrections with `taste.note` or `impeccable taste note`. It never

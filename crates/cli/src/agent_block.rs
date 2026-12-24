@@ -12,7 +12,8 @@ pub(crate) const MDC_HEADER: &str = "---\nalwaysApply: true\n---\n";
 
 pub(crate) const START: &str = "<!-- impeccable start -->";
 pub(crate) const END: &str = "<!-- impeccable end -->";
-/// The taste block before REN-2056: read as the taste switch, removed on the next write.
+/// The taste block from before the one block: read as the taste switch, removed on the next write, while it
+/// holds nothing but its taste line ([`old_taste`]).
 const OLD_TASTE: (&str, &str) = ("<!-- impeccable:taste -->", "<!-- /impeccable:taste -->");
 
 /// Ask through Loop rather than in a terminal.
@@ -128,6 +129,19 @@ fn span(text: &str, start: &str, end: &str) -> Result<Option<(usize, usize)>> {
     Ok(Some((a, e + end.len())))
 }
 
+/// Where the taste block from before the one block sits, when it holds only what Impeccable wrote there
+/// (its taste line, in any wording [`switch_of`] knows). A block the person edited is theirs: it is
+/// not read as the taste switch, folded into the one block or taken out. Broken markers are an
+/// error, as for the one block.
+fn old_taste(text: &str) -> Result<Option<(usize, usize)>> {
+    let Some((a, b)) = span(text, OLD_TASTE.0, OLD_TASTE.1)? else { return Ok(None) };
+    let ours = text[a + OLD_TASTE.0.len()..b - OLD_TASTE.1.len()]
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .all(|l| l.trim().is_empty() || switch_of(l) == Some("taste"));
+    Ok(ours.then_some((a, b)))
+}
+
 /// The lines between the block's markers that aren't a switch's: kept as they are,
 /// after the switches' lines, so a newer engine's switch survives an older one's write.
 fn other_lines(text: &str) -> Result<Vec<String>> {
@@ -152,7 +166,7 @@ pub(crate) fn switches(text: &str) -> Result<Vec<&'static str>> {
             }
         }
     }
-    if span(text, OLD_TASTE.0, OLD_TASTE.1)?.is_some() && !on.contains(&"taste") {
+    if old_taste(text)?.is_some() && !on.contains(&"taste") {
         on.push("taste");
     }
     Ok(on)
@@ -222,11 +236,14 @@ fn with_switches_inner(text: &str, on: &[&str], harness: Option<&str>, preserve_
     let block = format!("{START}{nl}{}{nl}{END}", lines.join(nl));
     // The old taste block becomes the new block where it stands, unless a new block is
     // already there, which then takes its place.
-    let (old, new) = (span(text, OLD_TASTE.0, OLD_TASTE.1)?, span(text, START, END)?);
+    let (old, new) = (old_taste(text)?, span(text, START, END)?);
     if let (Some((a, b)), None, false) = (old, new, lines.is_empty()) {
         return Ok(format!("{}{block}{}", &text[..a], &text[b..]));
     }
-    let mut out = remove(text, OLD_TASTE.0, OLD_TASTE.1)?.unwrap_or_else(|| text.to_string());
+    let mut out = match old {
+        Some(_) => remove(text, OLD_TASTE.0, OLD_TASTE.1)?.unwrap_or_else(|| text.to_string()),
+        None => text.to_string(),
+    };
     if lines.is_empty() {
         return Ok(remove(&out, START, END)?.unwrap_or(out));
     }
@@ -353,7 +370,7 @@ pub(crate) fn drop_switches(path: &Path, ids: &[&str]) -> Result<bool> {
         let original = before.clone();
         // The taste block from before the single Impeccable block: it goes whole when taste goes.
         if ids.contains(&"taste") {
-            if let Some((a, b)) = span(&before, OLD_TASTE.0, OLD_TASTE.1)? {
+            if let Some((a, b)) = old_taste(&before)? {
                 before = cut(&before, a, b);
             }
         }
@@ -801,16 +818,36 @@ mod tests {
     fn the_old_taste_block_is_read_as_on_and_folded_in() {
         // Catches (REN-2056): a machine with the pre-REN-2056 taste block losing its taste,
         // or keeping both blocks, on the first write of the single block.
-        let old = format!("mine\n\n{}\nold wording\n{}\n", OLD_TASTE.0, OLD_TASTE.1);
+        let wording = super::ALIASES.iter().find(|(id, _)| *id == "taste").unwrap().1;
+        let old = format!("mine\n\n{}\n{wording}\n{}\n", OLD_TASTE.0, OLD_TASTE.1);
         assert_eq!(switches(&old).unwrap(), vec!["taste"]);
         let mut on = switches(&old).unwrap();
         on.push("loop");
         let new = with_switches(&old, &on).unwrap();
         assert_eq!(new, format!("mine\n\n{START}\n{TASTE}\n{LOOP}\n{END}\n"));
         // Where it stands, between the person's own lines.
-        let mid = format!("top\n{}\nold\n{}\nbottom\n", OLD_TASTE.0, OLD_TASTE.1);
+        let mid = format!("top\n{}\n{wording}\n{}\nbottom\n", OLD_TASTE.0, OLD_TASTE.1);
         assert_eq!(with_switches(&mid, &["taste"]).unwrap(), format!("top\n{START}\n{TASTE}\n{END}\nbottom\n"));
         assert!(!new.contains(OLD_TASTE.0));
+    }
+
+    #[test]
+    fn an_edited_old_taste_block_is_the_persons() {
+        // Catches: cleanup going by marker alone, so a person's own rule written inside the old
+        // taste block (or a block they reworded) is folded away or deleted with taste.
+        let wording = super::ALIASES.iter().find(|(id, _)| *id == "taste").unwrap().1;
+        let edited = format!("top\n{}\n{wording}\nAlways use my brand red.\n{}\nbottom\n", OLD_TASTE.0, OLD_TASTE.1);
+        assert_eq!(switches(&edited).unwrap(), Vec::<&str>::new(), "not read as the taste switch");
+        let written = with_switches(&edited, &["loop"]).unwrap();
+        assert_eq!(written, format!("{edited}\n{START}\n{LOOP}\n{END}\n"), "left where it stands");
+        assert_eq!(with_switches(&written, &[]).unwrap(), edited);
+        let dir = std::env::temp_dir().join(format!("old-taste-edited-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("AGENTS.md");
+        std::fs::write(&file, &edited).unwrap();
+        assert!(!super::drop_switches(&file, &["taste"]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
