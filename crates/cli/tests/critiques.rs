@@ -1469,3 +1469,44 @@ fn a_saved_audit_says_audits_stay_on_this_computer() {
     assert_eq!(said(&write(&env, root)), "");
     assert_eq!(fake.hits("/cli/v1/critiques"), 0);
 }
+
+#[test]
+fn status_reads_metadata_once_and_a_new_sign_in_hears_the_kept_local_line_again() {
+    let fake = Fake::start();
+    let env = fake.env("kept-local-status-once");
+    // Signed in before the service offered the critiques scope, so status also checks the grant.
+    login(&env);
+    let root = Path::new(&env["IMPECCABLE_HOME"]);
+    std::fs::write(root.join("report.md"), "Report").unwrap();
+    fake.knobs.lock().unwrap().critiques = true;
+    let account = impeccable_account::config::Account::from_env(&env).unwrap();
+    let cold = || {
+        let _ = std::fs::remove_file(account.dir().join("critique-uploads-offered"));
+    };
+    let metadata = "/.well-known/oauth-authorization-server";
+    let first_line = |out: Output| String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").to_string();
+    // Uploads on, scope missing, cold cache: the grant check and the uploads check share one read.
+    cold();
+    let before = fake.hits(metadata);
+    let status = impeccable(&env, root, &["critiques", "status"]).output().unwrap();
+    assert_eq!(first_line(status), format!("Critique sync: on, but this sign-in can't save yet. Run {}.", impeccable_account::login_command(&env)));
+    assert_eq!(fake.hits(metadata), before + 1, "one metadata read for both checks");
+    // The service keeps none: that wins over signing in again, still one read.
+    fake.knobs.lock().unwrap().critique_uploads_off = true;
+    cold();
+    let before = fake.hits(metadata);
+    let status = impeccable(&env, root, &["critiques", "status"]).output().unwrap();
+    assert_eq!(
+        first_line(status),
+        "Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer."
+    );
+    assert_eq!(fake.hits(metadata), before + 1, "one metadata read for both checks");
+
+    // Once per sign-in: the first save hears it, the next doesn't, and a new sign-in hears it again.
+    let kept = "Not saved to Impeccable: Impeccable doesn't keep critiques in your account yet; this one is saved on this computer.";
+    assert_eq!(said(&write(&env, root)), kept);
+    assert_eq!(said(&write(&env, root)), "");
+    assert!(impeccable(&env, root, &["logout"]).output().unwrap().status.success());
+    login(&env);
+    assert_eq!(said(&write(&env, root)), kept);
+}

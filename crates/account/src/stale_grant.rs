@@ -99,14 +99,18 @@ pub(crate) fn fresh_sign_in_adds(account: &Account, state: &State) -> bool {
 }
 
 pub(crate) fn status(io: &Io, scope: &str) -> bool {
+    status_checked(io, scope).unwrap_or(false)
+}
+
+/// [`status`], with `None` when the metadata read it needed did not answer in time.
+pub(crate) fn status_checked(io: &Io, scope: &str) -> Option<bool> {
     let Ok(account) = Account::from_env(&io.env) else {
-        return false;
+        return Some(false);
     };
-    Store::new(&account)
-        .state()
-        .is_some_and(|s| {
-            s.signed_in && !holds(&account, &s, scope) && offers(&account, scope, DEADLINE)
-        })
+    match Store::new(&account).state() {
+        Some(s) if s.signed_in && !holds(&account, &s, scope) => offers_checked(&account, scope, DEADLINE),
+        _ => Some(false),
+    }
 }
 
 fn notice_path(account: &Account, login: u64) -> std::path::PathBuf {

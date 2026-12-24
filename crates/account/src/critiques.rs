@@ -541,6 +541,14 @@ fn kept_local_once(
     {
         return None;
     }
+    // The metadata read ran before this, outside the sign-in lock. Claim the line under that lock
+    // and only for the same sign-in, so a sign-out or new sign-in meanwhile never hears it for the
+    // old one; a busy lock leaves it owed.
+    let store = crate::store::Store::new(account);
+    let _lock = store.lock_for(Duration::ZERO).ok()?;
+    if !store.state().is_some_and(|s| s.signed_in && s.login == login) {
+        return None;
+    }
     let _ = crate::store::private_dir(&account.dir());
     // Creating the marker is the claim, so parallel saves print the line once; a marker that
     // can't be written stays silent rather than repeat on every save.
@@ -719,14 +727,23 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         io.out(if enabled(io) {
             if !crate::uploads::signed_in(io) {
                 "Critique sync: on; nothing is sent while you're signed out.\n"
-            } else if service_keeps_none(io) {
-                // No Settings switch can help until the service keeps critiques.
-                io.out("Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer.\n");
-                return 0;
-            } else if crate::stale_grant::status(io, crate::oauth::CRITIQUES_SCOPE) {
-                &stale
             } else {
-                "Critique sync: on.\n"
+                // The grant check reads metadata only when the scope is missing, and that read
+                // records the uploads answer, so the next check reuses it. A read that ran out of
+                // time records nothing, so record it failed here: one read and one wait at most.
+                let grant = crate::stale_grant::status_checked(io, crate::oauth::CRITIQUES_SCOPE);
+                if grant.is_none() {
+                    if let Ok(account) = Account::from_env(&io.env) {
+                        keep_uploads_flag(&account, UploadsFlag::Failed);
+                    }
+                }
+                let grant_stale = grant.unwrap_or(false);
+                if service_keeps_none(io) {
+                    // No Settings switch or new sign-in can help until the service keeps critiques.
+                    io.out("Critique sync: on. Impeccable doesn't keep critiques in your account yet, so reports stay on this computer.\n");
+                    return 0;
+                }
+                if grant_stale { &stale } else { "Critique sync: on.\n" }
             }
         } else {
             "Critique sync: off.\n"
