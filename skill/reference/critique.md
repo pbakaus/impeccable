@@ -1,6 +1,6 @@
 ### Purpose
 
-Resolve one stable target, run two independent assessments, synthesize a design critique, persist a snapshot, and offer to fix what it found. The chat reply is the deliverable, written for a person: plain words, every finding, no codes. The persisted snapshot is its archive, plus a reference block with the IDs and scores polish and the next critique read.
+Resolve one stable target, run two independent assessments, synthesize a design critique, persist a snapshot, and offer to fix what it found. The chat reply is the deliverable, written for a person: plain words, every finding, no codes. The snapshot archives it with a reference block of IDs and scores for polish and the next critique.
 
 ### Hard Invariants
 
@@ -56,6 +56,7 @@ Evaluate:
 - **Cognitive load:** Consult the Cognitive Load Assessment in [critique-rubric.md](critique-rubric.md) and report checklist failures and decision points with more than four visible options.
 - **Emotional journey:** Peak-end rule, emotional valleys, and reassurance at high-stakes moments.
 - **Nielsen heuristics:** Consult the Heuristics Scoring Guide in [critique-rubric.md](critique-rubric.md) and score all ten heuristics from 0 to 4, marking any heuristic the mode-applicability rule allows as `n/a` rather than forcing a score.
+- **Behavior:** Trace each control's failure path in the scripts (copy, submit, toggle); never judge behavior from a screenshot.
 - **Persona red flags:** Select personas using the table in [critique-rubric.md](critique-rubric.md), plus 1 to 2 project-specific personas from PRODUCT.md's `## Users` when present, and walk each through the primary action.
 
 Pass the path to [critique-rubric.md](critique-rubric.md) when Assessment A runs in a sub-agent so the parent skips loading it; read it directly when A runs inline or on native targets.
@@ -103,7 +104,7 @@ Codex final-answer note: `$impeccable critique` produces a full report artifact,
 
 #### Write it for a person
 
-**Every surviving finding from both assessments appears**, none capped or dropped; one fix in several places is one item naming each place: P0 and P1 under **Fix first**, P2 under **Worth fixing**, P3 under **Polish**, so counts equal `p0_count + p1_count`, `p2_count`, `p3_count`. Say "the design review" and "the automated scan"; name people by role ("someone on a phone who gets interrupted"), never by the rubric's persona names, and findings by headline, never by ID in any section. Leave out target, viewport, method, slug and steps that went fine; mention a failed step only when it limits trust in a finding. Print this shape:
+**Every surviving finding from both assessments appears**, none capped or dropped; one fix in several places is one item naming each place: P0 and P1 under **Fix first**, P2 under **Worth fixing**, P3 under **Polish**, so counts equal `p0_count + p1_count`, `p2_count`, `p3_count`. Say "the design review" and "the automated scan"; name people by role ("someone on a phone who gets interrupted"), never by the rubric's persona names, and findings by headline. Leave out target, viewport, method, slug and steps that went fine; mention a failed step only when it limits trust in a finding. Print this shape:
 
 ```markdown
 ## <Page or product name>: design critique
@@ -114,9 +115,9 @@ Codex final-answer note: `$impeccable critique` produces a full report artifact,
 <What works, what fails, the biggest opportunity: 3 to 5 sentences.>
 
 ### Does it feel made for <product>?
-<Specificity verdict: does it belong to this product, or could another use it unchanged?>
+<Does it belong to this product, or could another use it unchanged?>
 
-<One paragraph on the automated scan: what it found, where it agreed with the design review, what only it caught, each false positive and why. On native, write `not applicable (native platform)` instead. Mention the overlay only if it worked (tab labelled [Human]) or its failure changes what to do.>
+<One paragraph on the automated scan: what it found, where it agreed with the design review, what only it caught, each false positive and why. On native, write `not applicable (native platform)` instead. Mention the overlay only if it worked or its failure matters.>
 
 ### What's working
 - **<Strength.>** <Why.> (2 to 3)
@@ -125,7 +126,7 @@ Codex final-answer note: `$impeccable critique` produces a full report artifact,
 **<Headline: the problem as the visitor meets it.>**
 <Why it matters, one or two sentences.>
 Fix: <concrete change>.
-Where: <file:line, selector, crop path or measurement>.
+Where: <file:line, selector, or a tool's crop or measurement>.
 
 ### Worth fixing (<count>)
 <Same shape.>
@@ -145,7 +146,7 @@ Where: <file:line, selector, crop path or measurement>.
 - <2 to 4 provocative questions, including any tonal mismatch.>
 ```
 
-A group with no findings gets no heading. Visitors: Assessment A's personas plus 1 to 2 project personas from PRODUCT.md `## Users` and `## Brand Commitments` when `## Users` exists. Health rows, heuristics 1 to 10 in order: You can tell what's happening; Speaks the visitor's language; Easy to undo and get out; Consistent; Prevents mistakes; Nothing to remember; Fast for people who come back; Nothing unnecessary; Helps recover from errors; Help when it's needed.
+A group with no findings gets no heading. Every problem named anywhere is an item; other sections only point back to items. Visitors: Assessment A's personas. Health rows, heuristics 1 to 10 in order: You can tell what's happening; Speaks the visitor's language; Easy to undo and get out; Consistent; Prevents mistakes; Nothing to remember; Fast for people who come back; Nothing unnecessary; Helps recover from errors; Help when it's needed.
 
 The applicable maximum is 4 per scored heuristic (never `of 40` over a partial set). Score honestly: 4 is genuinely excellent; most interfaces land at 20 to 32 of 40. On Persuade and Experience surfaces, heuristics 7, 10 or any genuinely inapplicable one may be `n/a` with a one-line reason, renormalizing total and band (**24 of 32**) and recording `max_score` and `na_heuristics`. The rating is the band word from [Scoring the report](#scoring-the-report), lowercase.
 
@@ -216,7 +217,7 @@ Assessment A scores against [critique-rubric.md](critique-rubric.md).
 
 ### Scoring the report
 
-Rating bands by share of the applicable maximum: 90%+ Excellent (polish only), 70%+ Good (solid, weak areas), 50%+ Acceptable (significant work before users are happy), 30%+ Poor (core experience broken), below 30% Critical (redesign). For example 24 of 32 is 75%, Good.
+Rating bands by share of the applicable maximum: 90%+ Excellent (polish only), 70%+ Good (solid, weak areas), 50%+ Acceptable (significant work), 30%+ Poor (core experience broken), below 30% Critical (redesign). For example 24 of 32 is 75%, Good.
 
 #### Issue Severity (P0–P3)
 
