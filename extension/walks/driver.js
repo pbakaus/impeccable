@@ -1870,19 +1870,22 @@ export function coverEchoes(on, forMs, needles) {
   const known = [...vals].map((v) => {
     const digits = v.replace(/[\s-]/g, '');
     const number = digits.length >= 3 && digits.length <= 32 && /^\d+$/.test(digits);
-    return { find: number ? digits : squeeze(v, SPACE).out, number, short: (number ? digits : v).length === 3, spaced: SPACE.test(v), letter: number ? /\d/ : /[\p{L}\p{N}]/u };
+    const find = number ? digits : squeeze(v, SPACE).out;
+    return { find, number, short: find.length <= 3, tiny: find.length < 3, spaced: SPACE.test(v), letter: number ? /\d/ : /[\p{L}\p{N}]/u };
   });
   const matchSpans = (text) => {
     const inWord = (i, letter) => i > 0 && i < text.length && letter.test(text[i - 1]) && letter.test(text[i]);
     const words = squeeze(text, SPACE), numbers = known.some((k) => k.number) ? squeeze(text, SPACE_OR_HYPHEN) : words;
     const spans = [];
-    for (const { find, number, short, spaced, letter } of known) {
+    for (const { find, number, short, tiny, spaced, letter } of known) {
       const { out, from, to, gaps } = number ? numbers : words;
       for (let k = out.indexOf(find); k >= 0; k = out.indexOf(find, k + 1)) {
         const last = k + find.length - 1, start = from[k], end = to[last];
         // Three characters turn up inside ordinary words and longer numbers, and so do letters read across a space
         // ("cat sat" holds "cats"), so these must stand alone.
         const alone = short || (!number && !spaced && gaps[k] !== gaps[last]);
+        // "s k" is not "sk": with under three letters, the space is part of what was typed.
+        if (tiny && gaps[k] === gaps[last]) continue;
         if (!alone || (!inWord(start, letter) && !inWord(end, letter))) spans.push([start, end]);
       }
     }

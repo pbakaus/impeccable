@@ -107,15 +107,14 @@ export function redactText(raw, maxLen = MAX_TEXT, secretValues = null) {
   text = text.replace(HEADER_SECRET_RE, `$1$2$3${REDACTED}`);
   text = text.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
   if (!text) return '';
-  // Keys first: a short typed value may be part of one, and would hide the start that gives it away.
-  text = text.replace(JWT_RE, REDACTED);
-  text = text.replace(KNOWN_TOKEN_RE, REDACTED);
   if (secretValues) text = redactRemembered(text, secretValues);
   text = text.replace(URL_IN_TEXT_RE, (match) => redactUrl(match, maxLen));
   text = text.replace(PROTO_REL_URL_RE, (_, pre, url) => `${pre}${redactUrl(url, maxLen)}`);
   text = text.replace(REL_URL_WITH_QF_RE, (_, pre, url) => `${pre}${redactUrl(url, maxLen)}`);
   text = text.replace(BARE_QF_RE, (_, pre, qf) => (qf.includes('=') || /[A-Za-z0-9_-]{8,}/.test(qf) ? `${pre}${REDACTED}` : `${pre}${qf}`));
   text = text.replace(AUTH_SCHEME_RE, `$1 ${REDACTED}`);
+  text = text.replace(JWT_RE, REDACTED);
+  text = text.replace(KNOWN_TOKEN_RE, REDACTED);
   text = text.replace(LABELED_SECRET_RE, `$1$2$3${REDACTED}`);
   text = redactCards(text);
   if (secretValues) text = redactRemembered(text, secretValues);
@@ -191,7 +190,8 @@ export function compileSecretMatcher(values) {
   const known = [...new Set([...(values ?? [])].map((v) => String(v ?? '').replace(/\s+/g, ' ').trim()))].filter((v) => v.length >= 3 && !MASK_ONLY_RE.test(v)).map((v) => {
     const digits = v.replace(/[\s-]/g, '');
     const number = digits.length >= 3 && digits.length <= 32 && /^\d+$/.test(digits);
-    return { find: number ? digits : squeeze(v, SPACE).out, number, short: (number ? digits : v).length === 3, spaced: SPACE.test(v), letter: number ? /\d/ : /[\p{L}\p{N}]/u };
+    const find = number ? digits : squeeze(v, SPACE).out;
+    return { find, number, short: find.length <= 3, tiny: find.length < 3, spaced: SPACE.test(v), letter: number ? /\d/ : /[\p{L}\p{N}]/u };
   });
 
   const matchSpans = (text) => {
@@ -199,13 +199,15 @@ export function compileSecretMatcher(values) {
     const inWord = (i, letter) => i > 0 && i < text.length && letter.test(text[i - 1]) && letter.test(text[i]);
     const words = squeeze(text, SPACE), numbers = known.some((k) => k.number) ? squeeze(text, SPACE_OR_HYPHEN) : words;
     const spans = [];
-    for (const { find, number, short, spaced, letter } of known) {
+    for (const { find, number, short, tiny, spaced, letter } of known) {
       const { out, from, to, gaps } = number ? numbers : words;
       for (let k = out.indexOf(find); k >= 0; k = out.indexOf(find, k + 1)) {
         const last = k + find.length - 1, start = from[k], end = to[last];
         // Three characters turn up inside ordinary words and longer numbers, and so do letters read across a space
         // ("cat sat" holds "cats"), so these must stand alone.
         const alone = short || (!number && !spaced && gaps[k] !== gaps[last]);
+        // "s k" is not "sk": with under three letters, the space is part of what was typed.
+        if (tiny && gaps[k] === gaps[last]) continue;
         if (!alone || (!inWord(start, letter) && !inWord(end, letter))) spans.push({ start, end, label: number ? '(number hidden)' : '(hidden)' });
       }
     }
