@@ -256,6 +256,77 @@ pub(crate) fn lines_for(v: &Value, env: Option<&std::collections::HashMap<String
     out
 }
 
+/// What the plan adds, as the service lists it (`news`): each name with the words that use it. Empty on Free, or
+/// from a service that doesn't send the list.
+fn news_rows(v: &Value) -> Vec<(String, String)> {
+    v["news"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            let name = n["name"].as_str().map(clean).filter(|s| !s.is_empty())?;
+            let say = n["say"].as_str().map(clean).filter(|s| !s.is_empty())?;
+            Some((name.to_string(), format!("\"{say}\"")))
+        })
+        .collect()
+}
+
+/// "New in your Impeccable" as plain lines, for an agent, a pipe or `impeccable pro`; None when there is nothing new.
+pub fn news_text(v: &Value) -> Option<String> {
+    let rows = news_rows(v);
+    if rows.is_empty() {
+        return None;
+    }
+    let width = rows.iter().map(|(n, _)| n.chars().count()).max().unwrap_or(0);
+    let mut out = String::from("New in your Impeccable. Say any of these to your agent:\n");
+    for (name, say) in &rows {
+        out.push_str(&format!("  {name}{}  {say}\n", " ".repeat(width - name.chars().count())));
+    }
+    Some(out)
+}
+
+/// How long `impeccable pro` waits for the news before printing its help without it.
+pub const NEWS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// [`news_text`] for `impeccable pro`, whose help must never wait on it: read with a sign-in that never prompts (no
+/// macOS Keychain dialog an agent's run would wait on) and within [`NEWS_DEADLINE`]. None when signed out, when the
+/// sign-in can only be read with a prompt, or when the read is slow or fails.
+pub fn news_quietly(io: &Io, account: &Account) -> Option<String> {
+    news_quietly_by(io, account, std::time::Instant::now() + NEWS_DEADLINE)
+}
+
+fn news_quietly_by(io: &Io, account: &Account, by: std::time::Instant) -> Option<String> {
+    let mut session = Session::load_quietly(account).ok()?;
+    let left = by.saturating_duration_since(std::time::Instant::now());
+    if left.is_zero() {
+        return None;
+    }
+    session.client = crate::http::Client::with_deadline(account, left);
+    let cwd = io.cwd.to_string_lossy().into_owned();
+    let key = crate::repo::critique_repo(&cwd, &io.env).map(|(key, _)| key);
+    let headers: Vec<(&str, &str)> = key.as_deref().map(|k| (PROJECT_HEADER, k)).into_iter().collect();
+    let v = session.get_by_with(PATH, by, &headers).ok().filter(usable)?;
+    news_text(&v)
+}
+
+/// Login's last block: what the plan adds, at a terminal as a summary under "You're signed in", else as
+/// plain lines on stderr beside login's other words, where the agent that ran login reads them.
+pub fn print_news(io: &mut Io, v: &Value) {
+    let rows = news_rows(v);
+    if rows.is_empty() {
+        return;
+    }
+    if let Some(steps) = impeccable_common::steps::Steps::new(io) {
+        let rows: Vec<(&str, String)> = rows.iter().map(|(n, s)| (n.as_str(), s.clone())).collect();
+        steps.summary(io, "New in your Impeccable", &rows);
+        steps.details(io, &["Say any of these to your agent.".to_string()]);
+        return;
+    }
+    if let Some(text) = news_text(v) {
+        io.err(&format!("\n{text}"));
+    }
+}
+
 /// The `current` project's line, when the service knows this folder.
 fn project_line(v: &Value) -> Option<String> {
     let p = v["projects"].as_array()?.iter().find(|p| p["current"] == true)?;
@@ -674,5 +745,87 @@ mod tests {
 
         let escaped = json!({ "plan": { "tier": "pro", "trialEndsAt": "2026-12-28\u{1b}[31m" } });
         assert_eq!(plan_line(&escaped).as_deref(), Some("Plan: Pro trial (ends 2026-12-28[31m).\n"));
+    }
+    fn with_news(news: Value) -> Value {
+        let mut v = example();
+        v["plan"]["tier"] = json!("pro");
+        v["news"] = news;
+        v
+    }
+
+    // Catches: the news block appearing on a read without a usable list, a malformed item breaking the rest, or a
+    // service string reaching the terminal with control or bidi characters in it.
+    #[test]
+    fn news_lists_only_named_items_with_words_and_cleans_them() {
+        assert!(news_rows(&example()).is_empty());
+        assert_eq!(news_text(&example()), None);
+        for bad in [json!(null), json!("Worlds"), json!({ "name": "Worlds", "say": "x" }), json!([])] {
+            assert_eq!(news_text(&with_news(bad.clone())), None, "{bad}");
+        }
+        let v = with_news(json!([
+            { "id": "worlds", "name": "Worlds", "say": "Give this app a look" },
+            { "id": "no-say", "name": "Taste" },
+            { "id": "no-name", "say": "Remember this" },
+            { "id": "numbers", "name": 7, "say": "x" },
+            { "id": "blank", "name": "\u{200B}", "say": "x" },
+            "not an object",
+            { "id": "foundations", "name": "Found\u{1b}[31mations", "say": "What is\u{202E} this app missing?\n" }
+        ]));
+        assert_eq!(
+            news_rows(&v),
+            vec![
+                ("Worlds".to_string(), "\"Give this app a look\"".to_string()),
+                ("Found[31mations".to_string(), "\"What is this app missing?\"".to_string()),
+            ]
+        );
+        assert_eq!(
+            news_text(&v).as_deref(),
+            Some("New in your Impeccable. Say any of these to your agent:\n  Worlds           \"Give this app a look\"\n  Found[31mations  \"What is this app missing?\"\n")
+        );
+    }
+
+    // Catches: the column drifting when a name has characters wider than one byte.
+    #[test]
+    fn news_names_line_up_by_character_not_byte() {
+        let v = with_news(json!([
+            { "id": "a", "name": "Café", "say": "one" },
+            { "id": "b", "name": "Worlds", "say": "two" }
+        ]));
+        assert_eq!(
+            news_text(&v).as_deref(),
+            Some("New in your Impeccable. Say any of these to your agent:\n  Café    \"one\"\n  Worlds  \"two\"\n")
+        );
+    }
+
+    // Catches: login's news going to stdout (which a script reads) or printing anything for a read without news.
+    #[test]
+    fn print_news_writes_plain_lines_to_stderr_away_from_a_terminal() {
+        let (mut io, cap) = Io::captured("", std::env::temp_dir(), Default::default());
+        print_news(&mut io, &example());
+        assert!(cap.stderr.borrow().is_empty());
+        let v = with_news(json!([{ "id": "worlds", "name": "Worlds", "say": "Give this app a look" }]));
+        print_news(&mut io, &v);
+        assert!(cap.stdout.borrow().is_empty());
+        assert_eq!(
+            String::from_utf8(cap.stderr.borrow().clone()).unwrap(),
+            "\nNew in your Impeccable. Say any of these to your agent:\n  Worlds  \"Give this app a look\"\n"
+        );
+    }
+
+    // Catches: `impeccable pro` touching the service, or creating account state, for a person who never signed in,
+    // and reading on after its deadline.
+    #[test]
+    fn quiet_news_reads_nothing_when_signed_out_or_out_of_time() {
+        let home = std::env::temp_dir().join(format!("pro-news-{}", crate::oauth::random_b64(12)));
+        let env: std::collections::HashMap<String, String> =
+            [("IMPECCABLE_HOME".to_string(), home.to_string_lossy().into_owned())].into();
+        let (io, _) = Io::captured("", std::env::temp_dir(), env.clone());
+        let account = Account::from_env(&env).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(news_quietly(&io, &account), None);
+        assert_eq!(news_quietly_by(&io, &account, std::time::Instant::now()), None);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert!(!home.join("account").exists(), "a signed-out read left account state behind");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
