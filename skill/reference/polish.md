@@ -40,10 +40,10 @@ Walk the complete path again with mouse, keyboard, and touch across all supporte
 
 Follow the quality guidance from `impeccable context` and active hooks, then run relevant QA commands; never add a second detector pass when a hook is active. Fix real defects, document only narrow intentional exceptions, and finish with a clean source diff free of accidental churn or temporary artifacts.
 
-When this pass clears every P0 and P1 finding (older snapshots: Priority Issue) from a snapshot, close it:
+When this pass clears a snapshot's P0 and P1 findings (older ones: Priority Issues), close it:
 
 ```bash
 {{scripts_path}}/impeccable critique-storage close '<resolved target>' '<snapshot_file returned by latest>'
 ```
 
-This closes only the snapshot this pass processed; if a newer critique landed meanwhile, its backlog stays live. Never close when no snapshot was read, `snapshot_file` was not retained, or any of those findings remain.
+This closes only the snapshot this pass processed; if a newer critique landed meanwhile, its backlog stays live. Never close when no snapshot was read, `snapshot_file` was not retained, or any of them remain.

@@ -1,6 +1,6 @@
 ### Purpose
 
-Resolve one stable target, run two independent assessments, synthesize a design critique, persist a snapshot, and offer to fix what it found. The chat response is the primary deliverable, written for a person: plain words, every finding, no codes. The persisted snapshot is its archive, plus a reference block with the IDs and scores polish and the next critique read.
+Resolve one stable target, run two independent assessments, synthesize a design critique, persist a snapshot, and offer to fix what it found. The chat reply is the deliverable, written for a person: plain words, every finding, no codes. The persisted snapshot is its archive, plus a reference block with the IDs and scores polish and the next critique read.
 
 ### Hard Invariants
 
@@ -103,7 +103,7 @@ Codex final-answer note: `$impeccable critique` produces a full report artifact,
 
 #### Write it for a person
 
-**Every surviving finding from both assessments appears once**, none capped, bundled or dropped: P0 and P1 under **Fix first**, P2 under **Worth fixing**, P3 under **Polish**, so the counts equal `p0_count + p1_count`, `p2_count`, `p3_count`. Say "the design review" and "the automated scan"; name people by role ("someone on a phone who gets interrupted"), never by the rubric's persona names, and findings by headline, never by ID, the health table included. Leave out target, viewport, method, slug and steps that went fine; mention a failed step only when it limits trust in a finding. Print this shape:
+**Every surviving finding from both assessments appears once**, none capped, bundled or dropped: P0 and P1 under **Fix first**, P2 under **Worth fixing**, P3 under **Polish**, so counts equal `p0_count + p1_count`, `p2_count`, `p3_count`. Say "the design review" and "the automated scan"; name people by role ("someone on a phone who gets interrupted"), never by the rubric's persona names, and findings by headline, never by ID, the health table included. Leave out target, viewport, method, slug and steps that went fine; mention a failed step only when it limits trust in a finding. Print this shape:
 
 ```markdown
 ## <Page or product name>: design critique
@@ -145,7 +145,7 @@ Where: <file:line, selector, crop path or measurement>.
 - <2 to 4 provocative questions, including any tonal mismatch.>
 ```
 
-A group with no findings gets no heading. Visitors: Assessment A's personas plus 1 to 2 project personas from PRODUCT.md `## Users` and `## Brand Commitments` when PRODUCT.md has a `## Users` section. Health rows, heuristics 1 to 10 in order: You can tell what's happening; Speaks the visitor's language; Easy to undo and get out; Consistent; Prevents mistakes; Nothing to remember; Fast for people who come back; Nothing unnecessary; Helps recover from errors; Help when it's needed.
+A group with no findings gets no heading. Visitors: Assessment A's personas plus 1 to 2 project personas from PRODUCT.md `## Users` and `## Brand Commitments` when `## Users` exists. Health rows, heuristics 1 to 10 in order: You can tell what's happening; Speaks the visitor's language; Easy to undo and get out; Consistent; Prevents mistakes; Nothing to remember; Fast for people who come back; Nothing unnecessary; Helps recover from errors; Help when it's needed.
 
 The applicable maximum is 4 per scored heuristic (never `of 40` over a partial set). Score honestly: 4 is genuinely excellent; most interfaces land at 20 to 32 of 40. On Persuade and Experience surfaces, heuristics 7, 10 or any genuinely inapplicable one may be `n/a` with a one-line reason, renormalizing total and band (**24 of 32**) and recording `max_score` and `na_heuristics`. The rating is the band word from [Scoring the report](#scoring-the-report), lowercase.
 
@@ -175,7 +175,7 @@ Deliver the complete report in chat before running any persistence steps, becaus
 
 ### Since Last Run
 
-Only when an earlier run left a snapshot: open the newest `.impeccable/critique/*.md` whose frontmatter `target_identity` matches this target, unless it says `closed: true`. Open it only after delivering the report, and **never** alter this report's scores or findings. Check each row of its `All Findings` table (or Priority Issues on older snapshots) against current code or what this run's assessments observed, marking each earlier ID `fixed`, `partly fixed`, `still open`, or `unchecked`. In chat, print a `### Since last time` section: one line of counts, then each earlier finding by headline with its status, never by ID. The reference block keeps a `#### Since Last Run` table (`| Earlier ID | Status |`).
+Only when an earlier run left a snapshot: open the newest `.impeccable/critique/*.md` whose frontmatter `target_identity` matches this target, unless it says `closed: true`. Open it only after the report; **never** alter this report's scores or findings. Check each row of its `All Findings` table (or Priority Issues on older snapshots) against current code or this run's observations, marking each earlier ID `fixed`, `partly fixed`, `still open`, or `unchecked`. In chat, print a `### Since last time` section: one line of counts, then each earlier finding by headline with its status, never by ID. The reference block keeps a `#### Since Last Run` table (`| Earlier ID | Status |`).
 
 ### Persist the Snapshot
 
@@ -202,7 +202,7 @@ Save the report to `.impeccable/critique/` so `{{command_prefix}}impeccable poli
 
 In the same message after the report and trend line, ask one question built from the findings, with 2 to 3 options. {{ask_instruction}} Name the work: "Want me to fix the four Fix first problems now?" with options such as those now, everything listed, or choosing which. Never ask generic audience questions, stack questions, or end on an open-ended prompt.
 
-Skipping is permitted only when the report has **fewer than 3 findings** or on a read-only or delegated run. Emit either the offer or the literal line `Questions skipped: <reason>` naming the count or delegated run. A delegated run has no archive, so it prints the reference block, `#### All Findings` first, directly before its skip line.
+Skipping is permitted only when the report has **fewer than 3 findings** or on a read-only or delegated run. Emit the offer or the literal line `Questions skipped: <reason>` naming the count or delegated run. A delegated run has no archive, so it prints the reference block, `#### All Findings` first, directly before its skip line.
 
 ### After the answer
 
