@@ -135,10 +135,13 @@ fn span(text: &str, start: &str, end: &str) -> Result<Option<(usize, usize)>> {
 /// error, as for the one block.
 fn old_taste(text: &str) -> Result<Option<(usize, usize)>> {
     let Some((a, b)) = span(text, OLD_TASTE.0, OLD_TASTE.1)? else { return Ok(None) };
-    let ours = text[a + OLD_TASTE.0.len()..b - OLD_TASTE.1.len()]
+    let lines: Vec<&str> = text[a + OLD_TASTE.0.len()..b - OLD_TASTE.1.len()]
         .lines()
         .map(|l| l.trim_end_matches('\r'))
-        .all(|l| l.trim().is_empty() || switch_of(l) == Some("taste"));
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    // An emptied block (no taste line left) is the person's edit, not ours.
+    let ours = !lines.is_empty() && lines.iter().all(|l| switch_of(l) == Some("taste"));
     Ok(ours.then_some((a, b)))
 }
 
@@ -848,6 +851,18 @@ mod tests {
         assert!(!super::drop_switches(&file, &["taste"]).unwrap());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_emptied_old_taste_block_is_the_persons() {
+        // Catches: an old taste block with its taste line deleted read as the taste switch.
+        for body in ["", "\n", "\n\n"] {
+            let emptied = format!("top\n{}\n{body}{}\nbottom\n", OLD_TASTE.0, OLD_TASTE.1);
+            assert_eq!(switches(&emptied).unwrap(), Vec::<&str>::new(), "not read as the taste switch");
+            let written = with_switches(&emptied, &["loop"]).unwrap();
+            assert_eq!(written, format!("{emptied}\n{START}\n{LOOP}\n{END}\n"), "left where it stands");
+            assert_eq!(with_switches(&written, &[]).unwrap(), emptied);
+        }
     }
 
     #[test]
