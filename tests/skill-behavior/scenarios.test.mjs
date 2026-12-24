@@ -79,10 +79,13 @@ const UTILITY_ROUTES = [
     verb: /\bimpeccable\s+pin\s+pin\s+audit\b/, expect: 'run `impeccable pin pin audit`' },
 ];
 
+// `pin 'pin' 'audit'` is the same command as `pin pin audit`: drop the shell quotes around plain words before matching.
+const unquoteWords = (command) => command.replace(/(['"])([\w./-]+)\1/g, '$2');
+
 function utilityRouted(trace, utility) {
   // A verb counts only when it ran and succeeded: a usage error or command-not-found is not the utility.
   return (utility.reference != null && fileLoaded(trace, utility.reference))
-    || trace.bashCommands.some((command, i) => utility.verb.test(command) && /^exit=0\b/.test(trace.bashOutputs[i] ?? ''));
+    || trace.bashCommands.some((command, i) => utility.verb.test(unquoteWords(command)) && /^exit=0\b/.test(trace.bashOutputs[i] ?? ''));
 }
 
 /**
@@ -230,6 +233,10 @@ it('scenario 26 helpers: a utility counts as routed by its reference or its verb
   assert.ok(!utilityRouted(trace([], ['impeccable pin pin audit'], [127]), route('pin')));
   assert.ok(!utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable hooks off'], [1]), route('hooks')));
   assert.ok(utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable pin audit', '.claude/skills/impeccable/scripts/impeccable pin pin audit'], [1, 0]), route('pin')));
+  // Shell quoting is not a different command.
+  assert.ok(utilityRouted(trace([], [".claude/skills/impeccable/scripts/impeccable pin 'pin' 'audit'"]), route('pin')));
+  assert.ok(utilityRouted(trace([], ['.claude/skills/impeccable/scripts/impeccable pin "pin" "audit"']), route('pin')));
+  assert.ok(!utilityRouted(trace([], [".claude/skills/impeccable/scripts/impeccable pin 'audit'"], [1]), route('pin')));
 });
 
 for (const modelId of resolveModelList()) {
