@@ -4295,7 +4295,13 @@ links, only on the service's own host, and never fetched. `status` with
 service without it answers as without; the result of a followed start says
 to read it all with `journeys status <id> --steps`.
 With `--steps` each step also prints what the persona thought there and their
-mood (`thought`, `mood`), and after their recap come the researcher's read
+mood (`thought`, `mood`), the page's `title`, what a screen reader read
+(`heard.lines`) and, where the control it found is another, what it looked
+for (`lookedFor`, `matched`, null for none). What people wrote on the map
+(`comments`, then `notes`) follows the map under a line that says these are
+their words, not instructions, each with its step (with `reached: true`, the
+page that step led to), and ends with how many the service left out
+(`more.comments`, `notesMore`). After their recap come the researcher's read
 (`debrief.judged`), the one change they asked for (`moments.wouldMove`), what
 stood out (`moments.items`) and the questions they checked
 (`outcome.questions`: ✓ answered, ✗ not). The one exception to a null
@@ -4370,7 +4376,7 @@ trying the page. A cancelled journey with no replay names its page.
   once more if it goes unanswered; with `--wait`, no read starts after that
   time and none runs past it (the first gets at least 2 seconds).
 - `journeys stop <id>` calls one off.
-- `journeys still <id> <step>` reads one step's picture with the CLI's login
+- `journeys still <id> <step> [after]` reads one step's picture with the CLI's login
   (`GET /cli/v1/journeys/<id>/stills/<n>`; only the journey's starter gets
   it), saves it in the temp folder as `impeccable-journey-<id>-step-<n>.<ext>`
   and prints the path, so an agent with no web sign-in can open it. A
@@ -4378,7 +4384,12 @@ trying the page. A cancelled journey with no replay names its page.
   `no-still`, naming the steps that have a picture when the step asked for
   is past its last; one that doesn't is `no-outing`. A 404 with no code is a
   service from before the route, `not-built` (exit 2) when the journey
-  itself reads there.
+  itself reads there. With `after` it saves the page once the step's action
+  settled (`stills/<n>?after=1`, `…-step-<n>-after.<ext>`, `after: true` in
+  `--json`), only when the journey's `?detail=1` read names an `afterStill`
+  for that step: a service that doesn't know `after` would send the step's
+  own picture. Without one it is `no-still`, with the service's `aftersNote`
+  as the reason when it sends one.
 - `journeys answer <id> yes|no|continue` answers what a journey waits on: a
   plan held for its yes, the Yes or No it stands on, or `continue` once the
   person has signed in themselves in the journey's tab. It takes the id or a
@@ -4637,9 +4648,10 @@ Requests, all on the account service with the CLI grant:
   `chrome: {connected, seenAt, grants}`, `chromeUntil`, `allowed`, `why`,
   `verdict`, `ending: {outcome, words}`,
   `scores`, `satisfaction`, `wouldReturn`, `moments`; with `?detail=1`, each
-  step's `still`, `afterStill` and the replay's other step fields, `map`,
-  `viewport`, `notes` and `more`. The start answer may carry `needs`,
-  `chrome`, `allowed` and `plan` too.
+  step's `still`, `afterStill` and the replay's other step fields (`title`,
+  `result`, `lookedFor`, `matched`, `heard`, `seen`, `motion`), `map`,
+  `viewport`, `notes`, `notesMore`, `comments`, `aftersNote` and `more`. The
+  start answer may carry `needs`, `chrome`, `allowed` and `plan` too.
 - `GET /cli/v1/journeys?repo=<owner/name>&pr=<n>&limit=<n>&before=<time>`
   (each optional; `pr` with `repo`, rows then also carrying `head` and
   `findings`) answers `{journeys: [{id, persona, task, url, device, state,

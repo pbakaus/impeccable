@@ -142,9 +142,10 @@ const USAGE: &str = "Usage:
       their card, and they take journeys on any site with --as <slug>
   impeccable journeys personas remove <slug> [--json]
       delete one of your own personas for good
-  impeccable journeys still <id> <step> [--json]
-      save a step's picture to a file and print where; its link on the
-      journey's page needs a web sign-in, this uses your login
+  impeccable journeys still <id> <step> [after] [--json]
+      save a step's picture to a file and print where, or with `after` the
+      page once the step's action settled; its link on the journey's page
+      needs a web sign-in, this uses your login
   impeccable journeys share <id> [--revoke] [--json]
       make the link an ended journey's page makes with Share: anyone with
       it can watch the journey without signing in, for 30 days, and a new
@@ -170,7 +171,8 @@ Options:
   --wait <seconds>     journeys status: follow the journey for at most that long
                        (default: read it once)
   --steps              also print every step with what the persona said, its
-                       pictures, their recap and the map of where they went
+                       pictures and what a screen reader read, their recap,
+                       and the map of where they went with its notes
   --limit <n>          journeys list: how many (default 20, at most 50)
   --before <time>      journeys list: only ones asked for before this time,
                        such as the one it printed for older journeys
@@ -1918,11 +1920,20 @@ fn stop(id: &str, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> 
     Ok(0)
 }
 
-/// `journeys still`: one step's picture, read with this login and saved where
-/// an agent can open it. A still's link on the journey's page needs a web
-/// sign-in, which an agent in a terminal does not have.
-fn still(id: &str, step: u32, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
-    let url = format!("{}{JOURNEYS}/{id}/stills/{step}", door.account.issuer);
+/// `journeys still`: one step's picture, or the one `after` its action, read
+/// with this login and saved where an agent can open it. A still's link on the
+/// journey's page needs a web sign-in, which an agent in a terminal does not have.
+fn still(id: &str, step: u32, after: bool, door: &mut Door, say: &Say, io: &mut Io) -> Result<i32, Stop> {
+    if after {
+        // Asked of the journey first: a service that doesn't know `after` would send the step's own picture in its place.
+        let journey = door.get(&format!("{JOURNEYS}/{id}?detail=1"))?;
+        let steps = journey["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if !steps.iter().any(|s| s["n"] == step && s["afterStill"].is_string()) {
+            return Err(no_after(&journey, step));
+        }
+    }
+    let (query, suffix) = if after { ("?after=1", "-after") } else { ("", "") };
+    let url = format!("{}{JOURNEYS}/{id}/stills/{step}{query}", door.account.issuer);
     let (bytes, kind) = door
         .session
         .call(|client, token| client.get_bytes(&url, token, Some("content-type"), MAX_STILL))
@@ -1933,15 +1944,27 @@ fn still(id: &str, step: u32, door: &mut Door, say: &Say, io: &mut Io) -> Result
         Some("image/jpeg") => "jpg",
         _ => return Err(Stop::Outdated),
     };
-    let file = std::env::temp_dir().join(format!("impeccable-journey-{id}-step-{step}.{ext}"));
+    let file = std::env::temp_dir().join(format!("impeccable-journey-{id}-step-{step}{suffix}.{ext}"));
     std::fs::write(&file, &bytes)
         .map_err(|e| Stop::Said("not-saved", format!("Couldn't save the picture to {}: {e}.", file.display())))?;
     let shown = file.display().to_string();
     if say.json {
-        say.out(io, &json!({ "id": id, "step": step, "file": shown }).to_string());
+        let mut saved = json!({ "id": id, "step": step, "file": shown });
+        if after {
+            saved["after"] = json!(true);
+        }
+        say.out(io, &saved.to_string());
     }
-    say.info(io, &format!("Step {step}'s picture is saved to {shown}"));
+    let which = if after { format!("The picture after step {step}") } else { format!("Step {step}'s picture") };
+    say.info(io, &format!("{which} is saved to {shown}"));
     Ok(0)
+}
+
+/// Why a step has no picture after it: the service's own reason (`aftersNote`)
+/// for a journey that keeps them back, else that this step has none.
+fn no_after(journey: &Value, step: u32) -> Stop {
+    let why = journey["aftersNote"].as_str().map(|w| one_line(w, MAX_ANSWER)).filter(|w| !w.is_empty());
+    Stop::Said("no-still", why.unwrap_or_else(|| format!("Impeccable has no picture after step {step} of that journey.")))
 }
 
 /// Why `journeys still` got no picture. A service from before stills reached
@@ -2290,16 +2313,17 @@ fn go(a: &Args, sub: Option<&str>, ctx: &mut Ctx, say: &Say, io: &mut Io) -> Res
         Some("still") => {
             let id = a.words.get(1).and_then(|w| if id_shape(w) { Some(w.clone()) } else { id_in_link(w) });
             let step = a.words.get(2).filter(|n| n.len() <= 5).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n >= 1);
-            let (Some(id), Some(step), 3) = (id, step, a.words.len()) else {
+            let after = a.words.get(3).is_some_and(|w| w == "after");
+            let (Some(id), Some(step), true) = (id, step, a.words.len() == if after { 4 } else { 3 }) else {
                 let example_cmd = crate::next_step::command(&io.env, "journeys still <id> 2");
-                return Err(usage(format!("Name the journey by the id it printed, and the step by its number, such as `{example_cmd}`.")));
+                return Err(usage(format!("Name the journey by the id it printed, and the step by its number, such as `{example_cmd}`. Add `after` for the page after it.")));
             };
             if starts || a.wait.is_some() {
-                return Err(usage("journeys still takes only the journey's id, the step's number and --json.".into()));
+                return Err(usage("journeys still takes only the journey's id, the step's number, after and --json.".into()));
             }
             let mut door = Door::open(io)?;
             ctx.id = Some(id.clone());
-            return still(&id, step, &mut door, say, io);
+            return still(&id, step, after, &mut door, say, io);
         }
         Some(sub @ ("status" | "stop")) => {
             let word = a.words.get(1).filter(|_| a.words.len() == 2);

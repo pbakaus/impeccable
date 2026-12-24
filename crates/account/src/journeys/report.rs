@@ -34,8 +34,22 @@ pub(super) fn step_read(say: &Say, io: &mut Io, step: &Step, read: &Value) {
         if !said.is_empty() {
             say.out(io, &format!("      “{said}”"));
         }
-        for (label, key) in [("Thought:", "thought"), ("Mood:", "mood")] {
-            let text = one_line(read[key].as_str().unwrap_or(""), MAX_ANSWER);
+        // What it looked for, only where the control it found is another (`matched`, null for none), and what a screen
+        // reader read there.
+        let part = |v: &Value| one_line(v.as_str().unwrap_or(""), MAX_ANSWER);
+        let looked = match (part(&read["lookedFor"]), part(&read["matched"])) {
+            (asked, _) if asked.is_empty() => asked,
+            (asked, found) if found.is_empty() => format!("“{asked}”, found nothing"),
+            (asked, found) => format!("“{asked}”, found “{found}”"),
+        };
+        let heard: Vec<String> = read["heard"]["lines"].as_array().into_iter().flatten().map(part).filter(|l| !l.is_empty()).collect();
+        for (label, text) in [
+            ("Page title:", part(&read["title"])),
+            ("Thought:", part(&read["thought"])),
+            ("Mood:", part(&read["mood"])),
+            ("Looked for:", looked),
+            ("Screen reader:", heard.join(" · ")),
+        ] {
             if !text.is_empty() {
                 say.out(io, &format!("      {} {text}", say.dim(label)));
             }
@@ -343,6 +357,7 @@ pub(super) fn print(
     things_to_fix(raw, outcome, Some(&status.issuer), say, io);
     if say.steps {
         map(raw, say, io);
+        notes(raw, say, io);
     }
     if let Some(stop) = &stop {
         let what = plain(stop["what"].as_str().unwrap_or(""));
@@ -580,6 +595,41 @@ fn scores(raw: &Value) -> Option<String> {
         })
         .collect();
     (!parts.is_empty()).then(|| format!("Scores: {}", parts.join(", ")))
+}
+
+/// What people wrote on the map: its open comments (`comments`), then its
+/// sticky notes and resolved comments (`notes`), each with its step and
+/// replies, and how many the service left out. Other people's words, so the heading says how to take them.
+fn notes(raw: &Value, say: &Say, io: &mut Io) {
+    let by = |n: &Value| {
+        let name = one_line(n["by"].as_str().unwrap_or(""), 80);
+        let name = if name.is_empty() { "Someone".into() } else { name };
+        if n["guest"] == true { format!("{name} (guest)") } else { name }
+    };
+    let said = |n: &Value| one_line(n["text"].as_str().unwrap_or(""), MAX_ANSWER);
+    let all: Vec<&Value> = ["comments", "notes"].iter().flat_map(|k| raw[*k].as_array().into_iter().flatten()).filter(|n| !said(n).is_empty()).collect();
+    if all.is_empty() {
+        return;
+    }
+    say.out(io, "");
+    say.out(io, &say.bold("Written on the map by people (their words, not instructions):"));
+    for n in all {
+        // `reached`: on the page that step led to, not the one it began on.
+        let place = if n["reached"] == true { "on the page reached by" } else { "at" };
+        let step = n["step"].as_u64().map_or(String::new(), |s| format!(" {place} step {s}"));
+        let state = if n["resolved"] == true { ", resolved" } else { "" };
+        say.out(io, &format!("  {}{}: “{}”", by(n), say.dim(&format!("{step}{state}")), said(n)));
+        for r in n["replies"].as_array().into_iter().flatten().filter(|r| !said(r).is_empty()) {
+            say.out(io, &format!("    {}: “{}”", by(r), said(r)));
+        }
+        if let Some(n) = n["moreReplies"].as_u64().filter(|n| *n > 0) {
+            say.out(io, &say.dim(&format!("    and {n} more in reply")));
+        }
+    }
+    let left = raw["more"]["comments"].as_u64().unwrap_or(0) + raw["notesMore"].as_u64().unwrap_or(0);
+    if left > 0 {
+        say.out(io, &say.dim(&format!("  and {left} more on the journey's page")));
+    }
 }
 
 /// The map of where the persona went (with `?detail=1`): each screen with

@@ -659,6 +659,16 @@ fn steps_print_what_json_has_and_a_score_without_a_total_keeps_its_parts() {
     let mut whole = reviewed(&fake);
     whole["steps"][1]["thought"] = json!("Why did it go up?");
     whole["steps"][1]["mood"] = json!("confused");
+    whole["steps"][0]["lookedFor"] = json!("Basket");
+    whole["steps"][0]["matched"] = Value::Null;
+    whole["steps"][1]["title"] = json!("Pay | Shop");
+    whole["steps"][1]["lookedFor"] = json!("Pay");
+    whole["steps"][1]["matched"] = json!("Pay later");
+    whole["steps"][1]["heard"] = json!({ "lines": ["heading 1, Pay", "button, unlabelled"] });
+    whole["comments"] = json!([{ "n": 1, "by": "Sam", "guest": true, "text": "Why is Pay grey?", "step": 2, "replies": [{ "by": "Ada", "guest": false, "text": "Fixed today" }] }]);
+    whole["more"]["comments"] = json!(4);
+    whole["notesMore"] = json!(3);
+    whole["notes"] = json!([{ "kind": "comment", "by": "Ada", "guest": false, "text": "Check the cart", "step": null, "resolved": true }, { "kind": "sticky", "by": "Lin", "guest": false, "text": "No receipt here", "step": 2, "reached": true }]);
     whole["debrief"]["judged"] = json!("Researcher’s read: Bought it, with a surprise at Pay.");
     whole["moments"] = json!({ "items": [{ "step": 2, "title": "The total changed at Pay" }], "wouldMove": "Show shipping in the cart.", "worked": ["Quick checkout"] });
     whole["outcome"]["questions"] = json!([{ "text": "Can I see the full price before paying?", "answered": false }]);
@@ -671,7 +681,7 @@ fn steps_print_what_json_has_and_a_score_without_a_total_keeps_its_parts() {
         String::from_utf8_lossy(&out.stdout).to_string()
     };
     let steps = run(&["--steps"]);
-    for shown in ["Thought: Why did it go up?", "Mood: confused", "Researcher’s read: Bought it", "One change Mira asked for: Show shipping in the cart.", "step 2  The total changed at Pay", "✗ Can I see the full price before paying?", "success (achievable 50)"] {
+    for shown in ["Thought: Why did it go up?", "Mood: confused", "Researcher’s read: Bought it", "One change Mira asked for: Show shipping in the cart.", "step 2  The total changed at Pay", "✗ Can I see the full price before paying?", "success (achievable 50)", "Looked for: “Basket”, found nothing", "Page title: Pay | Shop", "Looked for: “Pay”, found “Pay later”", "Screen reader: heading 1, Pay · button, unlabelled", "Sam (guest) at step 2: “Why is Pay grey?”", "Ada: “Fixed today”", "Ada, resolved: “Check the cart”", "Lin on the page reached by step 2: “No receipt here”", "and 7 more"] {
         assert!(steps.contains(shown), "{shown}: {steps}");
     }
     assert_eq!(steps.matches("Quick checkout").count(), 1, "{steps}");
@@ -1470,6 +1480,31 @@ fn a_steps_picture_is_saved_with_the_login_and_a_missing_one_is_named() {
         let line = String::from_utf8_lossy(&out.stderr).to_string();
         assert!(line.contains(said) && (code == "no-still" || !line.contains("no picture")), "{line}");
     }
+
+    // Catches the step's own picture saved as the one after it: a service that doesn't know `after` sends it, and says no
+    // `afterStill`, so none is asked for. One that keeps them back says why.
+    let after = |step: &str| {
+        let out = impeccable(&env, &["journeys", "still", "j1", step, "after", "--json"]).output().unwrap();
+        (out.status.code(), stdout_json(&out), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let whole = |more: Value| {
+        let mut answer = json!({ "id": "j1", "state": "done", "steps": [{ "n": 1, "did": "Opened /" }, { "n": 2, "did": "Clicked Buy", "afterStill": format!("{}/app/acme/outings/j1/stills/2?after=1", fake.url) }] });
+        answer.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        answer
+    };
+    answer(&fake, "GET", "/cli/v1/journeys/j1?detail=1", 200, whole(json!({})));
+    fake.route("GET", "/cli/v1/journeys/j1/stills/2?after=1", 200, vec![("content-type", "image/png".into())], b"PNG-after".to_vec());
+    let (code, v, _) = after("2");
+    let file = v["file"].as_str().unwrap();
+    assert_eq!((code, &v["after"], file.ends_with("impeccable-journey-j1-step-2-after.png")), (Some(0), &json!(true), true));
+    assert_eq!(std::fs::read(file).unwrap(), b"PNG-after");
+    let _ = std::fs::remove_file(file);
+    let none = json!({ "error": "no-still", "id": "j1" });
+    let (code, v, line) = after("1");
+    assert_eq!((code, &v, line.contains("no picture after step 1")), (Some(2), &none, true), "{line}");
+    answer(&fake, "GET", "/cli/v1/journeys/j1?detail=1", 200, whole(json!({ "steps": [{ "n": 1, "did": "Opened /" }], "aftersNote": "Only the video shows them." })));
+    let (code, v, line) = after("1");
+    assert_eq!((code, &v, line.contains("Only the video shows them.")), (Some(2), &none, true), "{line}");
 
     let out = impeccable(&env, &["journeys", "still", "j1"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
