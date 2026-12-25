@@ -1,0 +1,7 @@
+{
+  "stdout": "Usage: impeccable look <page or url> [--out <dir>] [--diff <prev-digest.json>] [--json] [--no-dark]\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}
