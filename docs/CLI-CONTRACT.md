@@ -4429,7 +4429,11 @@ trying the page. A cancelled journey with no replay names its page.
   doesn't let the person write to the journey's repository now), 409
   `not-ended` and 409 `not-shareable`. A journey in the person's own space
   shares the same way. A bare 404 where the journey itself reads is
-  `not-built`.
+  `not-built`. Making a link needs the `journeys:share` scope, which
+  `login` asks for whenever the service lists it and the consent page
+  leaves unticked; a sign-in without it is 403 `insufficient_scope`, whose
+  line says to run `login --force` and tick Share journeys publicly.
+  `--revoke` never needs it.
 
 The plan. A Chrome start with `--url` and a goal (not `--pr`, a saved
 journey or `--save`) may come back with a plan: `plan.steps`, each `{text,
@@ -4609,11 +4613,13 @@ already), and `no-access` with `no-workspace` or `moved` (see the service's
 refusals below). Each prints its own line. With no `why`, or one this version
 has no line for, the code's own line is printed and `--json` carries no `why`.
 
-Sign-in is `impeccable login`. It requests `journeys:start` only when the
-service lists it in `scopes_supported`. The command never starts a sign-in:
-signed out, expired, or holding a grant without the scope (403
-`insufficient_scope`), it prints one line naming `impeccable login` and exits
-4 without retrying.
+Sign-in is `impeccable login`. It requests `journeys:start` and
+`journeys:share` each only when the service lists it in `scopes_supported`. The
+command never starts a sign-in: signed out, expired, or holding a grant without
+`journeys:start` (403 `insufficient_scope`), it prints one line naming
+`impeccable login` and exits 4 without retrying. Making a link without
+`journeys:share` is the exception: its line names `login --force`, since a plain
+`login` keeps a sign-in whose person left sharing unticked, and it exits 2.
 
 Requests, all on the account service with the CLI grant:
 

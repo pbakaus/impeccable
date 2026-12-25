@@ -24,15 +24,22 @@ fn impeccable(env: &HashMap<String, String>, args: &[&str]) -> Command {
     cmd
 }
 
-fn signed_in(name: &str) -> (Fake, HashMap<String, String>) {
-    let fake = Fake::start();
-    fake.knobs.lock().unwrap().journeys = true;
-    let env = fake.env(name);
-    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+/// Runs a sign-in that opens the consent page, and allows it there.
+fn sign_in(env: &HashMap<String, String>, args: &[&str]) {
+    let mut child = impeccable(env, args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut url = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
+}
+
+fn signed_in(name: &str) -> (Fake, HashMap<String, String>) {
+    let fake = Fake::start();
+    fake.knobs.lock().unwrap().journeys = true;
+    let env = fake.env(name);
+    sign_in(&env, &["login", "--no-browser"]);
+    // The sign-in asks for the share permission the service lists.
+    assert!(fake.record.lock().unwrap().scopes[0].split(' ').any(|s| s == "journeys:share"));
     (fake, env)
 }
 
@@ -47,7 +54,8 @@ fn text(out: &Output) -> (String, String) {
 #[test]
 fn a_share_link_is_made_printed_and_turned_off() {
     // Catches: the link not reaching stdout (or reaching it under --json beside other words), --revoke not sent or
-    // not said, a refusal with no line of its own, and --revoke taken by another journeys command.
+    // not said, a refusal with no line of its own (a sign-in without the share permission included), and --revoke
+    // taken by another journeys command.
     let (fake, env) = signed_in("journeys-share");
     let link = format!("{}/app/-/shared?t=abc", fake.url);
     answer(&fake, 200, json!({ "id": "j1", "link": link, "expiresAt": "2027-01-20T00:00:00.000Z" }));
@@ -70,6 +78,7 @@ fn a_share_link_is_made_printed_and_turned_off() {
         (403, "no-access", "GitHub doesn't let you write"),
         (409, "not-ended", "hasn't ended yet"),
         (409, "not-shareable", "Use Share on its page"),
+        (403, "insufficient_scope", "tick Share journeys publicly"),
     ] {
         answer(&fake, status, json!({ "error": code }));
         let out = impeccable(&env, &["journeys", "share", "j1", "--json"]).output().unwrap();
@@ -82,4 +91,32 @@ fn a_share_link_is_made_printed_and_turned_off() {
     let out = impeccable(&env, &["journeys", "stop", "j1", "--revoke"]).output().unwrap();
     assert_eq!((out.status.code(), fake.hits(SHARE)), (Some(2), hits));
     assert!(text(&out).1.contains("--revoke goes with `journeys share <id>`") || text(&out).0.contains("--revoke goes with"), "{:?}", text(&out));
+}
+
+#[test]
+fn a_declined_share_permission_is_asked_for_again_only_by_login_force() {
+    // Catches: every `login` reopening the consent page for someone who left sharing unticked, and `login --force`, which
+    // the refusal names, not asking for it.
+    let fake = Fake::start();
+    {
+        let mut knobs = fake.knobs.lock().unwrap();
+        (knobs.journeys, knobs.share_denied) = (true, true);
+    }
+    let env = fake.env("journeys-share-declined");
+    sign_in(&env, &["login", "--no-browser"]);
+    // It would wait at a consent page it opened, so its first line is read before its end.
+    let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    if line.contains("/oauth/authorize") {
+        child.kill().unwrap();
+        panic!("a plain login opened the consent page again");
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success() && text(&out).1.contains("Already signed in"), "{}", text(&out).1);
+    assert_eq!(fake.record.lock().unwrap().scopes.len(), 1);
+    sign_in(&env, &["login", "--force", "--no-browser"]);
+    let record = fake.record.lock().unwrap();
+    assert_eq!(record.scopes.len(), 2);
+    assert!(record.scopes[1].split(' ').any(|s| s == "journeys:share"));
 }

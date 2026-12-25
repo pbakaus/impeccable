@@ -53,8 +53,10 @@ pub struct Knobs {
     pub cli_mcp: bool,
     /// The service stops offering sign-in (`impeccable_sign_in_open` false), as production does before launch.
     pub sign_in_closed: bool,
-    /// Journeys switched on: `scopes_supported` lists `journeys:start`.
+    /// Journeys switched on: `scopes_supported` lists `journeys:start` and `journeys:share`.
     pub journeys: bool,
+    /// The person left Share journeys publicly unticked: the grant lacks `journeys:share`.
+    pub share_denied: bool,
     /// The grant lacks `health:write` (the person unchecked it): uploads 403.
     pub health_denied: bool,
     /// Extra routes, answered before the built-in ones:
@@ -576,7 +578,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         if k.design_read { scopes.push("design:read"); }
                         if k.critiques { scopes.push("critiques:write"); }
                         if k.worlds { scopes.push("worlds:read"); }
-                        if k.journeys { scopes.push("journeys:start"); }
+                        if k.journeys { scopes.extend(["journeys:start", "journeys:share"]); }
                         if k.cli_mcp {
                             for s in ["needs-you:read", "needs-you:write", "personas:read", "personas:write", "taste:read", "taste:write", "journeys:start", "artifacts:write"] {
                                 if !scopes.contains(&s) { scopes.push(s); }
@@ -615,6 +617,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                         "design:read" => k.design_read,
                         "worlds:read" => k.worlds,
                         "journeys:start" => k.journeys || k.cli_mcp,
+                        "journeys:share" => k.journeys,
                         "needs-you:read" | "needs-you:write" | "personas:read" | "personas:write" | "taste:write" | "artifacts:write" => k.cli_mcp,
                         _ => false,
                     })
@@ -650,6 +653,7 @@ fn serve(mut stream: TcpStream, issuer: &str, knobs: &Mutex<Knobs>, record: &Mut
                                         "design:write" => !k.design_denied,
                                         "design:read" => !k.design_read_denied,
                                         "critiques:write" => !k.critiques_denied,
+                                        "journeys:share" => !k.share_denied,
                                         _ => true,
                                     })
                                     .collect();
