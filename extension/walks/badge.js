@@ -31,7 +31,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   const CSS = `
     :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; }
     :host([data-signin="yes"]) { top: 18px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%); }
-    .pill { all: initial; visibility: inherit; direction: ltr; box-sizing: border-box; width: max-content; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 19px;
+    .pill { all: initial; visibility: inherit; direction: ltr; box-sizing: border-box; flex: none; width: max-content; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 19px;
       background: oklch(99.5% 0 0); color: oklch(13% 0 0); box-shadow: 0 1px 1px oklch(13% 0 0 / 0.05), 0 2px 3px oklch(13% 0 0 / 0.04), 0 6px 12px oklch(13% 0 0 / 0.08);
       font: 500 12px/1.35 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
     .pill[data-signin="yes"] { gap: 12px; padding: 10px 12px 10px 16px; border: 2px solid oklch(84% 0.19 80.46); border-radius: 14px; justify-content: center;

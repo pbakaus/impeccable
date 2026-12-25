@@ -6174,9 +6174,9 @@ describe('walk badge on a narrow page', () => {
         // A Yes counts only once the badge has been in plain sight for a moment: pressed until it does.
         for (const end = Date.now() + 10_000; !(await press(at[1])).includes('yes') && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 100); });
         assert.deepEqual(await press(at[2]), ['no', 'yes', 'stop'], what);
-        // The page can style the badge's host: a wider or narrower one moves no button.
-        for (const width of ['900px', '40px']) {
-          await page.evaluate((to) => { document.querySelector('impeccable-walk').style.width = to; }, width);
+        // The page can style the badge's host: a wider or narrower one moves no button, whatever its layout.
+        for (const [display, width] of ['block', 'flex', 'grid'].flatMap((one) => [[one, '900px'], [one, '300px'], [one, '40px']])) {
+          await page.evaluate((...to) => { [document.querySelector('impeccable-walk').style.display, document.querySelector('impeccable-walk').style.width] = to; }, display, width);
           assert.deepEqual(await page.evaluate(() => globalThis.where()), at, what);
         }
         await page.close();
