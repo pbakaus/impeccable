@@ -108,8 +108,6 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   let askedAt = 0;
   let asked = '';
   let spot = null;
-  let yesAt = null;
-  const same = (box, put) => put !== null && ['left', 'top', 'width', 'height'].every((side) => Math.abs(box[side] - put[side]) <= 1);
   const look = (entry) => { seenSince = entry.isVisible && entry.intersectionRatio > 0.99 ? (seenSince ?? performance.now()) : null; };
   const watch = typeof IntersectionObserver === 'function' && 'isVisible' in (globalThis.IntersectionObserverEntry?.prototype ?? {})
     ? new IntersectionObserver((entries) => entries.forEach(look), { threshold: [0, 1], trackVisibility: true, delay: 100 })
@@ -126,9 +124,8 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     watch.takeRecords().forEach(look);
     if (seenSince === null || performance.now() - Math.max(seenSince, askedAt) < SEEN_MS) return false;
     if (!plain(host, true) || !plain(document.documentElement, false)) return false;
-    // The pill's own box, not its host's, which the page can style; and the button's, which a font of the page's can move.
-    // Put in its place again, it takes a Yes once it has been seen there for a moment.
-    if (!same(pill.getBoundingClientRect(), spot) || !same(button.getBoundingClientRect(), yesAt)) { place(); return false; }
+    const box = host.getBoundingClientRect();
+    if (Math.abs(box.left - spot.left) > 1 || Math.abs(box.top - spot.top) > 1) return false;
     // A key press clicks at no point: its button's middle stands in.
     const at = button.getBoundingClientRect();
     const [x, y] = event.detail > 0 ? [event.clientX, event.clientY] : [at.left + at.width / 2, at.top + at.height / 2];
@@ -149,33 +146,19 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     if (!fit || !host.isConnected) return;
     const vw = Math.min(fit.w, innerWidth);
     const vh = Math.min(fit.h, innerHeight);
-    // Never wider than what is on screen: a question that ran past the edge took No, Yes and Stop with it. Its size is
-    // its own (`max-content`), whatever room its place leaves, so it is the same before and after it is put there.
+    // Never wider than what is on screen: a question that ran past the edge took No, Yes and Stop with it. Its width is
+    // its own (`max-content`), whatever its host's, so it is the same before and after it is put in its place.
     pill.style.maxWidth = `${Math.min(vw - 32, 720)}px`;
-    const { width, height } = pill.getBoundingClientRect();
-    const [left, top] = pill.dataset.signin === 'yes'
-      ? [Math.max(8, Math.round((vw - width) / 2)), 18]
-      : [Math.max(8, vw - width - 16), Math.max(8, vh - height - 16)];
+    const box = pill.getBoundingClientRect();
+    spot = pill.dataset.signin === 'yes'
+      ? { left: Math.max(8, Math.round((vw - box.width) / 2)), top: 18 }
+      : { left: Math.max(8, vw - box.width - 16), top: Math.max(8, vh - box.height - 16) };
     host.style.transform = 'none';
     host.style.right = 'auto';
     host.style.bottom = 'auto';
-    host.style.left = `${left}px`;
-    host.style.top = `${top}px`;
-    // `spot` and `yesAt` stay where the person began to see them: moved along with each small step, they would let a
-    // page walk Yes anywhere, a part of a pixel at a time.
-    const now = resume.getBoundingClientRect();
-    if (same({ left, top, width, height }, spot) && same(now, yesAt)) return;
-    // Buttons somewhere new are seen anew before a Yes counts. Watched afresh, as Chrome may say nothing more of a pill
-    // it saw off screen a moment ago, on a page that then stays still.
-    spot = { left, top, width, height };
-    yesAt = now;
-    seenSince = null;
-    watch?.disconnect();
-    watch?.observe(pill);
+    host.style.left = `${spot.left}px`;
+    host.style.top = `${spot.top}px`;
   };
-  // A window made smaller leaves no button behind.
-  const resized = (event) => { if (event.isTrusted) place(); };
-  addEventListener('resize', resized);
   const mount = () => {
     if (host.isConnected || !document.documentElement) return;
     document.documentElement.append(glowHost, host);
@@ -216,7 +199,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     beat() { expires = Date.now() + lifeMs; if (glowing) glowing = Date.now() + glowLifeMs; },
     veil(on) { veiled = on; host.style.visibility = on ? 'hidden' : ''; showGlow(); },
     // A badge that went is gone from its world too: one put there again starts afresh.
-    remove() { gone = true; clearInterval(timer); watch?.disconnect(); removeEventListener('resize', resized); host.remove(); glowHost.remove(); if (globalThis.__impeccableWalkBadge === api) delete globalThis.__impeccableWalkBadge; },
+    remove() { gone = true; clearInterval(timer); watch?.disconnect(); host.remove(); glowHost.remove(); if (globalThis.__impeccableWalkBadge === api) delete globalThis.__impeccableWalkBadge; },
   };
   globalThis.__impeccableWalkBadge = api;
 }
