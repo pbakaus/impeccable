@@ -6027,18 +6027,20 @@ describe('walk glow', () => {
     const ticks = [];
     const watchers = [];
     const pressed = [];
+    const resized = [];
     const node = (tag) => ({
       tag, style: {}, dataset: {}, isConnected: false, children: [], listeners: {}, css: {},
       append(...kids) { for (const kid of kids) { kid.isConnected = true; kid.parentNode = this; this.children.push(kid); } },
       remove() { this.isConnected = false; }, setAttribute() {}, addEventListener(type, listener) { this.listeners[type] = listener; },
       attachShadow() { this.shadow = node('#shadow'); return this.shadow; },
-      getBoundingClientRect() { return { left: parseFloat(this.style.left) || 0, top: parseFloat(this.style.top) || 0, width: 100, height: 30 }; },
+      // The pill is where its host is.
+      getBoundingClientRect() { return this.parentNode?.tag === '#shadow' ? host().getBoundingClientRect() : { left: parseFloat(this.style.left) || 0, top: parseFloat(this.style.top) || 0, width: 100, height: 30 }; },
     });
     const root = node('html');
     const at = { cover: null };
     const context = {
       document: { createElement: node, documentElement: root, elementFromPoint: () => at.cover ?? host() }, CSSStyleSheet: class { replaceSync() {} },
-      Date: { now: () => clock.now }, performance: { now: () => clock.now }, setInterval: (fn) => { ticks.push(fn); return 1; }, clearInterval() {}, innerWidth: 800, innerHeight: 600, addEventListener() {},
+      Date: { now: () => clock.now }, performance: { now: () => clock.now }, setInterval: (fn) => { ticks.push(fn); return 1; }, clearInterval() {}, innerWidth: 800, innerHeight: 600, addEventListener: (type, listener) => { if (type === 'resize') resized.push(listener); },
       getComputedStyle: (one) => ({ opacity: '1', visibility: 'visible', transform: 'none', filter: 'none', clipPath: 'none', maskImage: 'none', mixBlendMode: 'normal', zoom: '1', pointerEvents: 'auto', ...one.css }),
       bind: (what) => pressed.push(what),
       ...(observer ? {
@@ -6054,10 +6056,11 @@ describe('walk glow', () => {
     const see = (visible) => { for (const watcher of watchers) watcher.report([{ isVisible: visible, intersectionRatio: 1 }]); };
     // A person's press on the badge's No, Yes (or Continue) or Stop, at a point on it.
     const press = (button) => {
-      const [no, yes, stop] = host().shadow.children[0].children.slice(3);
+      const [no, yes, stop] = host().shadow.children[0].children[3].children;
       ({ no, yes, stop })[button].listeners.click({ isTrusted: true, detail: 1, clientX: 700, clientY: 560 });
     };
-    return { api: context.__impeccableWalkBadge, clock, tick: () => ticks.forEach((fn) => fn()), shows, see, press, pressed, host, at };
+    const resize = (width) => { context.innerWidth = width; for (const listener of resized) listener(); };
+    return { api: context.__impeccableWalkBadge, resize, clock, tick: () => ticks.forEach((fn) => fn()), shows, see, press, pressed, host, at };
   };
   const walking = { title: '', sub: '', stop: 'Stop', resume: '', state: 'walking', step: 1, glow: true };
 
@@ -6104,6 +6107,8 @@ describe('walk glow', () => {
     ['covered or faded, as Chrome sees it', ({ see }) => see(false), []],
     ['faded by the page’s own styles', ({ host }) => { host().css = { opacity: '0.01' }; }, []],
     ['moved from where it was put', ({ host }) => { host().getBoundingClientRect = () => ({ left: 20, top: 20, width: 100, height: 30 }); }, []],
+    ['resized by the page where it stands', ({ host }) => { const at = host().getBoundingClientRect(); host().getBoundingClientRect = () => ({ ...at, width: at.width + 60 }); }, []],
+    ['with its Yes moved inside it', ({ host }) => { host().shadow.children[0].children[3].children[1].getBoundingClientRect = () => ({ left: 700, top: 560, width: 40, height: 24 }); }, []],
     ['under something else at the press', ({ at }) => { at.cover = {}; }, []],
     ['in a Chrome with no visibility check', () => {}, [], { observer: false }],
   ]) {
@@ -6117,6 +6122,38 @@ describe('walk glow', () => {
       assert.deepEqual(at.pressed, sent);
     });
   }
+
+  it('waits for a moment in its new place after a resize that moved it, and not after one that did not', async () => {
+    const at = await page();
+    at.api.set(asking);
+    at.see(true);
+    at.clock.now = 1000;
+    at.resize(900);
+    at.press('yes');
+    assert.deepEqual(at.pressed, ['yes'], 'the window grew past the page: nothing moved');
+    at.resize(500);
+    at.see(true);
+    at.clock.now = 1400;
+    at.press('yes');
+    assert.deepEqual(at.pressed, ['yes'], 'moved, and too soon');
+    at.clock.now = 1600;
+    at.press('yes');
+    assert.deepEqual(at.pressed, ['yes', 'yes']);
+  });
+
+  it('takes a Yes again, after a moment, once a late font has moved it', async () => {
+    const at = await page();
+    at.api.set(asking);
+    at.see(true);
+    at.clock.now = 1000;
+    at.host().shadow.children[0].children[3].children[1].getBoundingClientRect = () => ({ left: 700, top: 560, width: 40, height: 24 });
+    at.press('yes');
+    assert.deepEqual(at.pressed, []);
+    at.see(true);
+    at.clock.now = 1600;
+    at.press('yes');
+    assert.deepEqual(at.pressed, ['yes']);
+  });
 
   it('takes No and Stop on the badge whether or not it can be seen', async () => {
     const at = await page();
@@ -6140,6 +6177,59 @@ describe('walk glow', () => {
     at.api.set({ ...signIn, fit: { w: 1200, h: 800 } });
     assert.equal(at.host().dataset.signin, 'yes');
     assert.equal(at.host().style.top, '18px');
+  });
+});
+
+// Catches a question that runs off a narrow page and takes No, Yes and Stop with it: only a real Chrome lays it out.
+describe('walk badge on a narrow page', () => {
+  it('keeps No, Yes and Stop on screen and pressable, however long the question', async () => {
+    const { badgeInPage, badgeState } = await import('../extension/walks/badge.js');
+    const { default: puppeteer } = await import('puppeteer');
+    const browser = await puppeteer.launch({ headless: true, pipe: true, args: ['--host-resolver-rules=MAP * ~NOTFOUND'] });
+    try {
+      for (const what of ['Delete the to-do “Buy oat milk and bread”', 'Place the order '.repeat(12), 'x'.repeat(200)]) {
+        const page = await browser.newPage();
+        const fit = { w: 390, h: 844 };
+        await page.setViewport({ width: fit.w, height: fit.h });
+        await page.evaluate((source, state) => {
+          const attach = Element.prototype.attachShadow;
+          const roots = [];
+          globalThis.pressed = [];
+          globalThis.bind = (word) => { globalThis.pressed.push(word); };
+          Element.prototype.attachShadow = function (init) { const root = attach.call(this, init); roots.push(root); return root; };
+          (0, eval)(`(${source})`)('bind', 60_000, 60_000);
+          globalThis.__impeccableWalkBadge.set(state);
+          globalThis.where = () => roots.flatMap((root) => [...root.querySelectorAll('button')]).map((button) => {
+            const { left, right, top, bottom } = button.getBoundingClientRect();
+            return { left, right, top, bottom, on: left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight };
+          });
+        }, String(badgeInPage), { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what } }), fit });
+        const press = async (at) => { await page.mouse.click((at.left + at.right) / 2, (at.top + at.bottom) / 2); return page.evaluate(() => globalThis.pressed); };
+        const pressAll = async () => {
+          await page.waitForFunction(() => globalThis.where().every((at) => at.on), { timeout: 5000 });
+          await page.evaluate(() => { globalThis.pressed = []; });
+          const [no, yes, stop] = await page.evaluate(() => globalThis.where());
+          await press(no);
+          // A Yes counts only once the badge has been in plain sight for a moment: pressed until it does.
+          for (const end = Date.now() + 10_000; !(await press(yes)).includes('yes') && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 100); });
+          assert.deepEqual(await press(stop), ['no', 'yes', 'stop'], what);
+        };
+        await pressAll();
+        // The window made smaller, with nothing new said of the journey.
+        await page.setViewport({ width: 320, height: 480 });
+        await pressAll();
+        // The page can style the badge's host: widening it moves no button, and one it pushes aside takes no Yes.
+        const before = await page.evaluate(() => globalThis.where());
+        await page.evaluate(() => { document.querySelector('impeccable-walk').style.width = '900px'; });
+        assert.deepEqual(await page.evaluate(() => globalThis.where()), before, what);
+        await page.evaluate(() => { document.querySelector('impeccable-walk').style.paddingTop = '6px'; globalThis.pressed = []; });
+        await press((await page.evaluate(() => globalThis.where()))[1]);
+        assert.deepEqual(await page.evaluate(() => globalThis.pressed), [], what);
+        await page.close();
+      }
+    } finally {
+      await browser.close();
+    }
   });
 });
 

@@ -31,13 +31,15 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   const CSS = `
     :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; }
     :host([data-signin="yes"]) { top: 18px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%); }
-    .pill { all: initial; visibility: inherit; direction: ltr; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 999px;
+    .pill { all: initial; visibility: inherit; direction: ltr; box-sizing: border-box; width: max-content; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 19px;
       background: oklch(99.5% 0 0); color: oklch(13% 0 0); box-shadow: 0 1px 1px oklch(13% 0 0 / 0.05), 0 2px 3px oklch(13% 0 0 / 0.04), 0 6px 12px oklch(13% 0 0 / 0.08);
-      font: 500 12px/1 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; white-space: nowrap; -webkit-font-smoothing: antialiased; }
-    .pill[data-signin="yes"] { gap: 12px; padding: 10px 12px 10px 16px; border: 2px solid oklch(84% 0.19 80.46); border-radius: 14px; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; white-space: normal;
+      font: 500 12px/1.35 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
+    .pill[data-signin="yes"] { gap: 12px; padding: 10px 12px 10px 16px; border: 2px solid oklch(84% 0.19 80.46); border-radius: 14px; justify-content: center;
       background: oklch(13% 0 0); color: oklch(99.5% 0 0); font-size: 13.5px; line-height: 1.3;
       box-shadow: 0 10px 30px oklch(13% 0 0 / 0.28), 0 0 0 4px oklch(84% 0.19 80.46 / 0.22); }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px oklch(84% 0.19 80 / 0.6); }
+    .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-left: auto; white-space: nowrap; }
+    .pill[data-signin="yes"] .acts { gap: 12px; margin-left: 0; }
+    .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px oklch(84% 0.19 80 / 0.6); }
     .pill[data-state="paused"] .dot, .pill[data-state="takeover"] .dot { background: oklch(70% 0.12 188); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12); }
     .pill[data-signin="yes"] .dot { width: 9px; height: 9px; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 2px oklch(84% 0.19 80.46 / 0.3); }
     .title { font-weight: 600; }
@@ -89,7 +91,10 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   no.type = 'button';
   const stop = el('button', 'stop');
   stop.type = 'button';
-  pill.append(el('span', 'dot'), title, sub, no, resume, stop);
+  // The buttons wrap as one, so a question that takes a line or more never parts No from Yes, or either from Stop.
+  const acts = el('span', 'acts');
+  acts.append(no, resume, stop);
+  pill.append(el('span', 'dot'), title, sub, acts);
   root.append(pill);
   // Only a press a person or the walk really made: a click the page's script made up is not one. While the walk asks,
   // it makes none: every op waits on the answer.
@@ -103,6 +108,8 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   let askedAt = 0;
   let asked = '';
   let spot = null;
+  let yesAt = null;
+  const same = (box, put) => put !== null && ['left', 'top', 'width', 'height'].every((side) => Math.abs(box[side] - put[side]) <= 1);
   const look = (entry) => { seenSince = entry.isVisible && entry.intersectionRatio > 0.99 ? (seenSince ?? performance.now()) : null; };
   const watch = typeof IntersectionObserver === 'function' && 'isVisible' in (globalThis.IntersectionObserverEntry?.prototype ?? {})
     ? new IntersectionObserver((entries) => entries.forEach(look), { threshold: [0, 1], trackVisibility: true, delay: 100 })
@@ -119,8 +126,9 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     watch.takeRecords().forEach(look);
     if (seenSince === null || performance.now() - Math.max(seenSince, askedAt) < SEEN_MS) return false;
     if (!plain(host, true) || !plain(document.documentElement, false)) return false;
-    const box = host.getBoundingClientRect();
-    if (Math.abs(box.left - spot.left) > 1 || Math.abs(box.top - spot.top) > 1) return false;
+    // The pill's own box, not its host's, which the page can style; and the button's, which a font of the page's can move.
+    // Put in its place again, it takes a Yes once it has been seen there for a moment.
+    if (!same(pill.getBoundingClientRect(), spot) || !same(button.getBoundingClientRect(), yesAt)) { place(); return false; }
     // A key press clicks at no point: its button's middle stands in.
     const at = button.getBoundingClientRect();
     const [x, y] = event.detail > 0 ? [event.clientX, event.clientY] : [at.left + at.width / 2, at.top + at.height / 2];
@@ -139,18 +147,29 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   const place = () => {
     // The walk lays the page out at its own size, which can be larger than the window: keep to the part on screen.
     if (!fit || !host.isConnected) return;
-    const box = pill.getBoundingClientRect();
     const vw = Math.min(fit.w, innerWidth);
     const vh = Math.min(fit.h, innerHeight);
-    spot = pill.dataset.signin === 'yes'
-      ? { left: Math.max(8, Math.round((vw - box.width) / 2)), top: 18 }
-      : { left: Math.max(8, vw - box.width - 16), top: Math.max(8, vh - box.height - 16) };
+    // Never wider than what is on screen: a question that ran past the edge took No, Yes and Stop with it. Its size is
+    // its own (`max-content`), whatever room its place leaves, so it is the same before and after it is put there.
+    pill.style.maxWidth = `${Math.min(vw - 32, 720)}px`;
+    const { width, height } = pill.getBoundingClientRect();
+    const [left, top] = pill.dataset.signin === 'yes'
+      ? [Math.max(8, Math.round((vw - width) / 2)), 18]
+      : [Math.max(8, vw - width - 16), Math.max(8, vh - height - 16)];
+    const [spotWas, yesWas] = [spot, yesAt];
+    spot = { left, top, width, height };
     host.style.transform = 'none';
     host.style.right = 'auto';
     host.style.bottom = 'auto';
     host.style.left = `${spot.left}px`;
     host.style.top = `${spot.top}px`;
+    yesAt = resume.getBoundingClientRect();
+    // Buttons somewhere new are seen anew before a Yes counts. Watched afresh, as Chrome may say nothing more of a pill
+    // it saw off screen a moment ago, on a page that then stays still.
+    if (!same(spot, spotWas) || !same(yesAt, yesWas)) { seenSince = null; watch?.disconnect(); watch?.observe(pill); }
   };
+  // A window made smaller leaves no button behind.
+  addEventListener('resize', place);
   const mount = () => {
     if (host.isConnected || !document.documentElement) return;
     document.documentElement.append(glowHost, host);
