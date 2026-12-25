@@ -1,10 +1,12 @@
 //! JS: lib/staleness-deep.mjs (Tier 2, doctor only)
 
 use crate::context::{extract_platform, TargetCandidate};
+use crate::design_lookup::value_end;
 use crate::design_parser::parse_design_md;
 use crate::jsp;
 use crate::staleness::{check_native_platform_evidence, finding, js_truthy, to_relative, unique_roots, Finding};
 use crate::util::{exists, js_trim, read_json, safe_read};
+use impeccable_core::color::{named_color, parse_any_color, Rgba};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -16,15 +18,19 @@ const STYLE_EXTENSIONS: [&str; 4] = ["css", "scss", "sass", "less"];
 const TOKEN_SCRIPT_EXTENSIONS: [&str; 6] = ["json", "js", "ts", "mjs", "cjs", "mts"];
 const TOKEN_NAMES: [&str; 4] = ["token", "theme", "tailwind", "design"];
 
+fn is_stylesheet(p: &str) -> bool {
+    STYLE_EXTENSIONS.contains(&p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str())
+}
+
 /// A file whose values DESIGN.md's colours should be found in.
 pub(crate) fn is_token_file(p: &str) -> bool {
     let lower = p.to_ascii_lowercase();
     let name = lower.rsplit('/').next().unwrap_or(&lower);
     let ext = name.rsplit('.').next().unwrap_or("");
-    STYLE_EXTENSIONS.contains(&ext) || (TOKEN_SCRIPT_EXTENSIONS.contains(&ext) && TOKEN_NAMES.iter().any(|t| name.contains(t)))
+    is_stylesheet(name) || (TOKEN_SCRIPT_EXTENSIONS.contains(&ext) && TOKEN_NAMES.iter().any(|t| name.contains(t)))
 }
 
-/// A colour value as written either way: lower case, no spaces, no leading zero (`oklch(14% 0.018 95)` is
+/// A value that parses as no colour, as written either way: lower case, no spaces, no leading zero (`oklch(14% 0.018 95)` is
 /// `oklch(14%.018 95)`), and short hex spelled out (`#fff` is `#ffffff`).
 fn colour_key(v: &str) -> String {
     static LEADING_ZERO: Lazy<Regex> = Lazy::new(|| Regex::new(r"(^|[^0-9])0\.").unwrap());
@@ -36,6 +42,57 @@ fn colour_key(v: &str) -> String {
     });
     LEADING_ZERO.replace_all(&long, "$1.").chars().filter(|c| !c.is_whitespace()).collect()
 }
+
+/// The text of a token file without its comments. `//` opens one everywhere but in plain CSS; quoted strings, `url(…)`
+/// and the `//` of an address are not comments.
+fn without_comments(text: &str, css: bool) -> String {
+    const KEPT: &str = r#""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|(?i:url)\([^"')]*\)|://"#;
+    static CSS: Lazy<Regex> = Lazy::new(|| Regex::new(&format!(r"(?s)(?P<kept>{KEPT})|/\*.*?(?:\*/|\z)")).unwrap());
+    static OTHER: Lazy<Regex> = Lazy::new(|| Regex::new(&format!(r"(?s)(?P<kept>{KEPT}|`(?:\\.|[^`\\])*`)|/\*.*?(?:\*/|\z)|//[^\n]*")).unwrap());
+    let comments = if css { &CSS } else { &OTHER };
+    comments.replace_all(text, |c: &regex::Captures| c.name("kept").map_or(" ", |m| m.as_str()).to_string()).into_owned()
+}
+
+/// The colours a token file (comments already gone) declares, in any notation `parse_any_color` reads. A stylesheet
+/// declares them in custom properties and in Sass or Less variables, maps included; a script or JSON file has no one
+/// form of declaration, so each of its strings counts.
+fn token_colours(name: &str, text: &str) -> Vec<Rgba> {
+    static DECLARATION: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?:^|[\s{};(,])(?:--|[$@])[\w-]+\s*:").unwrap());
+    static STRING: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?s)"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`"#).unwrap());
+    // `color-mix()` first and whole: its ingredients are not declared colours.
+    static COLOUR: Lazy<Regex> = Lazy::new(|| Regex::new(r"\bcolor-mix\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)").unwrap());
+    let mut colours = Vec::new();
+    // Every colour written in a value, and a value that is a colour's name (`white`, `white !default`).
+    let mut read = |value: &str, named: bool| {
+        let value = value.to_ascii_lowercase();
+        colours.extend(COLOUR.find_iter(&value).filter_map(|m| parse_any_color(Some(m.as_str()))));
+        if named {
+            colours.extend(value.split('!').next().and_then(|v| named_color(v.trim())));
+        }
+    };
+    if is_stylesheet(name) {
+        // Indented Sass ends a value with its line.
+        let ends: &[char] = if name.to_ascii_lowercase().ends_with(".sass") { &['\n', '\r'] } else { &[';', '}'] };
+        for head in DECLARATION.find_iter(text) {
+            let rest = &text[head.end()..];
+            read(&rest[..value_end(rest, ends)], true);
+        }
+    } else {
+        for string in STRING.find_iter(text) {
+            // `"white": "#fefae0"`: a key names a token, it is not the colour white; a ternary (`dark ? 'white' : 'black'`) is a value.
+            let key = text[string.end()..].trim_start().starts_with(':')
+                && matches!(text[..string.start()].trim_end().chars().last(), Some('{' | ',') | None);
+            read(&string.as_str()[1..string.len() - 1], !key);
+        }
+    }
+    colours
+}
+
+/// The same colour, give or take the rounding of a conversion between notations.
+fn same_colour(a: &Rgba, b: &Rgba) -> bool {
+    [a.r - b.r, a.g - b.g, a.b - b.b].iter().all(|d| d.abs() <= 1.0) && (a.alpha_or_one() - b.alpha_or_one()).abs() <= 0.01
+}
+
 /// At most this many names per finding; the rest are counted.
 const NAMED: usize = 5;
 
@@ -98,8 +155,9 @@ pub fn check_design_dead_paths(design: Option<&str>, design_path: Option<&str>, 
 }
 
 /// Colours DESIGN.md's frontmatter declares that none of the token files it names still contain (doctor only: it reads
-/// those files). Said only when at least one declared colour is found, so a palette written in another notation
-/// (hex over `rgb()`) is silent rather than flagged whole.
+/// those files). Colours are compared by value, not by notation; what `parse_any_color` cannot read is looked for as
+/// text. Said only when at least one declared colour is found, so a palette kept in a form neither way finds (bare HSL
+/// channels) is silent rather than flagged whole.
 pub fn check_design_colour_drift(design: Option<&str>, design_path: Option<&str>, project_root: &str, repo_root: Option<&str>) -> Vec<Finding> {
     let (Some(design), Some(design_path)) = (design, design_path) else { return vec![] };
     if project_root.is_empty() {
@@ -107,23 +165,27 @@ pub fn check_design_colour_drift(design: Option<&str>, design_path: Option<&str>
     }
     let rel_design = to_relative(Some(design_path), project_root).unwrap_or_else(|| "DESIGN.md".to_string());
     let (live, _) = named_files(design, design_path, repo_root);
-    let tokens: String = live
+    let files: Vec<(&String, String)> = live
         .iter()
         .filter(|(name, _)| is_token_file(name))
-        .filter_map(|(_, path)| safe_read(&path.to_string_lossy()))
-        .map(|t| colour_key(&t))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if tokens.is_empty() {
+        .filter_map(|(name, path)| safe_read(&path.to_string_lossy()).map(|t| (name, without_comments(&t, name.to_ascii_lowercase().ends_with(".css")))))
+        .collect();
+    if files.is_empty() {
         return vec![];
     }
+    let tokens = files.iter().map(|(_, t)| colour_key(t)).collect::<Vec<_>>().join("\n");
+    let token_colours: Vec<Rgba> = files.iter().flat_map(|(name, t)| token_colours(name, t)).collect();
+    let holds = |v: &str| match parse_any_color(Some(&v.to_ascii_lowercase())) {
+        Some(colour) => token_colours.iter().any(|t| same_colour(t, &colour)),
+        None => tokens.contains(&colour_key(v)),
+    };
     let fm = parse_design_md(design).frontmatter.unwrap_or_default();
     let declared: Vec<(&String, &str)> = fm
         .get("colors")
         .and_then(Value::as_object)
         .map(|colors| colors.iter().filter_map(|(name, v)| v.as_str().map(|v| (name, v.trim()))).filter(|(_, v)| !v.is_empty()).collect())
         .unwrap_or_default();
-    let (found, missing): (Vec<_>, Vec<_>) = declared.iter().partition(|(_, v)| tokens.contains(&colour_key(v)));
+    let (found, missing): (Vec<_>, Vec<_>) = declared.iter().partition(|(_, v)| holds(v));
     if found.is_empty() || missing.is_empty() {
         return vec![];
     }
@@ -629,7 +691,7 @@ mod tests {
 
     /// Catches drift reported from a count of commits instead of what DESIGN.md contradicts: a named file that is gone
     /// (a link's fragment is not part of its name), a declared colour no named token file still contains (short hex is
-    /// the same colour), silence when the palette is written in another notation throughout, and none once it holds.
+    /// the same colour), silence when no declared colour can be found at all, and none once it holds.
     #[test]
     fn design_drift_names_dead_paths_and_colours_the_token_files_lost() {
         use super::{check_design_colour_drift, check_design_dead_paths};
@@ -644,8 +706,12 @@ mod tests {
         assert_eq!(dead.iter().map(|f| f.summary.as_str()).collect::<Vec<_>>(), ["DESIGN.md names files that no longer exist: `src/Card.tsx`, `src/nav/Nav.astro`."]);
         let colours = check_design_colour_drift(Some(design), Some(&path), &root, None);
         assert_eq!(colours.iter().map(|f| f.summary.as_str()).collect::<Vec<_>>(), ["DESIGN.md declares a colour the token files it names no longer contain: `gold #d4af37`."]);
-        // Written another way throughout (hex declared, rgb() and lab() in the tokens): no colour is found, so nothing is said.
+        // Written another way throughout: brand and paper are the same colours as rgb(), the rest are not there.
         write(&root, "styles/tokens.css", ":root { --brand: rgb(200 85 43); --paper: rgb(255 255 255); --ink: lab(20 0 0); --mist: lab(96 1 2); }\n");
+        let colours = check_design_colour_drift(Some(design), Some(&path), &root, None);
+        assert_eq!(colours.iter().map(|f| f.summary.as_str()).collect::<Vec<_>>(), ["DESIGN.md declares colours the token files it names no longer contain: `ink oklch(20% 0 0)`, `mist oklch(96% 0.012 95)`, `gold #d4af37`."]);
+        // Written in a form that is no colour on its own (bare HSL channels): no colour is found, so nothing is said.
+        write(&root, "styles/tokens.css", ":root { --brand: 16 65% 48%; --paper: 0 0% 100%; --ink: 0 0% 9%; --mist: 50 20% 95%; }\n");
         assert!(check_design_colour_drift(Some(design), Some(&path), &root, None).is_empty());
         // The map holds: no finding.
         write(&root, "src/Card.tsx", "export {};\n");
@@ -653,6 +719,162 @@ mod tests {
         write(&root, "styles/tokens.css", ":root { --brand: #c8552b; --paper: #fff; --ink: oklch(20% 0 0); --mist: oklch(96% .012 95); --gold: #D4AF37; }\n");
         assert!(check_design_dead_paths(Some(design), Some(&path), &root, None).is_empty());
         assert!(check_design_colour_drift(Some(design), Some(&path), &root, None).is_empty());
+    }
+
+    /// The colours `tokens` (a file called `name`) no longer holds, of a DESIGN.md that declares `tint` and `ink`.
+    fn lost_colours(name: &str, tokens: &str) -> Vec<String> {
+        let root = tmp();
+        write(&root, name, tokens);
+        let design = format!("---\ncolors:\n  tint: \"#d2d7c7\"\n  ink: \"#2c241c\"\n---\n# D\n\nTokens live in `{name}`.\n");
+        let found = super::check_design_colour_drift(Some(&design), Some(&format!("{root}/DESIGN.md")), &root, None);
+        ["tint #d2d7c7", "ink #2c241c"].iter().filter(|c| found.iter().any(|f| f.summary.contains(*c))).map(|c| c.to_string()).collect()
+    }
+
+    /// Catches a colour reported lost although the token file holds it in another notation (issue 2342).
+    #[test]
+    fn colour_drift_reads_a_token_in_any_notation() {
+        for tint in [
+            "#d2d7c7",
+            "#D2D7C7FF",
+            "color(srgb 0.824314 0.842353 0.779608)",
+            "rgb(210 215 199)",
+            "RGBA(210, 215, 199, 1)",
+            "hsl(79 17% 81%)",
+            "oklch(0.871 0.022 121)",
+            "color-mix(in srgb, rgb(210 215 199) 100%, #000)",
+            "var(--sage, rgb(210 215 199))",
+        ] {
+            assert_eq!(lost_colours("src/tokens.css", &format!(":root {{\n  --tint: {tint};\n  --ink: #2c241c;\n}}\n")), [""; 0], "{tint}");
+        }
+        // Another colour, however it is written, is still drift; so is the same colour at another opacity.
+        for tint in ["color(srgb 0.1 0.2 0.3)", "rgb(210 215 189)", "#d2d7c780", "rgb(210 215 199 / 50%)"] {
+            assert_eq!(lost_colours("src/tokens.css", &format!(":root {{ --tint: {tint}; --ink: #2c241c; }}\n")), ["tint #d2d7c7"], "{tint}");
+        }
+    }
+
+    /// Catches a change hidden by the old value outside a token's declaration: in a comment, or an id selector or an
+    /// ordinary property that happens to spell it (issue 2342).
+    #[test]
+    fn colour_drift_reads_token_declarations_not_comments() {
+        for css in [
+            ":root { --tint: color(srgb 0.1 0.2 0.3); /* was #d2d7c7 */ --ink: #2c241c; }\n",
+            ":root {\n  /* --tint: #d2d7c7; */\n  --tint: #112233;\n  --ink: #2c241c;\n}\n",
+            ":root { --tint: #112233; --ink: #2c241c; }\n#d2d7c7 { margin: 0 }\n.card { color: #d2d7c7 }\n",
+        ] {
+            assert_eq!(lost_colours("src/tokens.css", css), ["tint #d2d7c7"], "{css}");
+        }
+        // A quoted `/*` opens no comment, and `//` is no comment in plain CSS.
+        assert_eq!(lost_colours("src/tokens.css", ":root { --glob: \"/*\"; --tint: #d2d7c7; --end: \"*/\"; --ink: #2c241c; }\n"), [""; 0]);
+        assert_eq!(lost_colours("src/tokens.css", ":root { --img: url(//cdn.test/a.png); --tint: #d2d7c7; --ink: #2c241c; }\n"), [""; 0]);
+    }
+
+    /// Catches a palette kept outside CSS custom properties taken for lost: Sass and Less variables and maps, and the
+    /// strings of a script or JSON file. Their comments, `//` ones included, hold no tokens.
+    #[test]
+    fn colour_drift_reads_sass_less_script_and_json_tokens() {
+        for (name, tokens) in [
+            ("src/_tokens.scss", "// the palette, don't edit\n$tint: rgb(210 215 199);\n$ink: #2c241c !default;\n"),
+            ("src/_tokens.scss", "$palette: (\n  tint: rgb(210 215 199), // sage\n  'ink': #2c241c,\n);\n"),
+            ("src/tokens.sass", "$tint: rgb(210 215 199)\n$ink: #2c241c\n"),
+            ("src/tokens.less", "@tint: rgb(210, 215, 199);\n@ink: #2c241c;\n"),
+            ("src/tokens.less", "@palette: {\n  tint: rgb(210, 215, 199);\n  ink: #2c241c;\n}\n"),
+            ("src/theme.ts", "// don't edit\nexport const theme = { tint: 'rgb(210 215 199)', ink: dark ? \"#2c241c\" : `#fff` };\n"),
+            ("app/tailwind.config.js", "module.exports = { docs: 'https://x.test', colors: { tint: ['rgb(210 215 199)', '#000'], ink: '#2c241c' } };\n"),
+            ("src/tokens.json", "{ \"tint\": { \"$value\": \"rgb(210 215 199)\" }, \"ink\": { \"$value\": \"#2c241c\" } }\n"),
+        ] {
+            assert_eq!(lost_colours(name, tokens), [""; 0], "{name}: {tokens}");
+        }
+        for (name, tokens) in [
+            ("src/_tokens.scss", "$tint: #112233; // was #d2d7c7\n$ink: #2c241c;\n"),
+            ("src/tokens.sass", "$tint: #112233 // was #d2d7c7\n$ink: #2c241c\n"),
+            ("src/tokens.less", "// @tint: #d2d7c7;\n@tint: #112233;\n@ink: #2c241c;\n"),
+            ("src/theme.ts", "export const theme = {\n  // tint: '#d2d7c7',\n  tint: '#112233', /* '#d2d7c7' */\n  ink: '#2c241c',\n};\n"),
+            ("src/tokens.json", "{\n  // \"tint\": \"#d2d7c7\",\n  \"tint\": \"#112233\",\n  \"ink\": \"#2c241c\"\n}\n"),
+        ] {
+            assert_eq!(lost_colours(name, tokens), ["tint #d2d7c7"], "{name}: {tokens}");
+        }
+    }
+
+    /// A colour's name is a value, never the name of the token that holds it.
+    #[test]
+    fn colour_drift_reads_named_colours_as_values_only() {
+        let lost = |name: &str, tokens: &str| {
+            let root = tmp();
+            write(&root, name, tokens);
+            let design = format!("---\ncolors:\n  white: \"#ffffff\"\n  ink: \"#2c241c\"\n---\n# D\n\nTokens: `{name}`.\n");
+            super::check_design_colour_drift(Some(&design), Some(&format!("{root}/DESIGN.md")), &root, None).len()
+        };
+        assert_eq!(lost("src/tokens.css", ":root { --white: white; --ink: #2c241c; }\n"), 0);
+        assert_eq!(lost("src/tokens.json", "{ \"white\": \"White\", \"ink\": \"#2c241c\" }\n"), 0);
+        assert_eq!(lost("src/tokens.css", ":root { --white: #fefae0; --ink: #2c241c; }\n"), 1);
+        assert_eq!(lost("src/tokens.json", "{ \"white\": \"#fefae0\", \"ink\": \"#2c241c\" }\n"), 1);
+    }
+
+    /// Catches raw ingredients inside `color-mix()` leaking as declared token values.
+    #[test]
+    fn colour_drift_does_not_leak_color_mix_ingredients() {
+        for tint in [
+            "color-mix(in srgb, #d2d7c7 20%, #000)",
+            "color-mix(in srgb, rgb(210 215 199) 20%, #000)",
+            "color-mix(in oklch, #d2d7c7 20%, #000)",
+        ] {
+            assert_eq!(lost_colours("src/tokens.css", &format!(":root {{ --tint: {tint}; --ink: #2c241c; }}\n")), ["tint #d2d7c7"], "{tint}");
+        }
+        // A mix whose result equals #d2d7c7 still matches even when neither ingredient is #d2d7c7.
+        assert_eq!(
+            lost_colours("src/tokens.css", ":root { --tint: color-mix(in srgb, #a4ae8f 50%, #ffffff 50%); --ink: #2c241c; }\n"),
+            [""; 0]
+        );
+    }
+
+    /// Catches indented `.sass` declarations scanning past line end, breaking named colours and leaking ordinary rules.
+    #[test]
+    fn colour_drift_ends_indented_sass_declarations_at_newline() {
+        let root = tmp();
+        write(&root, "src/tokens.sass", "$white: white\n$ink: #2c241c\n");
+        let design = "---\ncolors:\n  white: \"#ffffff\"\n  ink: \"#2c241c\"\n---\n# D\n\nTokens: `src/tokens.sass`.\n";
+        assert!(super::check_design_colour_drift(Some(design), Some(&format!("{root}/DESIGN.md")), &root, None).is_empty());
+
+        assert_eq!(
+            lost_colours("src/tokens.sass", "$tint: #112233\n$ink: #2c241c\n.card\n  color: #d2d7c7\n"),
+            ["tint #d2d7c7"]
+        );
+        // Multi-line parenthesized Sass maps still span newlines inside parens without leaking rules after them.
+        assert_eq!(
+            lost_colours("src/tokens.sass", "$palette: (\n  tint: rgb(210 215 199),\n  ink: #2c241c\n)\n.card\n  color: #000\n"),
+            [""; 0]
+        );
+    }
+
+    /// Catches CSS `!important` and Sass `!default`/`!global` hiding a declared named colour.
+    #[test]
+    fn colour_drift_strips_declaration_flags_from_named_colours() {
+        let lost = |name: &str, tokens: &str| {
+            let root = tmp();
+            write(&root, name, tokens);
+            let design = format!("---\ncolors:\n  white: \"#ffffff\"\n  ink: \"#2c241c\"\n---\n# D\n\nTokens: `{name}`.\n");
+            super::check_design_colour_drift(Some(&design), Some(&format!("{root}/DESIGN.md")), &root, None).len()
+        };
+        assert_eq!(lost("src/tokens.scss", "$white: white !default;\n$ink: #2c241c;\n"), 0);
+        assert_eq!(lost("src/tokens.scss", "$white: white !global;\n$ink: #2c241c;\n"), 0);
+        assert_eq!(lost("src/tokens.scss", "$white: white !default !global;\n$ink: #2c241c;\n"), 0);
+        assert_eq!(lost("src/tokens.css", ":root { --white: white !important; --ink: #2c241c; }\n"), 0);
+        assert_eq!(lost("src/tokens.sass", "$white: white !default\n$ink: #2c241c\n"), 0);
+    }
+
+    /// Catches a JS/TS ternary expression misclassifying a named colour string before `:` as an object key.
+    #[test]
+    fn colour_drift_reads_named_colours_in_js_ternaries() {
+        let lost = |name: &str, tokens: &str| {
+            let root = tmp();
+            write(&root, name, tokens);
+            let design = format!("---\ncolors:\n  white: \"#ffffff\"\n  ink: \"#2c241c\"\n---\n# D\n\nTokens: `{name}`.\n");
+            super::check_design_colour_drift(Some(&design), Some(&format!("{root}/DESIGN.md")), &root, None).len()
+        };
+        assert_eq!(lost("src/theme.ts", "export const theme = { bg: dark ? 'white' : 'black', ink: '#2c241c' };\n"), 0);
+        assert_eq!(lost("src/theme.ts", "export const theme = { bg: a ? b ? 'gray' : 'white' : 'black', ink: '#2c241c' };\n"), 0);
+        // Object keys named after colours still do not count as declared colour values.
+        assert_eq!(lost("src/theme.ts", "export const theme = { 'white': '#fefae0', ink: '#2c241c' };\n"), 1);
     }
 
     /// Package names, Tailwind utilities, file-name patterns and formats are not files; names resolve from the repo
