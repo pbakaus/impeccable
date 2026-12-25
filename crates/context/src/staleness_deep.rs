@@ -53,6 +53,49 @@ fn without_comments(text: &str, css: bool) -> String {
     comments.replace_all(text, |c: &regex::Captures| c.name("kept").map_or(" ", |m| m.as_str()).to_string()).into_owned()
 }
 
+/// `parse_any_color`, except `color-mix()` outside `in srgb`: `parse_color_mix` mixes RGB channels directly
+/// regardless of space, so other spaces stay on normalized text matching (`colour_key`).
+fn parse_exact_colour(v: &str) -> Option<Rgba> {
+    static SRGB_MIX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^color-mix\(\s*in\s+srgb\s*,").unwrap());
+    let lower = v.trim().to_ascii_lowercase();
+    if lower.starts_with("color-mix(") && !SRGB_MIX.is_match(&lower) {
+        return None;
+    }
+    parse_any_color(Some(&lower))
+}
+
+/// Split a Sass `(...)` or Less `{...}` map body into top-level `,` / `;` entries and recurse into `key: value` pairs
+/// so named colours like `paper: white` inside maps are read as values.
+fn push_map_named_colours(value: &str, colours: &mut Vec<Rgba>) {
+    let trimmed = value.trim();
+    let inner = if (trimmed.starts_with('(') && trimmed.ends_with(')')) || (trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        return;
+    };
+    let (mut depth, mut start) = (0usize, 0usize);
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            ',' | ';' if depth == 0 => {
+                if let Some((_, val)) = inner[start..idx].split_once(':') {
+                    let val = val.trim();
+                    colours.extend(val.split('!').next().and_then(|v| named_color(v.trim())));
+                    push_map_named_colours(val, colours);
+                }
+                start = idx + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if let Some((_, val)) = inner[start..].split_once(':') {
+        let val = val.trim();
+        colours.extend(val.split('!').next().and_then(|v| named_color(v.trim())));
+        push_map_named_colours(val, colours);
+    }
+}
+
 /// The colours a token file (comments already gone) declares, in any notation `parse_any_color` reads. A stylesheet
 /// declares them in custom properties and in Sass or Less variables, maps included; a script or JSON file has no one
 /// form of declaration, so each of its strings counts.
@@ -62,12 +105,13 @@ fn token_colours(name: &str, text: &str) -> Vec<Rgba> {
     // `color-mix()` first and whole: its ingredients are not declared colours.
     static COLOUR: Lazy<Regex> = Lazy::new(|| Regex::new(r"\bcolor-mix\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)").unwrap());
     let mut colours = Vec::new();
-    // Every colour written in a value, and a value that is a colour's name (`white`, `white !default`).
+    // Every colour written in a value, and a value that is a colour's name (`white`, `white !default`, or map entries).
     let mut read = |value: &str, named: bool| {
         let value = value.to_ascii_lowercase();
-        colours.extend(COLOUR.find_iter(&value).filter_map(|m| parse_any_color(Some(m.as_str()))));
+        colours.extend(COLOUR.find_iter(&value).filter_map(|m| parse_exact_colour(m.as_str())));
         if named {
             colours.extend(value.split('!').next().and_then(|v| named_color(v.trim())));
+            push_map_named_colours(&value, &mut colours);
         }
     };
     if is_stylesheet(name) {
@@ -175,7 +219,7 @@ pub fn check_design_colour_drift(design: Option<&str>, design_path: Option<&str>
     }
     let tokens = files.iter().map(|(_, t)| colour_key(t)).collect::<Vec<_>>().join("\n");
     let token_colours: Vec<Rgba> = files.iter().flat_map(|(name, t)| token_colours(name, t)).collect();
-    let holds = |v: &str| match parse_any_color(Some(&v.to_ascii_lowercase())) {
+    let holds = |v: &str| match parse_exact_colour(v) {
         Some(colour) => token_colours.iter().any(|t| same_colour(t, &colour)),
         None => tokens.contains(&colour_key(v)),
     };
@@ -875,6 +919,43 @@ mod tests {
         assert_eq!(lost("src/theme.ts", "export const theme = { bg: a ? b ? 'gray' : 'white' : 'black', ink: '#2c241c' };\n"), 0);
         // Object keys named after colours still do not count as declared colour values.
         assert_eq!(lost("src/theme.ts", "export const theme = { 'white': '#fefae0', ink: '#2c241c' };\n"), 1);
+    }
+
+    /// Catches named colours inside Sass and Less maps being dropped because `named_color` saw the whole map.
+    #[test]
+    fn colour_drift_reads_named_colours_in_sass_and_less_maps() {
+        let lost = |name: &str, tokens: &str| {
+            let root = tmp();
+            write(&root, name, tokens);
+            let design = format!("---\ncolors:\n  paper: white\n  ink: \"#2c241c\"\n---\n# D\n\nTokens: `{name}`.\n");
+            super::check_design_colour_drift(Some(&design), Some(&format!("{root}/DESIGN.md")), &root, None).len()
+        };
+        assert_eq!(lost("src/tokens.scss", "$palette: (paper: white, ink: #2c241c);\n"), 0);
+        assert_eq!(lost("src/tokens.less", "@palette: { paper: white; ink: #2c241c; };\n"), 0);
+        assert_eq!(lost("src/tokens.scss", "$themes: (light: (paper: white !default, ink: #2c241c));\n"), 0);
+    }
+
+    /// Catches `color-mix()` in different colour spaces comparing equal because `parse_color_mix` mixes RGB channels directly.
+    #[test]
+    fn colour_drift_does_not_equate_different_color_mix_spaces() {
+        let drift = |design_mix: &str, css: &str| {
+            let root = tmp();
+            write(&root, "src/tokens.css", css);
+            let design = format!("---\ncolors:\n  mix: \"{design_mix}\"\n  ink: \"#2c241c\"\n---\n# D\n\nTokens: `src/tokens.css`.\n");
+            super::check_design_colour_drift(Some(&design), Some(&format!("{root}/DESIGN.md")), &root, None)
+        };
+        assert_eq!(
+            drift("color-mix(in srgb-linear, #000, #fff)", ":root { --mix: color-mix(in srgb, #000, #fff); --ink: #2c241c; }\n").len(),
+            1
+        );
+        assert_eq!(
+            drift("color-mix(in srgb, #000, #fff)", ":root { --mix: color-mix(in srgb-linear, #000, #fff); --ink: #2c241c; }\n").len(),
+            1
+        );
+        assert_eq!(
+            drift("color-mix(in srgb-linear, #000, #fff)", ":root { --mix: color-mix(in srgb-linear, #000000, #ffffff); --ink: #2c241c; }\n").len(),
+            0
+        );
     }
 
     /// Package names, Tailwind utilities, file-name patterns and formats are not files; names resolve from the repo
