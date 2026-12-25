@@ -238,8 +238,8 @@ export const COPY = {
     widths: { desktop: 'Desktop', tablet: 'Tablet', phone: 'Phone' },
     /** How the persona sees the page on this journey (../sight.js): the group, each choice, and what it means (the plan's line). */
     sight: 'Sees',
-    sights: { normal: 'Normal eyes', older: 'Blurry, low-contrast vision', 'colour-blind': 'Colour-blind' },
-    sees: { normal: 'Normal eyes: the page as it is', older: 'Blurry, low-contrast vision', 'colour-blind': 'Colour-blind: red and green look alike' },
+    sights: { normal: 'Normal eyes', older: 'Blurry, low-contrast vision', 'colour-blind': 'Color-blind' },
+    sees: { normal: 'Normal eyes: the page as it is', older: 'Blurry, low-contrast vision', 'colour-blind': 'Color-blind: red and green look alike' },
     /**
      * Under each choice's name on hover: how common it is (panel.js `COMMON`). `share` reads "About 5 in 10"; `who` is
      * the persona's name when its card gives an age, else nothing and the figure is a general one. Colour-blind takes
@@ -248,7 +248,7 @@ export const COPY = {
     common: {
       normal: (share, who) => `${share} ${who ? `people in the US ${who}’s age` : 'adults in the US'} wear glasses or contacts.`,
       older: (share, who) => `${share} ${who ? `people in the US ${who}’s age` : 'people in the US over 40'} have a cataract.`,
-      'colour-blind': (men, women) => `About 1 in ${men} men and 1 in ${women} women of Northern European descent have red-green colour blindness.`,
+      'colour-blind': (men, women) => `About 1 in ${men} men and 1 in ${women} women of Northern European descent have red-green color blindness.`,
     },
     share: { about: (n, of) => `About ${n} in ${of}`, fewer: (of) => `Fewer than 1 in ${of}` },
   },
@@ -265,7 +265,7 @@ export const COPY = {
       none: ['None', ''],
       'low-vision': ['Low vision', 'blurry, low contrast'],
       blind: ['Blind', 'uses a screen reader'],
-      'colour-blind': ['Colour-blind', 'red and green look alike'],
+      'colour-blind': ['Color-blind', 'red and green look alike'],
       motor: ['Unsteady hands', 'slow and imprecise with a mouse or touch'],
       hearing: ['Hard of hearing', 'needs captions'],
       cognitive: ['Focus and memory', 'needs one step at a time'],
@@ -339,7 +339,7 @@ export const COPY = {
     start: 'Start journey',
     at: { tablet: 'At tablet width, 820 × 1180', phone: 'At phone width, 390 × 844' },
     /** The width picked, when the server could not be asked whether it takes one: the walk runs as the tab is. */
-    atDesktop: 'At desktop width. Couldn’t check that your server takes another.',
+    atDesktop: 'At desktop width. Other widths aren’t available right now.',
   },
 
   walking: {
@@ -363,8 +363,8 @@ export const COPY = {
   /** Continue or Hand back refused (control.js `attempt`), by why; `go` is the button's own name. */
   refused: {
     'sign-in': (go) => `Still on the sign-in page. Finish signing in, then press ${go}.`,
-    script: (go) => `Couldn’t switch off our page scripts yet. Press ${go} to try again.`,
-    tab: (go) => `Something else has hold of that tab. Close it, then press ${go} again.`,
+    script: (go) => `Not quite ready. Press ${go} again.`,
+    tab: (go) => `DevTools or another extension may be using that tab. Close it, then press ${go} again.`,
     closed: () => 'That tab closed. Press Stop to end the journey.',
   },
   /** Before a deed the server marked (delete, pay, send), or before another site, on a journey with no plan: nothing is done until Yes. */
@@ -475,10 +475,10 @@ export const COPY = {
 
   failed: {
     'tab-closed': told('ended', 'tab-closed'),
-    connection: 'The connection dropped.',
+    connection: 'The connection dropped. Try again.',
     'switched-off': told('ended', 'switched-off'),
     'left-site': (site) => told('ended', 'left-site', { host: hostOf(site) }),
-    unguarded: 'Chrome wouldn’t let the journey guard this page, so it stopped. Try again.',
+    unguarded: 'The journey couldn’t run its safety checks on this page, so it stopped. Try again.',
     unanswered: (site, name) => told('ended', 'unanswered', { persona: name }),
     'held-too-long': told('ended', 'held-too-long'),
   },
@@ -496,7 +496,7 @@ export const COPY = {
   tabGroup: (name) => `Impeccable · ${name}`,
 
   /** The corner of every picture on a journey whose persona sees differently (../sight.js). */
-  seenAs: { older: 'As seen with blurry, low-contrast vision', 'colour-blind': 'As seen with colour blindness' },
+  seenAs: { older: 'As seen with blurry, low-contrast vision', 'colour-blind': 'As seen with color blindness' },
 
   /** The first time the panel is signed in: two screens, then the home. `points`: [icon, the fact, the fine print, a link after it: [words, url]]. */
   firstRun: {
