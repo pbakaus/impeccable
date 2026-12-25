@@ -1,0 +1,7 @@
+{
+  "stdout": "",
+  "stderr": "--live-token requires --live-port\nUsage: impeccable live-sandbox <file> [--port PORT] [--live-port PORT --live-token TOKEN] [--no-live] [--json]\n",
+  "exit": 2,
+  "signal": null,
+  "files": {}
+}
