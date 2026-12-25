@@ -6,7 +6,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.55"
+version = "0.1.56"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
