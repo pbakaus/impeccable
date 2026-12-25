@@ -53,46 +53,46 @@ fn without_comments(text: &str, css: bool) -> String {
     comments.replace_all(text, |c: &regex::Captures| c.name("kept").map_or(" ", |m| m.as_str()).to_string()).into_owned()
 }
 
-/// `parse_any_color`, except `color-mix()` outside `in srgb`: `parse_color_mix` mixes RGB channels directly
-/// regardless of space, so other spaces stay on normalized text matching (`colour_key`).
+/// `parse_any_color`, except `color-mix()` when it or any nested `color-mix()` is outside `in srgb`:
+/// `parse_color_mix` mixes RGB channels directly regardless of space, so other spaces stay on normalized text matching.
 fn parse_exact_colour(v: &str) -> Option<Rgba> {
     static SRGB_MIX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^color-mix\(\s*in\s+srgb\s*,").unwrap());
     let lower = v.trim().to_ascii_lowercase();
-    if lower.starts_with("color-mix(") && !SRGB_MIX.is_match(&lower) {
+    if lower.match_indices("color-mix(").any(|(i, _)| !SRGB_MIX.is_match(&lower[i..])) {
         return None;
     }
     parse_any_color(Some(&lower))
 }
 
-/// Split a Sass `(...)` or Less `{...}` map body into top-level `,` / `;` entries and recurse into `key: value` pairs
-/// so named colours like `paper: white` inside maps are read as values.
+/// Split a Sass `(...)` or Less `{...}` map body (with optional trailing `!default`/`!global`) into top-level `,`/`;`
+/// entries using string-aware `value_end`, then recurse into `key: value` pairs for named colours.
 fn push_map_named_colours(value: &str, colours: &mut Vec<Rgba>) {
     let trimmed = value.trim();
-    let inner = if (trimmed.starts_with('(') && trimmed.ends_with(')')) || (trimmed.starts_with('{') && trimmed.ends_with('}')) {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        return;
+    let close = match trimmed.chars().next() {
+        Some('(') => ')',
+        Some('{') => '}',
+        _ => return,
     };
-    let (mut depth, mut start) = (0usize, 0usize);
-    for (idx, ch) in inner.char_indices() {
-        match ch {
-            '(' | '{' | '[' => depth += 1,
-            ')' | '}' | ']' => depth = depth.saturating_sub(1),
-            ',' | ';' if depth == 0 => {
-                if let Some((_, val)) = inner[start..idx].split_once(':') {
-                    let val = val.trim();
-                    colours.extend(val.split('!').next().and_then(|v| named_color(v.trim())));
-                    push_map_named_colours(val, colours);
-                }
-                start = idx + ch.len_utf8();
-            }
-            _ => {}
-        }
+    let end = 1 + value_end(&trimmed[1..], &[close]);
+    if end >= trimmed.len() {
+        return;
     }
-    if let Some((_, val)) = inner[start..].split_once(':') {
-        let val = val.trim();
-        colours.extend(val.split('!').next().and_then(|v| named_color(v.trim())));
-        push_map_named_colours(val, colours);
+    let tail = trimmed[end + 1..].trim();
+    if !tail.is_empty() && !tail.starts_with('!') {
+        return;
+    }
+    let mut rest = &trimmed[1..end];
+    while !rest.is_empty() {
+        let n = value_end(rest, &[',', ';']);
+        let entry = rest[..n].trim();
+        let c = value_end(entry, &[':']);
+        if c < entry.len() {
+            let val = entry[c + 1..].trim();
+            let bare = val[..value_end(val, &['!'])].trim();
+            colours.extend(named_color(bare));
+            push_map_named_colours(val, colours);
+        }
+        rest = if n < rest.len() { &rest[n + 1..] } else { "" };
     }
 }
 
@@ -932,7 +932,20 @@ mod tests {
         };
         assert_eq!(lost("src/tokens.scss", "$palette: (paper: white, ink: #2c241c);\n"), 0);
         assert_eq!(lost("src/tokens.less", "@palette: { paper: white; ink: #2c241c; };\n"), 0);
-        assert_eq!(lost("src/tokens.scss", "$themes: (light: (paper: white !default, ink: #2c241c));\n"), 0);
+        assert_eq!(lost("src/tokens.scss", "$palette: (\n  paper: white,\n  ink: #2c241c,\n) !default;\n"), 0);
+        assert_eq!(lost("src/tokens.scss", "$palette: (\n  paper: white,\n  ink: #2c241c,\n) !global;\n"), 0);
+        assert_eq!(lost("src/tokens.scss", "$themes: (light: (paper: white, ink: #2c241c)) !default;\n"), 0);
+        // Quotes inside map keys/values must neither hide real named colours nor fabricate missing ones.
+        assert_eq!(lost("src/tokens.scss", "$palette: (note: \"hi (there\", paper: white, ink: #2c241c);\n"), 0);
+        assert_eq!(lost("src/tokens.scss", "$palette: (\"https://example.com\": white, ink: #2c241c);\n"), 0);
+        let fabricated = |tokens: &str| {
+            let root = tmp();
+            write(&root, "src/tokens.scss", tokens);
+            let design = "---\ncolors:\n  brand: red\n  ink: \"#2c241c\"\n---\n# D\n\nTokens: `src/tokens.scss`.\n";
+            super::check_design_colour_drift(Some(design), Some(&format!("{root}/DESIGN.md")), &root, None).len()
+        };
+        assert_eq!(fabricated("$palette: (note: \"foo, x: red, bar\", ink: #2c241c);\n"), 1);
+        assert_eq!(fabricated("$palette: (\"a:red!x\": #123456, ink: #2c241c);\n"), 1);
     }
 
     /// Catches `color-mix()` in different colour spaces comparing equal because `parse_color_mix` mixes RGB channels directly.
@@ -954,6 +967,18 @@ mod tests {
         );
         assert_eq!(
             drift("color-mix(in srgb-linear, #000, #fff)", ":root { --mix: color-mix(in srgb-linear, #000000, #ffffff); --ink: #2c241c; }\n").len(),
+            0
+        );
+        // Nested non-sRGB color-mix() inside an outer `in srgb` mix must not falsely match pure `in srgb`.
+        assert_eq!(
+            drift(
+                "color-mix(in srgb, color-mix(in srgb, #000, #fff), #fff)",
+                ":root { --m: color-mix(in srgb, color-mix(in oklch, #000, #fff), #fff); --ink: #2c241c; }\n"
+            ).len(),
+            1
+        );
+        assert_eq!(
+            drift("#c0c0c0", ":root { --m: color-mix(in srgb, color-mix(in srgb, #000, #fff), #fff); --ink: #2c241c; }\n").len(),
             0
         );
     }
