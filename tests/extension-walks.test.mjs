@@ -6040,7 +6040,7 @@ describe('walk glow', () => {
     const at = { cover: null };
     const context = {
       document: { createElement: node, documentElement: root, elementFromPoint: () => at.cover ?? host() }, CSSStyleSheet: class { replaceSync() {} },
-      Date: { now: () => clock.now }, performance: { now: () => clock.now }, setInterval: (fn) => { ticks.push(fn); return 1; }, clearInterval() {}, innerWidth: 800, innerHeight: 600, addEventListener: (type, listener) => { if (type === 'resize') resized.push(listener); },
+      Date: { now: () => clock.now }, performance: { now: () => clock.now }, setInterval: (fn) => { ticks.push(fn); return 1; }, clearInterval() {}, innerWidth: 800, innerHeight: 600, addEventListener: (type, listener) => { if (type === 'resize') resized.push(listener); }, removeEventListener() {},
       getComputedStyle: (one) => ({ opacity: '1', visibility: 'visible', transform: 'none', filter: 'none', clipPath: 'none', maskImage: 'none', mixBlendMode: 'normal', zoom: '1', pointerEvents: 'auto', ...one.css }),
       bind: (what) => pressed.push(what),
       ...(observer ? {
@@ -6059,7 +6059,7 @@ describe('walk glow', () => {
       const [no, yes, stop] = host().shadow.children[0].children[3].children;
       ({ no, yes, stop })[button].listeners.click({ isTrusted: true, detail: 1, clientX: 700, clientY: 560 });
     };
-    const resize = (width) => { context.innerWidth = width; for (const listener of resized) listener(); };
+    const resize = (width) => { context.innerWidth = width; for (const listener of resized) listener({ isTrusted: true }); };
     return { api: context.__impeccableWalkBadge, resize, clock, tick: () => ticks.forEach((fn) => fn()), shows, see, press, pressed, host, at };
   };
   const walking = { title: '', sub: '', stop: 'Stop', resume: '', state: 'walking', step: 1, glow: true };
@@ -6139,6 +6139,18 @@ describe('walk glow', () => {
     at.clock.now = 1600;
     at.press('yes');
     assert.deepEqual(at.pressed, ['yes', 'yes']);
+  });
+
+  it('says nothing for a Yes walked away from where it was seen, however small each step', async () => {
+    const at = await page();
+    at.api.set(asking);
+    at.see(true);
+    at.clock.now = 1000;
+    let left = 0;
+    at.host().shadow.children[0].children[3].children[1].getBoundingClientRect = () => ({ left, top: 0, width: 100, height: 30 });
+    for (; left < 60; left += 0.5) at.resize(800);
+    at.press('yes');
+    assert.deepEqual(at.pressed, []);
   });
 
   it('takes a Yes again, after a moment, once a late font has moved it', async () => {

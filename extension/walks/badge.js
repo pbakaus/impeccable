@@ -156,20 +156,26 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     const [left, top] = pill.dataset.signin === 'yes'
       ? [Math.max(8, Math.round((vw - width) / 2)), 18]
       : [Math.max(8, vw - width - 16), Math.max(8, vh - height - 16)];
-    const [spotWas, yesWas] = [spot, yesAt];
-    spot = { left, top, width, height };
     host.style.transform = 'none';
     host.style.right = 'auto';
     host.style.bottom = 'auto';
-    host.style.left = `${spot.left}px`;
-    host.style.top = `${spot.top}px`;
-    yesAt = resume.getBoundingClientRect();
+    host.style.left = `${left}px`;
+    host.style.top = `${top}px`;
+    // `spot` and `yesAt` stay where the person began to see them: moved along with each small step, they would let a
+    // page walk Yes anywhere, a part of a pixel at a time.
+    const now = resume.getBoundingClientRect();
+    if (same({ left, top, width, height }, spot) && same(now, yesAt)) return;
     // Buttons somewhere new are seen anew before a Yes counts. Watched afresh, as Chrome may say nothing more of a pill
     // it saw off screen a moment ago, on a page that then stays still.
-    if (!same(spot, spotWas) || !same(yesAt, yesWas)) { seenSince = null; watch?.disconnect(); watch?.observe(pill); }
+    spot = { left, top, width, height };
+    yesAt = now;
+    seenSince = null;
+    watch?.disconnect();
+    watch?.observe(pill);
   };
   // A window made smaller leaves no button behind.
-  addEventListener('resize', place);
+  const resized = (event) => { if (event.isTrusted) place(); };
+  addEventListener('resize', resized);
   const mount = () => {
     if (host.isConnected || !document.documentElement) return;
     document.documentElement.append(glowHost, host);
@@ -210,7 +216,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     beat() { expires = Date.now() + lifeMs; if (glowing) glowing = Date.now() + glowLifeMs; },
     veil(on) { veiled = on; host.style.visibility = on ? 'hidden' : ''; showGlow(); },
     // A badge that went is gone from its world too: one put there again starts afresh.
-    remove() { gone = true; clearInterval(timer); watch?.disconnect(); host.remove(); glowHost.remove(); if (globalThis.__impeccableWalkBadge === api) delete globalThis.__impeccableWalkBadge; },
+    remove() { gone = true; clearInterval(timer); watch?.disconnect(); removeEventListener('resize', resized); host.remove(); glowHost.remove(); if (globalThis.__impeccableWalkBadge === api) delete globalThis.__impeccableWalkBadge; },
   };
   globalThis.__impeccableWalkBadge = api;
 }
