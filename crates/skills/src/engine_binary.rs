@@ -389,24 +389,32 @@ mod tests {
         (base, seen)
     }
 
-    const ENGINE: &[u8] = b"engine";
+    // Distinct bytes, so a digest checked or stamped for the wrong asset shows.
+    const ENGINE: &[u8] = b"arm64 engine";
+    const ENGINE_X64: &[u8] = b"x64 engine, another length";
     const ARM_PATH: &str = "/engine-v7.7.9/impeccable-windows-arm64.exe";
     const X64_PATH: &str = "/engine-v7.7.9/impeccable-windows-x64.exe";
 
-    /// Runs the install as Windows on ARM against a manifest listing `assets`
-    /// (each with the digest of `ENGINE`). Returns (cached bytes, requests, stderr).
+    /// Runs the install as Windows on ARM against a manifest listing `assets`,
+    /// each with the digest of its own engine. A filled cache must carry a
+    /// stamp for the bytes in it. Returns (cached bytes, requests, stderr).
     fn install_on_windows_arm(
         name: &str,
         assets: &[&str],
         files: &'static [(&'static str, &'static [u8])],
     ) -> (Option<Vec<u8>>, Vec<String>, String) {
-        let digest = hex(&Sha256::digest(ENGINE));
         let root = std::env::temp_dir().join(format!("impeccable-woa-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let skill = root.join("skill");
         std::fs::create_dir_all(skill.join("scripts")).unwrap();
         std::fs::write(skill.join("scripts/VERSION"), "7.7.9\n").unwrap();
-        let manifest: String = assets.iter().map(|a| format!("7.7.9 {a} {digest}\n")).collect();
+        let manifest: String = assets
+            .iter()
+            .map(|a| {
+                let engine = if a.contains("x64") { ENGINE_X64 } else { ENGINE };
+                format!("7.7.9 {a} {}\n", hex(&Sha256::digest(engine)))
+            })
+            .collect();
         std::fs::write(skill.join("scripts/engine-checksums.txt"), manifest).unwrap();
         let (base, seen) = routing_server(files);
         let env: util::Env = [
@@ -419,7 +427,14 @@ mod tests {
         // Twice: a cache filled by either asset must count as verified.
         install_engine_binaries_for("windows", "arm64", &sys, &mut io, &dirs);
         install_engine_binaries_for("windows", "arm64", &sys, &mut io, &dirs);
-        let cached = std::fs::read(cache_binary_path(&sys, "7.7.9", "windows")).ok();
+        let cache_path = cache_binary_path(&sys, "7.7.9", "windows");
+        let cached = std::fs::read(&cache_path).ok();
+        if let Some(bytes) = &cached {
+            assert_eq!(
+                util::read_text(&format!("{cache_path}.verified")).unwrap(),
+                format!("{} {}\n", hex(&Sha256::digest(bytes)), bytes.len())
+            );
+        }
         let requests = seen.lock().unwrap().clone();
         let stderr = String::from_utf8_lossy(&captured.stderr.borrow()).into_owned();
         let _ = std::fs::remove_dir_all(&root);
@@ -439,9 +454,9 @@ mod tests {
         let (cached, requests, stderr) = install_on_windows_arm(
             "x64-only",
             &["impeccable-windows-x64.exe"],
-            &[(X64_PATH, ENGINE)],
+            &[(X64_PATH, ENGINE_X64)],
         );
-        assert_eq!(cached.as_deref(), Some(ENGINE), "{stderr}");
+        assert_eq!(cached.as_deref(), Some(ENGINE_X64), "{stderr}");
         assert_eq!(requests, [X64_PATH]);
         assert_eq!(stderr, "");
     }
@@ -451,7 +466,7 @@ mod tests {
         let (cached, requests, stderr) = install_on_windows_arm(
             "native",
             &["impeccable-windows-arm64.exe", "impeccable-windows-x64.exe"],
-            &[(ARM_PATH, ENGINE), (X64_PATH, ENGINE)],
+            &[(ARM_PATH, ENGINE), (X64_PATH, ENGINE_X64)],
         );
         assert_eq!(cached.as_deref(), Some(ENGINE), "{stderr}");
         assert_eq!(requests, [ARM_PATH]);
@@ -462,9 +477,9 @@ mod tests {
         let (cached, requests, stderr) = install_on_windows_arm(
             "missing",
             &["impeccable-windows-arm64.exe", "impeccable-windows-x64.exe"],
-            &[(X64_PATH, ENGINE)],
+            &[(X64_PATH, ENGINE_X64)],
         );
-        assert_eq!(cached.as_deref(), Some(ENGINE), "{stderr}");
+        assert_eq!(cached.as_deref(), Some(ENGINE_X64), "{stderr}");
         assert_eq!(requests, [ARM_PATH, X64_PATH]);
         assert_eq!(stderr, "");
     }
@@ -474,7 +489,7 @@ mod tests {
         let (cached, requests, stderr) = install_on_windows_arm(
             "mismatch",
             &["impeccable-windows-arm64.exe", "impeccable-windows-x64.exe"],
-            &[(ARM_PATH, b"tampered"), (X64_PATH, ENGINE)],
+            &[(ARM_PATH, b"tampered"), (X64_PATH, ENGINE_X64)],
         );
         assert_eq!(cached, None);
         assert_eq!(requests, [ARM_PATH, ARM_PATH], "one attempt per run");

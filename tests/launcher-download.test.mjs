@@ -879,6 +879,34 @@ for (const [name, present, expected] of [
   });
 }
 
+test('cmd launcher on Windows ARM64 runs a bundled x64 sibling without downloading', { skip: WINDOWS ? false : 'Windows-only cmd.exe check' }, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-woa-cmd-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const scripts = path.join(root, 'scripts');
+  const sibling = path.join(scripts, 'bin', 'windows-x64', 'impeccable.exe');
+  fs.mkdirSync(path.dirname(sibling), { recursive: true });
+  fs.copyFileSync(process.execPath, sibling);
+  fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+  fs.copyFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), path.join(scripts, 'impeccable.cmd'));
+  fs.writeFileSync(path.join(root, 'engine-probe.js'), "console.log('impeccable-engine 0.0.0-test');\n");
+  // cmd.exe replaces an inherited PROCESSOR_ARCHITECTURE with the host's, so
+  // the value is set inside the shell that runs the launcher.
+  fs.writeFileSync(path.join(root, 'as-arm64.cmd'), '@set "PROCESSOR_ARCHITECTURE=ARM64"\r\n@call "%~dp0scripts\\impeccable.cmd" %*\r\n');
+  const result = spawnSync(COMSPEC, ['/d', '/c', 'as-arm64.cmd', 'engine-probe'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 20000,
+    env: {
+      PATH: `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`,
+      SystemRoot: process.env.SystemRoot, ComSpec: COMSPEC, HOME: root, USERPROFILE: root, TEMP: root, TMP: root,
+      IMPECCABLE_HOME: path.join(root, 'cache'), IMPECCABLE_DOWNLOAD_BASE: 'http://127.0.0.1:9',
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'impeccable-engine 0.0.0-test');
+  assert.equal(result.stderr, '');
+});
+
 // #1462: Windows hook commands spell the launcher C:\...\scripts\impeccable,
 // and Git Bash hands that backslash-only $0 to the script. On Windows this runs
 // the launcher through Git's own sh; elsewhere a directory literally named

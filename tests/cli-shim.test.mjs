@@ -279,19 +279,30 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
   const X64_PATH = `/engine-v${VERSION}/${X64_ASSET}`;
   const runArm = (line, options) => runShim(['hi'], { line, exe: 'impeccable.exe', nodeOptions: onWindowsArm, ...options });
   const exeEntries = [path.join(VERSION, 'impeccable.exe'), path.join(VERSION, 'impeccable.exe.verified')];
+  // Distinct bytes, so a digest checked or stamped for the wrong asset shows.
+  const X64_PAYLOAD = Buffer.from('#!/bin/sh\necho "x64-fake-engine $*"\n');
+  const X64_DIGEST = createHash('sha256').update(X64_PAYLOAD).digest('hex');
+  const X64_STAMP = `${X64_DIGEST} ${X64_PAYLOAD.length}`;
+  const readStamp = (home) => fs.readFileSync(path.join(home, 'bin', VERSION, 'impeccable.exe.verified'), 'utf8').trim();
   const WRONG = Buffer.from('#!/bin/sh\necho "tampered"\n');
 
   it('downloads the x64 engine on Windows on ARM when the manifest has no arm64 line', async () => {
-    routes.set(X64_PATH, { body: PAYLOAD });
-    const res = await runArm(`${VERSION} ${X64_ASSET} ${DIGEST}`);
+    routes.set(X64_PATH, { body: X64_PAYLOAD });
+    const res = await runArm(`${VERSION} ${X64_ASSET} ${X64_DIGEST}`);
     assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /fake-engine hi/);
+    assert.match(res.stdout, /x64-fake-engine hi/);
     assert.deepEqual(requests, [X64_PATH], 'no arm64 request without an arm64 line');
     assert.deepEqual(cacheEntries(res.home), exeEntries);
-    assert.equal(fs.readFileSync(path.join(res.home, 'bin', VERSION, 'impeccable.exe.verified'), 'utf8').trim(), `${DIGEST} ${PAYLOAD.length}`);
+    assert.equal(readStamp(res.home), X64_STAMP);
+    const again = await run(path.join(res.home, 'cli', 'bin', 'cli.js'), ['again'], {
+      ...process.env, IMPECCABLE_HOME: res.home, IMPECCABLE_DOWNLOAD_BASE: base, IMPECCABLE_BIN: '', NODE_OPTIONS: onWindowsArm,
+    });
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /x64-fake-engine again/);
+    assert.deepEqual(requests, [X64_PATH], 'the cached x64 engine is reused');
   });
 
-  const bothLines = `${VERSION} ${ARM_ASSET} ${DIGEST}\n${VERSION} ${X64_ASSET} ${DIGEST}`;
+  const bothLines = `${VERSION} ${ARM_ASSET} ${DIGEST}\n${VERSION} ${X64_ASSET} ${X64_DIGEST}`;
 
   it('prefers the native arm64 engine when the manifest has both', async () => {
     routes.set(ARM_PATH, { body: PAYLOAD });
@@ -304,10 +315,11 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
   for (const status of [404, 503]) {
     it(`falls back to x64 when the arm64 asset answers ${status}`, async () => {
       routes.set(ARM_PATH, { status });
-      routes.set(X64_PATH, { body: PAYLOAD });
+      routes.set(X64_PATH, { body: X64_PAYLOAD });
       const res = await runArm(bothLines);
       assert.equal(res.status, 0, res.stderr);
-      assert.match(res.stdout, /fake-engine hi/);
+      assert.match(res.stdout, /x64-fake-engine hi/);
+      assert.equal(readStamp(res.home), X64_STAMP);
       assert.equal(res.stderr, '', 'a recovered download says nothing');
       assert.deepEqual(requests, [ARM_PATH, X64_PATH]);
     });
@@ -325,7 +337,7 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
 
   it('refuses x64 bytes that fail verification on Windows on ARM', async () => {
     routes.set(X64_PATH, { body: WRONG });
-    const res = await runArm(`${VERSION} ${X64_ASSET} ${DIGEST}`);
+    const res = await runArm(`${VERSION} ${X64_ASSET} ${X64_DIGEST}`);
     assert.equal(res.status, 127);
     assert.match(res.stderr, /checksum mismatch downloading .*windows-x64/);
     assert.deepEqual(cacheEntries(res.home), []);
