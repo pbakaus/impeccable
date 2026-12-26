@@ -361,7 +361,7 @@ describe('stable pointer', () => {
       const c = route.match(/\/contents\/([^?]+)(?:\?ref=(.+))?$/);
       if (c && method === 'GET') {
         const ref = decodeURIComponent(c[2]);
-        const text = ref === 'main' ? files[c[1]] : (ref === 'p' ? Object.values(branches).at(-1)?.[c[1]] : branches[ref]?.[c[1]]);
+        const text = (ref === 'main' || ref === 'm') ? files[c[1]] : (ref === 'p' ? Object.values(branches).at(-1)?.[c[1]] : branches[ref]?.[c[1]]);
         if (text === undefined) { const e = new Error('404'); e.status = 404; throw e; }
         return { content: Buffer.from(text).toString('base64'), sha: 'x' };
       }

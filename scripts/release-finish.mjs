@@ -406,22 +406,28 @@ export async function movePointer(api, {
   const parsedNotes = changelog ? parseReleaseNotes(changelog) : null;
   const file = channel === 'beta' ? POINTER : STABLE_POINTER;
   const body = pointerJson(version, sha256, { quiet });
-  const stable = await fileAt(api, SITE, STABLE_POINTER, 'main');
+  // Pin one immutable main SHA for every initial read AND branch creation so
+  // concurrent site merges cannot race between reading changelog.astro and
+  // cutting the bot branch.
+  const { object: startMain } = await api('GET', `/repos/${SITE}/git/ref/heads/main`);
+  const startMainSha = startMain.sha;
+  const stable = await fileAt(api, SITE, STABLE_POINTER, startMainSha);
   const stableVersion = stable && JSON.parse(stable.text).skills;
   if (stableVersion && cmp(version, stableVersion) < 0) throw new NeedsPerson(`${channel} ${version} is older than stable ${stableVersion}`);
   const opts = (m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 15_000 * minutes, sleep, now });
-  const onMain = await fileAt(api, SITE, file, 'main');
+  const onMain = await fileAt(api, SITE, file, startMainSha);
   const pointerNeedsUpdate = onMain?.text !== body;
 
+  const changelogDate = date ?? formatChangelogDate();
   let changelogMain = null;
   let nextChangelogText = null;
   let changelogNeedsUpdate = false;
   if (parsedNotes) {
-    changelogMain = await fileAt(api, SITE, CHANGELOG_FILE, 'main');
-    if (!changelogMain) throw new NeedsPerson(`could not read ${CHANGELOG_FILE} from ${SITE} main`);
+    changelogMain = await fileAt(api, SITE, CHANGELOG_FILE, startMainSha);
+    if (!changelogMain) throw new NeedsPerson(`could not read ${CHANGELOG_FILE} from ${SITE} at ${startMainSha.slice(0, 7)}`);
     const inserted = insertChangelogEntry(changelogMain.text, {
       version,
-      date: date ?? formatChangelogDate(),
+      date: changelogDate,
       lead: parsedNotes.lead,
       items: parsedNotes.items,
       allowPrelaunch,
@@ -439,9 +445,8 @@ export async function movePointer(api, {
 
   if (expectedFiles.size > 0) {
     const branch = `bot/${channel}-pointer-${version}${quiet ? '-quiet' : ''}`;
-    const { object } = await api('GET', `/repos/${SITE}/git/ref/heads/main`);
     try {
-      await api('POST', `/repos/${SITE}/git/refs`, { ref: `refs/heads/${branch}`, sha: object.sha });
+      await api('POST', `/repos/${SITE}/git/refs`, { ref: `refs/heads/${branch}`, sha: startMainSha });
     } catch (e) {
       if (e.status !== 422) throw e; // the branch exists from an earlier attempt
     }
@@ -507,9 +512,25 @@ export async function movePointer(api, {
       }
     }
     if (changelogNeedsUpdate) {
+      let expectedChangelog = nextChangelogText;
+      if (mainRef.sha !== startMainSha) {
+        const latestMainCl = await fileAt(api, SITE, CHANGELOG_FILE, mainRef.sha);
+        if (!latestMainCl) {
+          throw new NeedsPerson(`could not read ${CHANGELOG_FILE} from ${SITE} at ${mainRef.sha.slice(0, 7)}`);
+        }
+        if (latestMainCl.text !== changelogMain.text) {
+          expectedChangelog = insertChangelogEntry(latestMainCl.text, {
+            version,
+            date: changelogDate,
+            lead: parsedNotes.lead,
+            items: parsedNotes.items,
+            allowPrelaunch,
+          }).text;
+        }
+      }
       const clAtHead = await fileAt(api, SITE, CHANGELOG_FILE, head);
-      if (clAtHead?.text !== nextChangelogText) {
-        throw new NeedsPerson(`impeccable-site#${pr.number} ${CHANGELOG_FILE} at ${head.slice(0, 7)} does not match expected changelog entry`);
+      if (clAtHead?.text !== expectedChangelog) {
+        throw new NeedsPerson(`impeccable-site#${pr.number} ${CHANGELOG_FILE} at ${head.slice(0, 7)} does not match expected changelog entry for current main (${mainRef.sha.slice(0, 7)}); rerun to rebuild on latest main`);
       }
     }
     let retriedChecks = null;

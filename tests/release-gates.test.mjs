@@ -15,6 +15,7 @@ import {
   signedOutGate, paragraphs, runGates, workspaceVersion,
   prelaunchWords, prelaunchCopyGate, signInOffered, fetchEngineIntegrities,
 } from '../scripts/release-gates.mjs';
+import { resolveAutoBumpResume } from '../scripts/release-bump.mjs';
 
 const V = '4.14.0';
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -361,6 +362,85 @@ describe('release gates', () => {
     });
     assert.deepEqual(auto.map((g) => g.id), ['versions', 'lock', 'pro-keyring', 'notes', 'tags', 'signed-out']);
     assert.equal(auto.every((g) => g.ok), true);
+  });
+
+  it('resolveAutoBumpResume handles fresh runs, resumed bookkeeping/checksum branches, and refuses tampered or merged branches', () => {
+    const syncYml = 'env:\n  GENERATED_PATHS: >-\n    .claude\n    plugin\n';
+    const root = repo('resume-auto', {
+      mainFiles: {
+        ...agreeing('4.13.21'),
+        '.github/workflows/sync-generated-output.yml': syncYml,
+        'skill/scripts/engine-checksums.txt': 'old\n',
+        'crates/core/src/lib.rs': 'pub fn a() {}\n',
+      },
+    });
+    const mainSha = git(root, 'rev-parse', 'HEAD');
+    const branch = `release/skill-${V}`;
+
+    // 1. Fresh run: remote branch does not exist yet -> autoBump stays true on mainSha.
+    const fresh = resolveAutoBumpResume(root, { branch, mainSha });
+    assert.equal(fresh.ok, true);
+    assert.equal(fresh.resumed, false);
+    assert.equal(fresh.autoBump, true);
+    assert.equal(fresh.targetRef, mainSha);
+    assert.equal(fresh.baseSha, mainSha);
+
+    // 2. Bookkeeping commit + engine-v tag pushed -> resolves to branch and passes tagsGate!
+    git(root, 'checkout', '-b', branch);
+    const bumped = agreeing(V);
+    delete bumped['site/pages/changelog.astro'];
+    writeAll(root, { ...bumped, '.claude/skills/impeccable/SKILL.md': 'synced\n' });
+    git(root, 'add', '.');
+    git(root, 'commit', '-q', '-m', `Bump ${V}`);
+    const bumpSha = git(root, 'rev-parse', 'HEAD');
+    git(root, 'tag', `engine-v${V}`, bumpSha);
+    git(root, 'push', '-q', 'origin', branch, `engine-v${V}`);
+    git(root, 'checkout', '-q', 'main');
+
+    const resumedBump = resolveAutoBumpResume(root, { branch, mainSha });
+    assert.equal(resumedBump.ok, true, resumedBump.detail);
+    assert.equal(resumedBump.resumed, true, resumedBump.detail);
+    assert.equal(resumedBump.autoBump, false);
+    assert.equal(resumedBump.targetRef, branch);
+    assert.equal(resumedBump.expectedSha, bumpSha);
+    assert.equal(resumedBump.baseSha, mainSha);
+
+    // Checking out the resolved branch lets tagsGate pass with --allow-existing-tags-at-head.
+    git(root, 'checkout', '-q', branch);
+    assert.equal(tagsGate(root, V, { allowExistingTagsAtHead: true }).ok, true);
+
+    // 3. Checksums commit added on top of bookkeeping -> still resumes cleanly and tagsGate still passes!
+    writeAll(root, { 'skill/scripts/engine-checksums.txt': `${V} impeccable-linux-x64 ${'a'.repeat(64)}\n` });
+    git(root, 'add', '.');
+    git(root, 'commit', '-q', '-m', 'Record checksums');
+    const checksumSha = git(root, 'rev-parse', 'HEAD');
+    git(root, 'push', '-q', 'origin', branch);
+    git(root, 'checkout', '-q', 'main');
+
+    const resumedChecksums = resolveAutoBumpResume(root, { branch, mainSha });
+    assert.equal(resumedChecksums.ok, true);
+    assert.equal(resumedChecksums.resumed, true);
+    assert.equal(resumedChecksums.expectedSha, checksumSha);
+    git(root, 'checkout', '-q', branch);
+    assert.equal(tagsGate(root, V, { allowExistingTagsAtHead: true }).ok, true);
+
+    // 4. Non-bookkeeping commit on the release branch fails closed!
+    writeAll(root, { 'crates/core/src/lib.rs': 'pub fn evil() {}\n' });
+    git(root, 'add', '.');
+    git(root, 'commit', '-q', '-m', 'Sneaky source change');
+    git(root, 'push', '-q', 'origin', branch);
+    git(root, 'checkout', '-q', 'main');
+
+    const tampered = resolveAutoBumpResume(root, { branch, mainSha });
+    assert.equal(tampered.ok, false);
+    assert.match(tampered.detail, /non-bookkeeping file\(s\).*crates\/core\/src\/lib\.rs/);
+
+    // 5. Already-merged branch fails closed!
+    git(root, 'merge', '--ff-only', '-q', branch);
+    const mergedMainSha = git(root, 'rev-parse', 'HEAD');
+    const merged = resolveAutoBumpResume(root, { branch, mainSha: mergedMainSha });
+    assert.equal(merged.ok, false);
+    assert.match(merged.detail, /already merged/);
   });
 });
 

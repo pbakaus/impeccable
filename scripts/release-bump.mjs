@@ -303,6 +303,79 @@ export function exportBookkeeping(root, { version, generated = readGeneratedPath
   return { schema: 1, version, baseSha, entries };
 }
 
+const RESUME_CHECKSUM_COPY_RE = /^(?:skill|[^/]+(?:\/[^/]+)*\/impeccable)\/scripts\/engine-checksums\.txt$/;
+
+/**
+ * Resolves the target checkout for an auto-bump run when `resume=true` and no
+ * explicit `branch` was passed. If `origin/<branch>` does not exist yet, the
+ * run proceeds as a fresh auto-bump from `mainSha`. If it exists, verifies it
+ * is unmerged, has 1–3 commits ahead of its merge-base with `mainSha`, and
+ * changed only release bookkeeping files, then returns it for resume so
+ * `tagsGate`, build jobs, and `publish` verify its existing release lineage.
+ */
+export function resolveAutoBumpResume(root, { branch, mainSha, remote = 'origin' } = {}) {
+  const refuse = (detail) => ({ ok: false, detail });
+  if (!branch || !/^release\/[A-Za-z0-9._-]+$/.test(branch)) {
+    return refuse(`invalid release branch: ${branch ?? '(missing)'}`);
+  }
+  if (!/^[0-9a-f]{40}$/.test(mainSha ?? '')) {
+    return refuse(`invalid main SHA: ${mainSha ?? '(missing)'}`);
+  }
+  let branchSha;
+  try {
+    branchSha = git(root, ['rev-parse', '-q', '--verify', `refs/remotes/${remote}/${branch}^{commit}`]).trim();
+  } catch {
+    return {
+      ok: true,
+      resumed: false,
+      autoBump: true,
+      targetRef: mainSha,
+      expectedSha: mainSha,
+      baseSha: mainSha,
+      detail: `${remote}/${branch} does not exist yet; starting fresh auto-bump from ${mainSha.slice(0, 9)}`,
+    };
+  }
+  let merged = false;
+  try {
+    git(root, ['merge-base', '--is-ancestor', branchSha, mainSha]);
+    merged = true;
+  } catch {}
+  if (merged) {
+    return refuse(`${remote}/${branch} (${branchSha.slice(0, 9)}) is already merged into ${mainSha.slice(0, 9)}; rerun the failed publish job instead of dispatching a new resume run`);
+  }
+  let base;
+  try {
+    base = git(root, ['merge-base', mainSha, branchSha]).trim();
+  } catch {
+    return refuse(`${remote}/${branch} (${branchSha.slice(0, 9)}) shares no common ancestor with ${mainSha.slice(0, 9)}`);
+  }
+  const count = Number(git(root, ['rev-list', '--count', `${base}..${branchSha}`]).trim());
+  if (!Number.isInteger(count) || count < 1 || count > 3) {
+    return refuse(`${remote}/${branch} (${branchSha.slice(0, 9)}) has ${count} commit(s) ahead of ${base.slice(0, 9)} (expected 1–3 release commits); inspect and pass branch explicitly`);
+  }
+  const changed = git(root, ['diff', '--name-only', '--no-renames', `${base}..${branchSha}`]).trim();
+  const files = changed ? changed.split('\n').filter(Boolean) : [];
+  const generated = readGeneratedPaths(root);
+  const allowed = (file) => (
+    isAllowedBookkeepingPath(file, generated)
+    || RESUME_CHECKSUM_COPY_RE.test(file)
+    || file === 'bun.lock'
+  );
+  const unexpected = files.filter((f) => !allowed(f));
+  if (unexpected.length) {
+    return refuse(`${remote}/${branch} changed non-bookkeeping file(s) since ${base.slice(0, 9)}: ${unexpected.join(', ')}`);
+  }
+  return {
+    ok: true,
+    resumed: true,
+    autoBump: false,
+    targetRef: branch,
+    expectedSha: branchSha,
+    baseSha: base,
+    detail: `resuming ${remote}/${branch} at ${branchSha.slice(0, 9)} (${count} bookkeeping commit(s) ahead of ${base.slice(0, 9)})`,
+  };
+}
+
 async function main(argv) {
   const [command, ...rest] = argv;
   const value = (name) => {
@@ -326,8 +399,18 @@ async function main(argv) {
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, `${JSON.stringify(manifest)}\n`);
     console.log(`✓ exported ${manifest.entries.length} bookkeeping file(s) for ${version} (${manifest.baseSha.slice(0, 7)})`);
+  } else if (command === 'resolve-resume') {
+    const branch = need('--branch');
+    const mainSha = value('--main-sha') || git(root, ['rev-parse', 'HEAD']).trim();
+    const resolved = resolveAutoBumpResume(root, { branch, mainSha });
+    if (rest.includes('--json')) {
+      console.log(JSON.stringify(resolved, null, 2));
+    } else {
+      console.log(`${resolved.ok ? '✓' : '✗'} resume: ${resolved.detail}`);
+    }
+    if (!resolved.ok) process.exit(1);
   } else {
-    throw new Error('usage: release-bump.mjs <bump|export-bookkeeping> --version X.Y.Z …');
+    throw new Error('usage: release-bump.mjs <bump|export-bookkeeping|resolve-resume> …');
   }
 }
 

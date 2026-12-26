@@ -237,6 +237,21 @@ describe('workflow execution boundaries', () => {
     expect(genBookkeepingStep?.run).toContain('--no-zips');
     expect(genBookkeepingStep?.env?.RELEASE_APP_PRIVATE_KEY).toBeUndefined();
 
+    // publish verifies npm >= 11.21.0 (OIDC dist-tag) before publishing, using a SHA-512-pinned offline tarball if needed.
+    const npmStep = publish.steps.find((st) => st.name?.includes('OIDC dist-tag (>= 11.21.0)'));
+    expect(npmStep).toBeDefined();
+    expect(npmStep?.run).toContain('b>=21');
+    expect(npmStep?.run).toContain('sha512sum --check -');
+    expect(npmStep?.run).toContain('--ignore-scripts --offline');
+    expect(publish.steps.indexOf(npmStep)).toBeLessThan(publish.steps.indexOf(engineRelease));
+
+    // gates resolves an existing auto-bump branch on resume=true and verifies checked-out SHA matches expected_sha.
+    const resolveStep = release.jobs.gates.steps.find((st) => st.name === 'Resolve auto-bump resume branch');
+    expect(resolveStep?.run).toContain('release-bump.mjs resolve-resume');
+    const pinStep = release.jobs.gates.steps.find((st) => st.name === 'Pin the release commit');
+    expect(pinStep?.env?.EXPECTED_SHA).toBe('${{ steps.resolve.outputs.expected_sha }}');
+    expect(pinStep?.run).toContain('$EXPECTED_SHA');
+
     // Artifact downloads stay on the same-run runtime-token path (never github-token / run-id).
     for (const [jobName, job] of Object.entries(release.jobs)) {
       for (const st of job.steps ?? []) {

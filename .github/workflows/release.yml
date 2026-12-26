@@ -79,7 +79,8 @@ jobs:
     outputs:
       version: ${{ steps.inputs.outputs.version }}
       branch: ${{ steps.inputs.outputs.branch }}
-      auto_bump: ${{ steps.inputs.outputs.auto_bump }}
+      auto_bump: ${{ steps.resolve.outputs.auto_bump }}
+      base_sha: ${{ steps.resolve.outputs.base_sha }}
       notify: ${{ steps.inputs.outputs.notify }}
       beta_only: ${{ steps.inputs.outputs.beta_only }}
       allow_prelaunch: ${{ steps.inputs.outputs.allow_prelaunch }}
@@ -142,21 +143,72 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Target source checkout: pre-cut release branch when supplied, otherwise the main commit at github.sha.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # When resume=true on an auto-bump release (blank branch) and a previous
+      # attempt already created origin/release/skill-<version>, verify that
+      # branch's bookkeeping lineage and resume against it instead of checking
+      # its tags against the original main commit.
+      - name: Resolve auto-bump resume branch
+        id: resolve
+        env:
+          AUTO_BUMP: ${{ steps.inputs.outputs.auto_bump }}
+          BRANCH: ${{ steps.inputs.outputs.branch }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          set -euo pipefail
+          if [ "$AUTO_BUMP" = "true" ] && [ "$RESUME" = "true" ]; then
+            out="$(node scripts/release-bump.mjs resolve-resume --branch "$BRANCH" --main-sha "$GITHUB_SHA" --json || true)"
+            node -e '
+              const r = JSON.parse(process.argv[1]);
+              if (!r.ok) { console.error(`::error::${r.detail}`); process.exit(1); }
+              console.log(`::notice::${r.detail}`);
+              const fs = require("fs");
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, [
+                `auto_bump=${r.autoBump ? "true" : "false"}`,
+                `target_ref=${r.targetRef}`,
+                `expected_sha=${r.expectedSha}`,
+                `base_sha=${r.baseSha}`,
+              ].join("\n") + "\n");
+            ' "$out"
+          elif [ "$AUTO_BUMP" = "true" ]; then
+            {
+              echo "auto_bump=true"
+              echo "target_ref=${GITHUB_SHA}"
+              echo "expected_sha=${GITHUB_SHA}"
+              echo "base_sha=${GITHUB_SHA}"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "auto_bump=false"
+              echo "target_ref=${BRANCH}"
+              echo "expected_sha="
+              echo "base_sha="
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      # Target source checkout: pre-cut or resumed release branch, otherwise the main commit at github.sha.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.inputs.outputs.auto_bump == 'true' && github.sha || steps.inputs.outputs.branch }}
+          ref: ${{ steps.resolve.outputs.target_ref }}
           path: release-src
           fetch-depth: 0
           persist-credentials: false
 
       - name: Pin the release commit
         id: pin
-        run: echo "sha=$(git -C release-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
+        env:
+          EXPECTED_SHA: ${{ steps.resolve.outputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          sha="$(git -C release-src rev-parse HEAD)"
+          if [ -n "$EXPECTED_SHA" ] && [ "$sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::release-src checked out ${sha}, expected ${EXPECTED_SHA}"
+            exit 1
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Extract release notes and optional ticket
         id: notes
@@ -215,7 +267,7 @@ jobs:
         continue-on-error: ${{ steps.inputs.outputs.dry_run == 'true' }}
         env:
           VERSION: ${{ steps.inputs.outputs.version }}
-          AUTO_BUMP: ${{ steps.inputs.outputs.auto_bump }}
+          AUTO_BUMP: ${{ steps.resolve.outputs.auto_bump }}
           HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
           ALLOW_PRELAUNCH: ${{ steps.inputs.outputs.allow_prelaunch }}
           RESUME: ${{ inputs.resume }}
@@ -501,6 +553,7 @@ jobs:
       VERSION: ${{ needs.gates.outputs.version }}
       BRANCH: ${{ needs.gates.outputs.branch }}
       AUTO_BUMP: ${{ needs.gates.outputs.auto_bump }}
+      BASE_SHA: ${{ needs.gates.outputs.base_sha }}
       NOTIFY: ${{ needs.gates.outputs.notify }}
       BETA_ONLY: ${{ needs.gates.outputs.beta_only }}
       ALLOW_PRELAUNCH: ${{ needs.gates.outputs.allow_prelaunch }}
@@ -556,11 +609,20 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      - name: npm supports trusted publishing
+      - name: Ensure npm supports trusted publishing and OIDC dist-tag (>= 11.21.0)
         run: |
+          set -euo pipefail
           v="$(npm --version)"
-          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$v" \
-            || { echo "::error::npm $v predates trusted publishing (11.5.1)"; exit 1; }
+          if ! node -e 'const [a,b]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&b>=21)?0:1)' "$v"; then
+            tgz="${RUNNER_TEMP}/npm-12.2.3.tgz"
+            curl -fsSL --proto '=https' --tlsv1.2 https://registry.npmjs.org/npm/-/npm-12.2.3.tgz -o "$tgz"
+            printf '%s  %s\n' 'a2f98d4517bbe89bdca7513a88e78f43a1fd66be1730eaea81f69e18d86d46f3f75d29762e8fdaf42d4de7f8d194b2ebb2a09e9bfa268067591e96796baca7d5' "$tgz" | sha512sum --check -
+            npm install -g "$tgz" --ignore-scripts --offline
+          fi
+          v="$(npm --version)"
+          node -e 'const [a,b]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&b>=21)?0:1)' "$v" \
+            || { echo "::error::npm $v predates OIDC dist-tag support (11.21.0)"; exit 1; }
+          echo "npm ${v}"
 
       - if: needs.gates.outputs.has_notes == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -932,7 +994,7 @@ jobs:
           git -C release-src fetch -q origin "$BRANCH" || git -C release-src fetch -q origin "$TAG_SHA"
           git -C release-src checkout -q --detach "$TAG_SHA"
           args=(run --version "$VERSION" --branch "$BRANCH" --root release-src --sha "$TAG_SHA" --notify "$NOTIFY")
-          [ "$AUTO_BUMP" != "true" ] || args+=(--base-sha "$SHA")
+          [ -z "$BASE_SHA" ] || args+=(--base-sha "$BASE_SHA")
           [ -z "$TICKET" ] || args+=(--ticket "$TICKET")
           [ "$HAS_NOTES" != "true" ] || [ ! -s release-notes/notes.md ] || args+=(--notes-file release-notes/notes.md)
           [ "$ALLOW_PRELAUNCH" != "true" ] || args+=(--allow-prelaunch-copy)
