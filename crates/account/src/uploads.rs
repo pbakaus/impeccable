@@ -1212,24 +1212,42 @@ fn apply_server_sharing(
             {
                 return Ok(None);
             }
-            if let Some(rev) = incoming_rev {
-                if meta.server_rev.is_some_and(|prev| rev <= prev) {
-                    return Ok(None);
-                }
-                if meta.pending_push.is_empty() {
-                    meta.server_rev = Some(rev);
+            // A reply at the very rev this file already holds can still name a kind the file has
+            // no choice for at all, written by a build that predates the kind. Settings changes
+            // only by moving the rev, so that kind's value is the person's current choice: apply
+            // it, and leave every kind the file already decided alone. Older replies stay ignored.
+            let same = if let Some(rev) = incoming_rev {
+                match meta.server_rev {
+                    Some(prev) if rev < prev => return Ok(None),
+                    Some(prev) if rev == prev => true,
+                    _ => {
+                        if meta.pending_push.is_empty() {
+                            meta.server_rev = Some(rev);
+                        }
+                        false
+                    }
                 }
             } else if let Some(ref at) = incoming_updated_at {
-                if meta.server_updated_at.as_deref().is_some_and(|prev| at.as_str() <= prev) {
-                    return Ok(None);
+                match meta.server_updated_at.as_deref() {
+                    Some(prev) if at.as_str() < prev => return Ok(None),
+                    Some(prev) => at.as_str() == prev,
+                    None => false,
                 }
-            }
-            if meta.pending_push.is_empty() {
+            } else {
+                false
+            };
+            if !same && meta.pending_push.is_empty() {
                 if let Some(at) = incoming_updated_at.clone() {
                     meta.server_updated_at = Some(at);
                 }
             }
-            for &(kind, enabled) in &updates {
+            let unknown = |kind: Kind| !now.contains(&kind) && !declined.contains(&kind);
+            let apply: Vec<(Kind, bool)> =
+                updates.iter().copied().filter(|&(kind, _)| !same || unknown(kind)).collect();
+            if apply.is_empty() {
+                return Ok(None);
+            }
+            for &(kind, enabled) in &apply {
                 if meta.pending_push.contains(&kind) {
                     continue;
                 }
@@ -1605,6 +1623,56 @@ mod tests {
         )
         .unwrap();
         assert!(!on(&account).contains(&Kind::Screenshots));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_revision_fills_only_kinds_the_file_never_recorded() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 5);
+
+        // A build that did not know `screenshots` recorded rev 5 with critiques on and design off.
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "rev": 5, "sharing": { "critiques": true, "design": false } }),
+        )
+        .unwrap();
+        assert_eq!(on(&account), vec![Kind::Critiques]);
+        assert!(is_undecided(&account, Kind::Screenshots));
+
+        // The same rev 5 also names screenshots on: Settings could only have it at rev 5 already,
+        // so it applies, while the kinds the file decided stay as they are.
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({
+                "version": 1,
+                "rev": 5,
+                "sharing": { "critiques": false, "design": true, "screenshots": true }
+            }),
+        )
+        .unwrap();
+        assert!(on(&account).contains(&Kind::Screenshots));
+        assert!(on(&account).contains(&Kind::Critiques), "a decided kind is not rewritten at the same rev");
+        assert!(is_declined(&account, Kind::Design));
+        assert_eq!(read_raw(&account).unwrap().server_rev, Some(5));
+
+        // An older rev still changes nothing, even for a kind the file never recorded.
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "rev": 4, "sharing": { "prototypes": true } }),
+        )
+        .unwrap();
+        assert!(is_undecided(&account, Kind::Prototypes));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
