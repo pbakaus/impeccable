@@ -589,7 +589,8 @@ const CACHED_ARGS = WINDOWS ? ['/d', '/c', 'echo verified-engine'] : ['engine-pr
 
 async function runWithSibling(t, { version, probeStatus = 0, mode = 0o755, cached = false, slot = 'sibling', args = ['engine-probe'], homeOnPath = false, homePathSpelling = d => d }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-sibling-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // Windows can hold a just-run .exe open for a moment.
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   // A space and a parenthesis, as in C:\\Program Files (x86).
   const scripts = path.join(root, 'skill (scripts)');
   const home = path.join(root, 'home');
@@ -852,6 +853,59 @@ for (const [arch, manifestAsset] of [['AMD64', 'impeccable-windows-x64.exe'], ['
     assert.doesNotMatch(result.stderr, /uname-ran/);
   });
 }
+
+// An offline bundle ships only windows-x64, which Windows on ARM can run.
+for (const [name, present, expected] of [
+  ['runs a bundled x64 sibling', ['windows-x64'], 'windows-x64'],
+  ['prefers a bundled arm64 sibling', ['windows-x64', 'windows-arm64'], 'windows-arm64'],
+]) {
+  test(`sh launcher on Windows ARM64 ${name}`, { skip: WINDOWS ? 'POSIX shell stand-in for Git Bash' : false }, t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-woa-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const scripts = path.join(root, 'scripts');
+    for (const target of present) {
+      fs.mkdirSync(path.join(scripts, 'bin', target), { recursive: true });
+      fs.writeFileSync(path.join(scripts, 'bin', target, 'impeccable.exe'),
+        `#!/bin/sh\n[ "$1" = engine-probe ] && echo impeccable-engine 0.0.0-test && exit 0\necho ${target}\n`, { mode: 0o755 });
+    }
+    fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+    fs.copyFileSync(path.join(ROOT, 'skill/scripts/impeccable'), path.join(scripts, 'impeccable'));
+    const result = spawnSync('/bin/sh', [path.join(scripts, 'impeccable'), 'context'], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: root, IMPECCABLE_HOME: path.join(root, 'cache'), IMPECCABLE_DOWNLOAD_BASE: 'http://127.0.0.1:9', OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'ARM64' },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+  });
+}
+
+test('cmd launcher on Windows ARM64 runs a bundled x64 sibling without downloading', { skip: WINDOWS ? false : 'Windows-only cmd.exe check' }, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-woa-cmd-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const scripts = path.join(root, 'scripts');
+  const sibling = path.join(scripts, 'bin', 'windows-x64', 'impeccable.exe');
+  fs.mkdirSync(path.dirname(sibling), { recursive: true });
+  fs.copyFileSync(process.execPath, sibling);
+  fs.writeFileSync(path.join(scripts, 'VERSION'), '0.0.0-test\n');
+  fs.copyFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), path.join(scripts, 'impeccable.cmd'));
+  fs.writeFileSync(path.join(root, 'engine-probe.js'), "console.log('impeccable-engine 0.0.0-test');\n");
+  // cmd.exe replaces an inherited PROCESSOR_ARCHITECTURE with the host's, so
+  // the value is set inside the shell that runs the launcher.
+  fs.writeFileSync(path.join(root, 'as-arm64.cmd'), '@set "PROCESSOR_ARCHITECTURE=ARM64"\r\n@call "%~dp0scripts\\impeccable.cmd" %*\r\n');
+  const result = spawnSync(COMSPEC, ['/d', '/c', 'as-arm64.cmd', 'engine-probe'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 20000,
+    env: {
+      PATH: `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`,
+      SystemRoot: process.env.SystemRoot, ComSpec: COMSPEC, HOME: root, USERPROFILE: root, TEMP: root, TMP: root,
+      IMPECCABLE_HOME: path.join(root, 'cache'), IMPECCABLE_DOWNLOAD_BASE: 'http://127.0.0.1:9',
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'impeccable-engine 0.0.0-test');
+  assert.equal(result.stderr, '');
+});
 
 // #1462: Windows hook commands spell the launcher C:\...\scripts\impeccable,
 // and Git Bash hands that backslash-only $0 to the script. On Windows this runs

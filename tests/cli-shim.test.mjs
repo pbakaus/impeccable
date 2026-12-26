@@ -56,10 +56,18 @@ let requests = [];
 let server;
 let base;
 let responseStatus = 200;
+/** Per-path `{ status, body }` answers for cases that serve more than one asset. */
+let routes = new Map();
 
 before(async () => {
   server = http.createServer((req, res) => {
     requests.push(req.url);
+    const route = routes.get(req.url);
+    if (route) {
+      res.writeHead(route.status ?? 200);
+      res.end(route.body ?? '');
+      return;
+    }
     if (req.url === ASSET_PATH) {
       if (responseStatus !== 200) { res.writeHead(responseStatus); res.end(); return; }
       res.writeHead(200, { 'content-type': 'application/octet-stream' });
@@ -75,7 +83,7 @@ before(async () => {
 
 after(() => new Promise((resolve) => server.close(resolve)));
 
-beforeEach(() => { requests = []; responseStatus = 200; });
+beforeEach(() => { requests = []; responseStatus = 200; routes = new Map(); });
 
 /**
  * A throwaway copy of the shim at `<tmp>/cli/bin/cli.js`, with the repo's
@@ -262,6 +270,87 @@ describe('npm shim download verification', { skip: process.platform === 'win32' 
     assert.match(res.stdout, /fake-engine hi/);
     assert.deepEqual(requests, []);
     assert.equal(fs.readFileSync(path.join(res.home, 'bin', VERSION, 'impeccable.exe.verified'), 'utf8').trim(), `${DIGEST} ${PAYLOAD.length}`);
+  });
+
+  const onWindowsArm = `--import=data:text/javascript,${encodeURIComponent("Object.defineProperty(process,'platform',{value:'win32'});Object.defineProperty(process,'arch',{value:'arm64'});")}`;
+  const ARM_ASSET = 'impeccable-windows-arm64.exe';
+  const X64_ASSET = 'impeccable-windows-x64.exe';
+  const ARM_PATH = `/engine-v${VERSION}/${ARM_ASSET}`;
+  const X64_PATH = `/engine-v${VERSION}/${X64_ASSET}`;
+  const runArm = (line, options) => runShim(['hi'], { line, exe: 'impeccable.exe', nodeOptions: onWindowsArm, ...options });
+  const exeEntries = [path.join(VERSION, 'impeccable.exe'), path.join(VERSION, 'impeccable.exe.verified')];
+  // Distinct bytes, so a digest checked or stamped for the wrong asset shows.
+  const X64_PAYLOAD = Buffer.from('#!/bin/sh\necho "x64-fake-engine $*"\n');
+  const X64_DIGEST = createHash('sha256').update(X64_PAYLOAD).digest('hex');
+  const X64_STAMP = `${X64_DIGEST} ${X64_PAYLOAD.length}`;
+  const readStamp = (home) => fs.readFileSync(path.join(home, 'bin', VERSION, 'impeccable.exe.verified'), 'utf8').trim();
+  const WRONG = Buffer.from('#!/bin/sh\necho "tampered"\n');
+
+  it('downloads the x64 engine on Windows on ARM when the manifest has no arm64 line', async () => {
+    routes.set(X64_PATH, { body: X64_PAYLOAD });
+    const res = await runArm(`${VERSION} ${X64_ASSET} ${X64_DIGEST}`);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /x64-fake-engine hi/);
+    assert.deepEqual(requests, [X64_PATH], 'no arm64 request without an arm64 line');
+    assert.deepEqual(cacheEntries(res.home), exeEntries);
+    assert.equal(readStamp(res.home), X64_STAMP);
+    const again = await run(path.join(res.home, 'cli', 'bin', 'cli.js'), ['again'], {
+      ...process.env, IMPECCABLE_HOME: res.home, IMPECCABLE_DOWNLOAD_BASE: base, IMPECCABLE_BIN: '', NODE_OPTIONS: onWindowsArm,
+    });
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /x64-fake-engine again/);
+    assert.deepEqual(requests, [X64_PATH], 'the cached x64 engine is reused');
+  });
+
+  const bothLines = `${VERSION} ${ARM_ASSET} ${DIGEST}\n${VERSION} ${X64_ASSET} ${X64_DIGEST}`;
+
+  it('prefers the native arm64 engine when the manifest has both', async () => {
+    routes.set(ARM_PATH, { body: PAYLOAD });
+    routes.set(X64_PATH, { body: PAYLOAD });
+    const res = await runArm(bothLines);
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(requests, [ARM_PATH]);
+  });
+
+  for (const status of [404, 503]) {
+    it(`falls back to x64 when the arm64 asset answers ${status}`, async () => {
+      routes.set(ARM_PATH, { status });
+      routes.set(X64_PATH, { body: X64_PAYLOAD });
+      const res = await runArm(bothLines);
+      assert.equal(res.status, 0, res.stderr);
+      assert.match(res.stdout, /x64-fake-engine hi/);
+      assert.equal(readStamp(res.home), X64_STAMP);
+      assert.equal(res.stderr, '', 'a recovered download says nothing');
+      assert.deepEqual(requests, [ARM_PATH, X64_PATH]);
+    });
+  }
+
+  it('does not fall back when the arm64 bytes fail verification', async () => {
+    routes.set(ARM_PATH, { body: WRONG });
+    routes.set(X64_PATH, { body: PAYLOAD });
+    const res = await runArm(bothLines);
+    assert.equal(res.status, 127);
+    assert.match(res.stderr, /checksum mismatch downloading .*windows-arm64/);
+    assert.deepEqual(requests, [ARM_PATH]);
+    assert.deepEqual(cacheEntries(res.home), []);
+  });
+
+  it('refuses x64 bytes that fail verification on Windows on ARM', async () => {
+    routes.set(X64_PATH, { body: WRONG });
+    const res = await runArm(`${VERSION} ${X64_ASSET} ${X64_DIGEST}`);
+    assert.equal(res.status, 127);
+    assert.match(res.stderr, /checksum mismatch downloading .*windows-x64/);
+    assert.deepEqual(cacheEntries(res.home), []);
+  });
+
+  it('reports one outage when neither Windows asset can be fetched', async () => {
+    routes.set(ARM_PATH, { status: 503 });
+    routes.set(X64_PATH, { status: 503 });
+    const res = await runArm(bothLines);
+    assert.equal(res.status, 127);
+    assert.equal(res.stderr.match(/could not download engine/g)?.length, 1, res.stderr);
+    assert.deepEqual(requests, [ARM_PATH, X64_PATH]);
+    assert.deepEqual(cacheEntries(res.home), []);
   });
 
   it('answers --version and -v from its own package.json without touching a binary', async () => {
