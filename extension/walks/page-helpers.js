@@ -6391,7 +6391,14 @@ function readPageInView(cap, budgetMs) {
   };
   const groups = new Map;
   const sizes = new Set, colours = new Set, blocks = new Set;
-  let words = 0;
+  let words = 0, uncoveredWords = 0;
+  const onTop = (el, rect) => {
+    if (typeof doc.elementFromPoint !== "function")
+      return false;
+    const x = Math.min(W - 1, Math.max(0, rect.left + rect.width / 2)), y = Math.min(H - 1, Math.max(0, rect.top + rect.height / 2));
+    const hit = doc.elementFromPoint(x, y);
+    return hit !== null && (hit === el || el.contains(hit) || hit.contains(el));
+  };
   const addText = (el, value, rect, shown = 1) => {
     const t = clean(value);
     if (!t || rect.width <= 1 || rect.height <= 1 || !inView(rect))
@@ -6425,7 +6432,10 @@ function readPageInView(cap, budgetMs) {
         }
       blocks.add(b);
     }
-    words += Math.round(t.split(" ").filter((w) => /[\p{L}\p{N}]/u.test(w)).length * shown);
+    const counted = Math.round(t.split(" ").filter((w) => /[\p{L}\p{N}]/u.test(w)).length * shown);
+    words += counted;
+    if (onTop(el, rect))
+      uncoveredWords += counted;
   };
   const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|OPTGROUP|TITLE|TEXTAREA|SELECT)$/;
   const walker = doc.createTreeWalker(doc.body ?? doc.documentElement, 4);
@@ -6464,7 +6474,7 @@ function readPageInView(cap, budgetMs) {
     complete,
     text: [...groups.values()].sort((a, b) => a.px - b.px || (a.contrast ?? 1 / 0) - (b.contrast ?? 1 / 0)),
     controls,
-    counts: { controls: found.length, words, textBlocks: blocks.size, headings, textSizes: sizes.size, colours: colours.size }
+    counts: { controls: found.length, words, uncoveredWords, textBlocks: blocks.size, headings, textSizes: sizes.size, colours: colours.size }
   };
 }
 
@@ -6717,10 +6727,10 @@ export const pageWorld = Object.freeze(["readConsentState","consentSeen","markCo
 export const newDocument = Object.freeze(["browserLanguage","installSystemFace","loadConsent"]);
 
 /** The helpers that find what lies at a point: the badge hides while one runs, so it is never what they find. */
-export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldReads","scrollBy","readCover","armPress"]);
+export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldReads","scrollBy","readCover","armPress","readPageInView"]);
 
 /** Each helper's `noSecrets` argument, which this extension always sets: no password, card or one-time-code field is typed into or read. */
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = '8dc43e2df4c1e596';
+export const HASH = '5b8d4fd192994d5f';
