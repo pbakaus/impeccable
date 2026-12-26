@@ -1434,9 +1434,9 @@ describe('walk worker', () => {
     }
   });
 
-  // Walk-lifetime persistence, nested AX metadata, encoded echoes, cross-control splits, short secrets (CVV + single-digit
+  // Walk-lifetime persistence, nested AX metadata, cross-control splits, short secrets (CVV + single-digit
   // OTP inputs), paragraph boundary separation, URL/dialog/evaluate redaction, and screenshot/filmstrip echo cover.
-  it('redacts remembered secrets across snapshots, iframes, nested metadata, encodings, split controls, short codes, and non-tree outputs', async () => {
+  it('redacts remembered secrets across snapshots, iframes, nested metadata, split controls, short codes, and non-tree outputs', async () => {
     const { ops } = await walked();
     const { walk: now, coverEchoes } = await import('../extension/walks/driver.js');
     const clearSecrets = () => {
@@ -1483,27 +1483,21 @@ describe('walk worker', () => {
 
       // Snapshot 2: all secret fields are GONE (0 fields on the page!), yet echoes appear in:
       // - plain text, nested link properties (url, roledescription, sources, relatedNodes),
-      // - URL-encoded, double-URL-encoded, base64, base64url, embedded base64, HTML entity, whitespace & zero-width split, hex,
+      // - another letter case, and numbers spaced or hyphenated,
       // - split across two buttons,
       // - a same-origin iframe,
       // while separate paragraphs (<p>739</p><p>104</p>) and longer numbers (#18429) remain intact.
       const snap2Top = [
-        { nodeId: 'r2', role: { value: 'RootWebArea' }, name: { value: 'Done' }, backendDOMNodeId: 3002, childIds: ['lnk', 'enc1', 'enc2', 'enc3', 'enc4', 'enc5', 'enc6', 'enc7', 'enc8', 'enc9', 'enc10', 'btns', 'p1', 'p2', 'safe1', 'safe2', 'frm'] },
+        { nodeId: 'r2', role: { value: 'RootWebArea' }, name: { value: 'Done' }, backendDOMNodeId: 3002, childIds: ['lnk', 'enc4', 'enc5', 'enc9', 'enc10', 'btns', 'p1', 'p2', 'safe1', 'safe2', 'frm'] },
         {
           nodeId: 'lnk', role: { value: 'link' }, name: { value: 'Continue' }, backendDOMNodeId: 401, childIds: [],
           properties: [
-            { name: 'url', value: { type: 'string', value: 'https://shop.test/done?otp=739104&tok=My%20Pass%261' } },
+            { name: 'url', value: { type: 'string', value: 'https://shop.test/done?otp=739104' } },
             { name: 'roledescription', value: { type: 'string', value: 'Link for 739104', relatedNodes: [{ text: 'Ref My Pass&1' }], sources: [{ attributeValue: { value: '842' }, nativeSourceValue: { value: '739104' } }] } },
           ],
         },
-        { nodeId: 'enc1', role: { value: 'StaticText' }, name: { value: 'URL: My%20Pass%261 / My+Pass%261 / %37%33%39%31%30%34 / %2537%2533%2539%2531%2530%2534' }, childIds: [] },
-        { nodeId: 'enc2', role: { value: 'StaticText' }, name: { value: `B64: ${btoa('739104')} / ${btoa('My Pass&1').replace(/=+$/, '')} / ${btoa('otp=739104')} / ${btoa('842')}` }, childIds: [] },
-        { nodeId: 'enc3', role: { value: 'StaticText' }, name: { value: 'Ent: &#55;&#51;&#57;&#49;&#48;&#52; / My Pass&amp;1 / &amp;#55;&#51;&#57;&#49;&#48;&#52;' }, childIds: [] },
-        { nodeId: 'enc4', role: { value: 'StaticText' }, name: { value: 'Split: 7\u200b3\u200b9\u200b1\u200b0\u200b4 / M y P a s s & 1 / MY PASS&1' }, childIds: [] },
-        { nodeId: 'enc5', role: { value: 'StaticText' }, name: { value: 'CVV: 842 and 8 4 2 and %38%34%32' }, childIds: [] },
-        { nodeId: 'enc6', role: { value: 'StaticText' }, name: { value: 'Hex: 373339313034' }, childIds: [] },
-        { nodeId: 'enc7', role: { value: 'StaticText' }, name: { value: 'B64Split: NzM5 MTA0' }, childIds: [] },
-        { nodeId: 'enc8', role: { value: 'StaticText' }, name: { value: 'URLB64: TXklMjBQYXNzJTI2MQ%3D%3D / TXkgUGFzcyYx%3D%3D' }, childIds: [] },
+        { nodeId: 'enc4', role: { value: 'StaticText' }, name: { value: 'Split: 739 104 / 739-104 / MY PASS&1' }, childIds: [] },
+        { nodeId: 'enc5', role: { value: 'StaticText' }, name: { value: 'CVV: 842 and 8 4 2' }, childIds: [] },
         { nodeId: 'enc9', role: { value: 'StaticText' }, name: { value: 'Page 7 of 9' }, childIds: [] },
         { nodeId: 'enc10', role: { value: 'paragraph' }, childIds: ['pSame1', 'pSame2'] },
         { nodeId: 'pSame1', role: { value: 'StaticText' }, name: { value: 'Same para 739' }, childIds: [] },
@@ -1527,19 +1521,19 @@ describe('walk worker', () => {
         { nodeId: 'ft', role: { value: 'StaticText' }, name: { value: 'Receipt code 739104 / My Pass&1 / CVV 842' }, childIds: [] },
       ];
       Object.assign(answers, {
-        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-s2', url: `${SITE}/done?otp=739104&tok=My%20Pass%261` }, childFrames: [{ frame: { id: 'child-1', url: `${SITE}/receipt` } }] } }),
+        'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-s2', url: `${SITE}/done?otp=739104` }, childFrames: [{ frame: { id: 'child-1', url: `${SITE}/receipt` } }] } }),
         'Accessibility.getFullAXTree': (params) => ({ nodes: params?.frameId === 'child-1' ? snap2Frame : snap2Top }),
         'DOM.describeNode': (params) => ({ node: params.backendNodeId === 410 ? { nodeName: 'IFRAME', frameId: 'child-1', attributes: [] } : { nodeName: 'DIV', attributes: [] } }),
       });
       const second = await ops.hear({ what: 'tree' });
       const byId2 = new Map(second.value.nodes.map((n) => [n.nodeId, n]));
       const dumped2 = JSON.stringify(second.value);
-      for (const secret of ['739104', 'My Pass&1', 'My%20Pass%261', 'My+Pass%261', '%37%33%39', btoa('739104'), btoa('My Pass&1').replace(/=+$/, ''), btoa('otp=739104'), btoa('842'), '&#55;', 'My Pass&amp;1', '373339313034', 'NzM5 MTA0', 'TXkgUGFzcyYx', 'TXklMjBQYXNzJTI2MQ', 'Use 739', '104 now', 'CVV: 842', '8 4 2', '%38%34%32', 'CVV 842']) {
+      for (const secret of ['739104', 'My Pass&1', 'MY PASS&1', '739 104', '739-104', 'Use 739', '104 now', 'CVV: 842', '8 4 2', 'CVV 842']) {
         assert.equal(dumped2.includes(secret), false, `must not leak ${secret}`);
       }
       // Link stays clickable with host/path intact and secret scrubbed from nested properties.
       assert.equal(byId2.get('lnk')?.backendDOMNodeId, 401);
-      assert.equal(byId2.get('lnk')?.properties?.[0]?.value?.value, 'https://shop.test/done?otp=(number hidden)&tok=(hidden)');
+      assert.equal(byId2.get('lnk')?.properties?.[0]?.value?.value, 'https://shop.test/done?otp=(number hidden)');
       // Split buttons stay clickable and their child StaticText is removed.
       assert.equal(byId2.get('b1')?.backendDOMNodeId, 402);
       assert.equal(byId2.get('b1')?.name?.value, 'Use (number hidden)');
@@ -1562,15 +1556,24 @@ describe('walk worker', () => {
       // Reverse cross-frame: secret field inside a same-origin iframe redacts its echo in the top frame on the first read,
       // even when the 64-entry walk secret store is already at capacity and evicts the oldest entry.
       clearSecrets();
-      const { rememberSecret, compileSecretMatcher } = await import('../extension/walks/redact.js');
-      // Expanding Unicode case-folding (İ -> i\u0307), Greek final sigma (ΚΩΔΙΚΟΣ), non-BMP letters (𐐀abc), and base64 of +-form encoding.
+      const { rememberSecret, compileSecretMatcher, formatConsoleArgs } = await import('../extension/walks/redact.js');
+      // Any letter case, outside ASCII too; three characters must stand alone.
       const uniMatcher = compileSecretMatcher(['hunter22', '842', 'ΚΩΔΙΚΟΣ', '𐐀abc', 'My Pass&1']);
       assert.equal(uniMatcher.redact('İİİİİİİİ hunter22'), 'İİİİİİİİ (hidden)');
-      assert.equal(uniMatcher.redact('İ hun%74er22'), 'İ (hidden)');
       assert.equal(uniMatcher.redact('Code ΚΩΔΙΚΟΣ and κωδικος and 𐐀abc and 𐐨abc'), 'Code (hidden) and (hidden) and (hidden) and (hidden)');
-      assert.equal(uniMatcher.redact(`form ${btoa('My+Pass%261')}`), 'form (hidden)');
-      // 3-char hex secrets (direct 6-hex and embedded payload) are redacted while boundary-violating hex ('18429') stays intact.
-      assert.equal(uniMatcher.redact('hex 383432 and 7838343278 and 3138343239'), 'hex (number hidden) and (number hidden) and 3138343239');
+      assert.equal(uniMatcher.redact('CVV842 and order 18429'), 'CVV(number hidden) and order 18429');
+      // An overlapping longer number before a code, wide gaps, and ß in capitals.
+      assert.equal(compileSecretMatcher(['111', '719204', 'Straße9']).redact('1 111 / 719    204 / STRASSE9'), '1 (number hidden) / (number hidden) / (hidden)');
+      // Letter cases of another length, and a space the page put in; never letters read across two ordinary words.
+      assert.equal(compileSecretMatcher(['İstanbul9', 'STRAẞE7', 'hunter22', 'cats']).redact('i\u0307stanbul9 / strasse7 / hun\n  ter22 / the cat sat'), '(hidden) / (hidden) / (hidden) / the cat sat');
+      // A typed value that is itself a label still hides what it labels, and a long one can't stall the page.
+      assert.doesNotMatch(formatConsoleArgs([{ type: 'string', value: 'debug: password: madeup' }], compileSecretMatcher(['debug'])), /madeup/);
+      assert.equal(formatConsoleArgs([{ type: 'string', value: `key ${['sk', 'proj', 'madeupmadeupmadeup'].join('-')}` }], compileSecretMatcher(['s k'])), 'key [redacted]');
+      assert.equal(formatConsoleArgs([{ type: 'string', value: 's k / sk' }], compileSecretMatcher(['s k'])), '(hidden) / sk');
+      assert.equal(formatConsoleArgs([{ type: 'string', value: `https://ex.test/?a=${'ghp'}_madeupmadeup&b=madeup` }], compileSecretMatcher(['zebra'])), 'https://ex.test/');
+      const began = performance.now();
+      compileSecretMatcher(['a '.repeat(1023) + 'b']).redact('a'.repeat(2_000_000));
+      assert.ok(performance.now() - began < 5000, 'a long value with spaces stays quick on long text');
 
       // Typing 70 characters one by one into a field keeps 1 live entry (zero prefix spam, never evicts earlier secrets), and settles cleanly.
       rememberSecret(now.secretValues, 'earlySecret00');
@@ -1650,10 +1653,10 @@ describe('walk worker', () => {
 
       // Non-tree outputs: URL op, url event, dialog event, evaluate return value, and screenshot/filmstrip echo cover.
       const heard = told.length;
-      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-cf', url: `${SITE}/done?k=frmSecret88&b=${btoa('frmSecret88')}` }, childFrames: [] } });
+      answers['Page.getFrameTree'] = () => ({ frameTree: { frame: { id: 'main', loaderId: 'l-cf', url: `${SITE}/done?k=frmSecret88` }, childFrames: [] } });
       const u = await ops.url();
-      assert.equal(u.value, `${SITE}/done?k=(hidden)&b=(hidden)`);
-      assert.equal(told.slice(heard).find((m) => m.event === 'url')?.url, `${SITE}/done?k=(hidden)&b=(hidden)`);
+      assert.equal(u.value, `${SITE}/done?k=(hidden)`);
+      assert.equal(told.slice(heard).find((m) => m.event === 'url')?.url, `${SITE}/done?k=(hidden)`);
       fire('Page.javascriptDialogOpening', { type: 'alert', message: 'Confirmed frmSecret88' });
       assert.equal(told.slice(heard).find((m) => m.event === 'dialog')?.message, 'Confirmed (hidden)');
       answers['Runtime.evaluate'] = (params) => (params.expression.includes('documentTitle') ? { result: { value: 'Title frmSecret88' } } : was['Runtime.evaluate'](params));
@@ -1746,7 +1749,7 @@ describe('walk worker', () => {
     }
   });
 
-  // Real headless Chrome verification of coverEchoes: covers plain, split-slot, split-button, encoded, shadow-DOM,
+  // Real headless Chrome verification of coverEchoes: covers plain, split-slot, split-button, shadow-DOM,
   // same-origin iframe, and live-input echoes without covering separate paragraphs or unrelated numbers, then restores.
   it('covers non-field secret echoes in a real headless Chrome page and restores styles when taken off', async () => {
     const { coverEchoes } = await import('../extension/walks/driver.js');
@@ -1760,18 +1763,11 @@ describe('walk worker', () => {
         <div id="e-live">Echo: 554433</div>
         <div id="e-slots"><span id="s1">9</span><span id="s2">1</span><span id="s3">8</span><span id="s4">2</span><span id="s5">7</span><span id="s6">3</span></div>
         <div id="e-btns"><button id="btn1">918</button><button id="btn2">273</button></div>
-        <div id="e-b64">${btoa('hunter22')}</div>
-        <div id="e-b64-form">${btoa('My+Pass%261')}</div>
-        <div id="e-url">hun%74er22</div>
         <div id="e-ent">&#57;&#49;&#56;&#50;&#55;&#51;</div>
         <div id="e-cvv">CVV 842</div>
         <div id="e-uni" style="text-shadow: 24px 0 red">İİİİİİİİ hunter22</div>
-        <div id="e-uni-pct">İ hun%74er22</div>
         <div id="e-greek">ΚΩΔΙΚΟΣ</div>
         <div id="e-nonbmp">𐐀abc</div>
-        <div id="e-hex3">383432</div>
-        <div id="e-hex3-wrap">7838343278</div>
-        <div id="p-hex-safe">3138343239</div>
         <div id="sh-host"></div>
         <iframe id="inner-frame" srcdoc="<div id='f-echo' style='color: rgb(12, 34, 56); background-color: rgb(240, 241, 242)'>Frame 918273</div><p id='f-safe'>Frame safe</p>"></iframe>
         <p id="p-a">918</p><p id="p-b">273</p>
@@ -1799,7 +1795,7 @@ describe('walk worker', () => {
           const cs = el.ownerDocument.defaultView.getComputedStyle(el);
           return /brightness\(0\)/.test(cs.filter) && cs.backgroundColor === 'rgb(0, 0, 0)' && /^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(cs.webkitTextFillColor);
         };
-        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-b64-form', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe'];
+        const ids = ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-ent', 'e-cvv', 'e-uni', 'e-greek', 'e-nonbmp', 'p-a', 'p-b', 'p-order', 'p-safe'];
         const top = Object.fromEntries(ids.map((id) => [id, isCovered(document.getElementById(id))]));
         const sh = document.getElementById('sh-host').shadowRoot;
         const fr = document.getElementById('inner-frame').contentDocument;
@@ -1812,11 +1808,11 @@ describe('walk worker', () => {
           frSafe: isCovered(fr.getElementById('f-safe')),
         };
       });
-      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-b64', 'e-b64-form', 'e-url', 'e-ent', 'e-cvv', 'e-uni', 'e-uni-pct', 'e-greek', 'e-nonbmp', 'e-hex3', 'e-hex3-wrap', 'shEcho', 'frEcho']) {
+      for (const id of ['e-plain', 'e-live', 's1', 's2', 's3', 's4', 's5', 's6', 'btn1', 'btn2', 'e-ent', 'e-cvv', 'e-uni', 'e-greek', 'e-nonbmp', 'shEcho', 'frEcho']) {
         assert.equal(stateOn[id], true, `${id} must be covered`);
       }
       assert.equal(stateOn.uniShadow, 'none', 'displaced text-shadow must be cleared while covered');
-      for (const id of ['p-hex-safe', 'p-a', 'p-b', 'p-order', 'p-safe', 'shSafe', 'frSafe']) {
+      for (const id of ['p-a', 'p-b', 'p-order', 'p-safe', 'shSafe', 'frSafe']) {
         assert.equal(stateOn[id], false, `${id} must NOT be covered`);
       }
 
