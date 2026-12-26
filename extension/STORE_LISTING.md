@@ -1,6 +1,6 @@
 # Chrome Web Store listing
 
-Text for the Developer Dashboard, version 1.5.2, one section per field. Paste what is inside each block.
+Text for the Developer Dashboard, version 1.5.7, one section per field. Paste what is inside each block.
 Keep it in step with `extension/manifest.json` and the code named beside each permission.
 
 > Draft: the repository owner reviews this text before any of it is pasted.
@@ -29,16 +29,17 @@ From the package (`description` in `manifest.json`). You can't type it in the da
 Check a page before you ship. See what looks vibe coded, what stands out and what's out of line. Copy the list for your agent.
 ```
 
-### Description (2,286 of 16,000)
+### Description (2,390 of 16,000)
 
 ```text
 Impeccable is the design bar for what you ship when you build with AI agents. Click the icon on any page to spot visual slop, check visual hierarchy, catch misaligned elements, and send clean fixes straight to your coding agent, all from Chrome's side panel.
 
-Four instant design checks (free, no account needed)
+Five instant design checks (free, no account needed)
 Every check runs locally in your browser on any page, including localhost:
 
 • Slop check: Catches the telltale signs of vibe-coded UI, including gradient text, nested cards, overused fonts, low contrast, and tiny type. Findings are listed in the panel and highlighted right on the page.
-• Focus check: Blurs the page or strips its color so you can immediately see whether your headline and primary action still stand out.
+• Squint test: Blurs the page and takes out its color so you can see what stands out first, and whether it's the thing you meant.
+• Notan test: Flattens the page into light, middle and dark tones so you can see whether your main button still stands out.
 • Align check: Finds edges, icons, and corners that are slightly out of line.
 • Heat map: Shows what draws attention first, calculated from the page's layout and contrast (no eye tracking).
 
@@ -60,6 +61,36 @@ Open source: https://github.com/pbakaus/impeccable
 
 No rule count: the registry has 62 rules, but some can't fire in the extension, such as the four that need a
 project's DESIGN.md.
+
+### What's new (version notes for 1.5.7)
+
+```text
+Confirmation prompts now stay on screen on narrow pages: longer prompts direct you to answer in the side panel, and the on-page pill uses the system font. Error messages are plainer and say what to try next. Journeys also ask before navigating to another site, clean up tabs reliably when a run ends, and restart the extension worker cleanly if Chrome stops it. Heat map now ends with a Did you know card, and checks clear when you switch tabs or close the panel.
+```
+
+### What's new (version notes for 1.5.6)
+
+```text
+Focus check is now two tests, each with its own page: Squint test shows what stands out first, and Notan test shows whether your main button still stands out in flat light and dark tones. Journeys opens with a clear question and an example task, and its tile shows a persona trying a site. Journeys also hide more one-time codes and copied secrets in screenshots.
+```
+
+### What's new (version notes for 1.5.5)
+
+```text
+Quieter in the background when you are not signed in: stops repeating background checks on startup or while idle, and backs off cleanly when a session expires. Includes all Journeys and Live improvements from 1.5.4.
+```
+
+### What's new (version notes for 1.5.4)
+
+```text
+When you ask your coding agent for a Journey, it now starts in Chrome by itself, with no second question about the site, and Chrome no longer shows notifications for Journeys. You can answer a Journey's Yes/No questions, or tell it to go on after a sign-in, in that chat or in the side panel. A Journey that arrives while Chrome is walking another one waits its turn instead of being called off. Live mode can Check the pick on its own. Clicks scroll the control into view at once, Copy all works on single-page app sub-pages, and password, card and code fields stay hidden in what Journeys read.
+```
+
+### What's new (version notes for 1.5.3)
+
+```text
+Stops showing the Impeccable Loop install prompt when Loop is already installed or dismissed. Adds a focused site-approval popup when your coding agent asks to use a tab, with clearer timeout and refusal feedback. Improves Journey handling of new tabs, same-origin frames, confirmation dialogs, and History updates, plus sharper purple-gradient, Arabic tracking, and footer-heading checks.
+```
 
 ### What's new (version notes for 1.5.2)
 
@@ -96,11 +127,11 @@ English
 Username: `reviewer`. Password: from the one-time output of the reviewer password script. It is never written here or
 anywhere else. Sign-in for reviewers is switched on for 14 days at most and every sign-in alerts us.
 
-### Additional instructions (449 of 500)
+### Additional instructions (461 of 500)
 
 ```text
 1. Open www.w3.org/WAI/demos/bad/before/home.html (W3C's demo site) and click the Impeccable icon.
-2. No login: try Slop check, Focus check, Align check, Heat map. In Focus check and Heat map, click a headline.
+2. No login: try Slop check, Squint test, Notan test, Align check, Heat map. In Squint test and Heat map, click a headline.
 3. Right-click the icon, choose Options, then "Chrome Web Store reviewer? Sign in here". Use the login above.
 4. Return to the W3C tab. Click Got it, Let's go. Pick a persona, type "Find a concert ticket", click Start, then Start journey.
 ```
@@ -113,7 +144,7 @@ reviewer can't try it.
 For the description and any reviewer question:
 
 ```text
-Free, no account: Slop check, Focus check, Align check and Heat map, on any page, run in your browser.
+Free, no account: Slop check, Squint test, Notan test, Align check and Heat map, on any page, run in your browser.
 Impeccable Pro: journeys (a persona tries a task on your site in one tab, with Stop), your own coding agent using sites you allow in this browser, and Live (redesigns of a part of your own app, with the Impeccable Loop app).
 ```
 
