@@ -387,9 +387,9 @@ export default {
     },
     "walk-paused": {
       "facts": ["no-credit"],
-      "cli": "The journey paused in Chrome before it could read the page, so it ended. {no-credit} Run this again.",
+      "cli": "The journey paused in Chrome before it could read the page, so it ended. {no-credit} Run this again. If it pauses again, another Chrome extension may be the cause: turn off your other extensions for that site, then run this again.",
       "panel": null,
-      "mcp": "The journey paused in Chrome before it could read the page, so it ended. {no-credit} Start it again."
+      "mcp": "The journey paused in Chrome before it could read the page, so it ended. {no-credit} Start it again. If it pauses again, another Chrome extension may be the cause: ask the person to turn off their other extensions for that site, then start it again."
     },
     "sign-in": {
       "cli": "The first page asked to sign in, and {persona|the persona} had no working sign-in for it. 1. Add or check the app's sign-in in Impeccable. 2. Run this again.",
