@@ -30,6 +30,8 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   if (globalThis.__impeccableWalkBadge) return;
   const CSS = `
     :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; }
+    /* Final, over anything the page says of the host: the pill starts at its host's corner, so it can't be shifted inside it. */
+    :host { display: block !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; max-width: none !important; max-height: none !important; padding: 0 !important; border: 0 !important; columns: auto !important; contain: none !important; container-type: normal !important; writing-mode: horizontal-tb !important; direction: ltr !important; text-indent: 0 !important; overflow: visible !important; }
     :host([data-signin="yes"]) { top: 18px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%); }
     .pill { all: initial; visibility: inherit; direction: ltr; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 999px;
       background: oklch(99.5% 0 0); color: oklch(13% 0 0); box-shadow: 0 1px 1px oklch(13% 0 0 / 0.05), 0 2px 3px oklch(13% 0 0 / 0.04), 0 6px 12px oklch(13% 0 0 / 0.08);
