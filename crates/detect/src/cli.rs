@@ -1173,19 +1173,6 @@ fn detect_cli(
         io.err("Error: --changed scans the files git reports as changed and takes no file, URL, or --cdp targets\n");
         return Err(Exit(1));
     }
-    // Resolved before the scan so stdin is never read under --changed.
-    let changed: Option<Vec<String>> = if changed_mode {
-        match crate::changed::changed_ui_files(&cwd, &detection_config.extensions) {
-            Some(files) => Some(files),
-            None => {
-                io.err(crate::changed::NOT_A_REPO);
-                return Err(Exit(crate::changed::NOT_A_REPO_EXIT));
-            }
-        }
-    } else {
-        None
-    };
-
     let stdin_tty = io.stdin_is_tty;
     let stderr_tty = stderr_is_tty();
     let home = io
@@ -1221,6 +1208,21 @@ fn detect_cli(
         design_notes: Vec::new(),
         tokens: ProjectTokens::default(),
         report_unused_ignores,
+    };
+
+    // Resolved before the scan so stdin is never read under --changed. Extensions come
+    // from each changed file's nearest config so nested subprojects are honored.
+    let changed: Option<Vec<String>> = if changed_mode {
+        let result = crate::changed::changed_ui_files_with(&cwd, &mut |rel| ctx.config_for_file(rel).1.extensions);
+        match result {
+            Some(files) => Some(files),
+            None => {
+                ctx.io.err(crate::changed::NOT_A_REPO);
+                return Err(Exit(crate::changed::NOT_A_REPO_EXIT));
+            }
+        }
+    } else {
+        None
     };
 
     let mut all: Vec<Finding> = Vec::new();
