@@ -17,6 +17,7 @@ import { hooks, send, walk } from './driver.js';
 import { atAPoint } from './page-helpers.js';
 import { COPY } from './panel/copy.js';
 import { current, onView } from './store.js';
+import { panelIsOpen, whenPanelChanges } from './toolbar.js';
 import { ON_TAB } from './view.js';
 
 const WORLD = 'impeccable-walk-badge';
@@ -166,7 +167,10 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     say(false);
     if (go !== 'yes') tooLong = null;
     else if (pill.getBoundingClientRect().width > room) tooLong = said.sub;
-    if (tooLong !== null && tooLong === said.sub) say(true);
+    if (tooLong !== null && tooLong === said.sub) {
+      say(true);
+      pill.style.maxWidth = `${vw - 12}px`;
+    }
     const box = pill.getBoundingClientRect();
     spot = pill.dataset.signin === 'yes'
       ? { left: Math.max(8, Math.round((vw - box.width) / 2)), top: 18 }
@@ -220,14 +224,14 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   globalThis.__impeccableWalkBadge = api;
 }
 
-/** What the badge says for a view. */
-export function badgeState(view) {
+/** What the badge says for a view. A question too long for it is the side panel's: `panelOpen` says whether that is there to read. */
+export function badgeState(view, panelOpen = false) {
   const name = view.who?.name ?? '';
   const step = view.steps.at(-1)?.n ?? 0;
   if (view.ask?.kind === 'site') return { state: 'asking', step, title: COPY.ask.site(name, view.ask.what), sub: '', resume: '', no: COPY.ask.notNow, stop: COPY.badge.stop, glow: true };
   if (view.ask) {
     const what = view.ask.kind === 'go' ? COPY.ask.go(name, view.ask.what) : view.ask.what;
-    return { state: 'asking', step, title: COPY.ask.title, sub: what, inPanel: COPY.badge.inPanel, resume: COPY.ask.yes, go: 'yes', no: COPY.ask.no, stop: COPY.badge.stop, glow: true };
+    return { state: 'asking', step, title: COPY.ask.title, sub: what, inPanel: panelOpen ? COPY.badge.inPanel : COPY.badge.openPanel, resume: COPY.ask.yes, go: 'yes', no: COPY.ask.no, stop: COPY.badge.stop, glow: true };
   }
   const isSignIn = view.state === 'paused' && view.held === 'sign-in';
   const title = isSignIn ? COPY.badge.signIn(name) : view.state === 'paused' ? COPY.badge.paused(name) : view.state === 'takeover' ? COPY.badge.yours : COPY.badge.here(name);
@@ -259,7 +263,7 @@ async function push() {
   if (!badge || !ON_TAB.includes(current().state)) return;
   const tab = await chrome.tabs.get(badge.tabId).catch(() => null);
   // Said with every state, so a document that begins mid-film starts out hidden too.
-  await call(`set(${JSON.stringify({ ...badgeState(current()), hidden: hidden(), ...(tab?.width ? { fit: { w: tab.width, h: tab.height } } : {}) })})`);
+  await call(`set(${JSON.stringify({ ...badgeState(current(), panelIsOpen(badge?.tabId)), hidden: hidden(), ...(tab?.width ? { fit: { w: tab.width, h: tab.height } } : {}) })})`);
 }
 
 // `again`: the debugger came back to the tab (driver.js `rearm`), whose document is already there.
@@ -298,6 +302,7 @@ const drop = () => {
 hooks.closing.push(async () => { await call('remove()'); });
 hooks.closed.push(drop);
 onView(() => { void push(); });
+whenPanelChanges(() => { void push(); });
 
 /** The page helpers that find what lies at a point: the badge, over the page's corner, must never be what they find. */
 const AT_A_POINT = new Set(atAPoint);

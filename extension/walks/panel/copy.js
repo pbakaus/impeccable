@@ -491,6 +491,7 @@ export const COPY = {
     yours: 'Your turn',
     step: (n) => (n > 0 ? `Step ${n}` : 'Starting'),
     inPanel: 'Read in panel',
+    openPanel: 'Click the Impeccable icon to answer',
     stop: 'Stop',
   },
 
