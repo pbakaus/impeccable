@@ -1,6 +1,6 @@
 ### Purpose
 
-Resolve one stable target, run two independent assessments, synthesize a design critique, persist a snapshot, and offer to fix what it found. The chat reply is the deliverable, written for a person: plain words, every finding, no codes. The snapshot archives it with a reference block of IDs and scores for polish and the next critique.
+Resolve one stable target, run two independent assessments, synthesize a design critique, persist a snapshot, and offer to fix what it found. The chat reply is the deliverable, written for a person: plain words, every finding, no codes.
 
 ### Hard Invariants
 
@@ -188,7 +188,7 @@ Save the report to `.impeccable/critique/` so `{{command_prefix}}impeccable poli
    {"target":"<user phrasing>","title":"<page title, or empty>","url":"<http(s) URL you viewed, or empty>","pr":"<PR number checked out, or empty>","heuristics":[{"n":<1-10>,"score":<0-4>}],"total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>,"marks":{"<F id>":"<selector>"}}
    {{scripts_path}}/impeccable critique-storage write '<resolved target>' <body-file> --meta <meta-file>
    ```
-   Use the observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score` to the applicable maximum, and count `p*_count` from the reference block's All Findings. With a `url`, map in `marks` each finding on one element to a CSS selector matching only it (no `:has` or `\`); else `{}`. Leave the saved file open on disk (polish closes it). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or the Pro history line (including detect's `savedTo`) word for word; `REPORTS OFF:` skips trend reading.
+   Use the observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score` to the applicable maximum, and count `p*_count` from the reference block's All Findings. With a `url`, map in `marks` each finding about one element, even one cited by file and line, to a CSS selector matching only that element on the page (no `:has` or `\`); else `{}`. Leave the saved file open on disk (polish closes it). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or the Pro history line (including detect's `savedTo`) word for word; `REPORTS OFF:` skips trend reading.
 3. Delete both temp files regardless of outcome (report `temp-file cleanup failed: <reason>` if deletion fails, without blocking).
 4. **Read the trend** for context:
    ```bash
