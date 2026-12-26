@@ -22,6 +22,11 @@ const overridden = new Map();
 
 /** Open tab-scoped panel ports, keyed by tabId so the toolbar icon toggles cleanly and close disables the tab. */
 const openTabs = new Map();
+let panelChanged = () => undefined;
+/** Whether a tab's side panel is open. */
+export const panelIsOpen = (tabId) => openTabs.has(tabId);
+/** What to do when a tab's side panel opens or closes. */
+export function whenPanelChanges(act) { panelChanged = act; }
 
 // Keep the global window-wide side panel disabled so Chrome never carries the panel across every tab and page.
 // Handle toolbar clicks explicitly via action.onClicked to enable and open the panel for the clicked tab alone.
@@ -47,6 +52,7 @@ export function closeTabPanel(tabId, windowId = null) {
   const port = Number.isInteger(tabId) ? openTabs.get(tabId) : null;
   if (Number.isInteger(tabId)) {
     openTabs.delete(tabId);
+    panelChanged();
     void Promise.resolve(chrome.sidePanel?.setOptions?.({ tabId, enabled: false })).catch(() => undefined);
   }
   if (typeof chrome.sidePanel?.close === 'function') {
@@ -75,6 +81,7 @@ chrome.runtime?.onConnect?.addListener((port) => {
     if (tabId !== null && tabId !== message.tabId && openTabs.get(tabId) === port) openTabs.delete(tabId);
     tabId = message.tabId;
     openTabs.set(tabId, port);
+    panelChanged();
   });
   port.onDisconnect?.addListener(() => {
     if (tabId === null) return;
@@ -82,6 +89,7 @@ chrome.runtime?.onConnect?.addListener((port) => {
     if ((openTabs.get(tabId) ?? port) === port) void Promise.resolve(globalThis.impeccableLooks?.panelClosed(tabId)).catch(() => undefined);
     if (openTabs.get(tabId) === port) {
       openTabs.delete(tabId);
+      panelChanged();
       void Promise.resolve(chrome.sidePanel?.setOptions?.({ tabId, enabled: false })).catch(() => undefined);
     }
   });

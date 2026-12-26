@@ -4999,6 +4999,49 @@ describe('walk worker', () => {
     }
   });
 
+  // Catches a pill that sends the person to the toolbar icon while the panel is open: there, a click closes it.
+  it('tells the pill of a waiting question whenever its tab\'s side panel opens or closes', async () => {
+    const { ops, command } = await ownTab();
+    const { tabId } = (await import('../extension/walks/driver.js')).walk;
+    page.seen = {};
+    const turns = async (n) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
+    const was = answers['Runtime.evaluate'];
+    const lines = [];
+    answers['Runtime.evaluate'] = (params) => {
+      const said = /__impeccableWalkBadge\?\.set\((.*)\)$/s.exec(params.expression ?? '');
+      if (said) lines.push(JSON.parse(said[1]).inPanel);
+      return was(params);
+    };
+    const panel = (id) => {
+      const on = { message: [], disconnect: [] };
+      const port = { name: 'panel-tab', postMessage() {}, onMessage: { addListener: (fn) => on.message.push(fn) }, onDisconnect: { addListener: (fn) => on.disconnect.push(fn) } };
+      for (const listener of listeners.connect) listener(port);
+      for (const listener of on.message) listener({ tabId: id });
+      return () => { for (const listener of on.disconnect) listener(); };
+    };
+    const click = assert.rejects(ops.mouse({ action: 'click', x: 5, y: 5, ask: { kind: 'delete', what: 'Delete “Buy oat milk”' } }), { name: 'Declined' });
+    try {
+      await turns(20);
+      const [closed, open] = ['Click the Impeccable icon to answer', 'Read in panel'];
+      assert.equal(lines.at(-1), closed);
+      const closeOther = panel(tabId + 1000);
+      await turns(20);
+      assert.equal(lines.at(-1), closed, 'another tab\'s panel is not this one\'s');
+      closeOther();
+      const close = panel(tabId);
+      await turns(20);
+      assert.equal(lines.at(-1), open);
+      close();
+      await turns(20);
+      assert.equal(lines.at(-1), closed);
+    } finally {
+      answers['Runtime.evaluate'] = was;
+      await command('no');
+      await click;
+      await ops.writes({ open: false });
+    }
+  });
+
   // Remote approvals: a Yes or No given where the journey was started settles the question as a press would, and a press
   // in Chrome that comes first wins.
   it('takes a Yes or No given where the journey was started, and a press in Chrome first wins', async () => {
@@ -6171,8 +6214,8 @@ describe('walk badge on a narrow page', () => {
           });
           globalThis.pillBox = () => { const { left, right, top, bottom } = pill().getBoundingClientRect(); return { left, right, top, bottom }; };
         }, String(badgeInPage));
-        const ask = (width, question = what) => page.evaluate((state) => globalThis.__impeccableWalkBadge.set(state),
-          { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what: question } }), fit: { w: width, h: 844 } });
+        const ask = (width, question = what, panelOpen = false) => page.evaluate((state) => globalThis.__impeccableWalkBadge.set(state),
+          { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what: question } }, panelOpen), fit: { w: width, h: 844 } });
         await ask(w);
         const where = () => page.evaluate(() => globalThis.where());
         const press = async (box) => { await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2); return page.evaluate(() => globalThis.pressed); };
@@ -6211,6 +6254,17 @@ describe('walk badge on a narrow page', () => {
         for (const key of ['Tab', 'Enter', 'Space']) await long.page.keyboard.press(key);
         assert.ok(!(await long.page.evaluate(() => globalThis.pressed)).some((word) => word !== 'stop'), 'nothing on it is a Yes');
         await long.page.close();
+      }
+
+      // It says how to reach the panel only while that is closed, and Stop keeps its place beside either line.
+      for (const w of [280, 320, 390]) {
+        const told = await open('Delete the to-do “Buy oat milk and bread”', w);
+        for (const [panelOpen, line] of [[false, 'Click the Impeccable icon to answer'], [true, 'Read in panel']]) {
+          await told.ask(w, undefined, panelOpen);
+          assert.ok((await told.says()).includes(line), line);
+          assert.deepEqual((await told.where()).map(({ says, on }) => [says, on]), [['Stop', true]], `${line} at ${w}`);
+        }
+        await told.page.close();
       }
 
       // Room for it later: still the panel's. The next question is asked here again.
