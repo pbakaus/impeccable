@@ -4838,6 +4838,34 @@ describe('walk worker', () => {
     });
   }
 
+  // Catches a page that stopped answering keeping the walk as it lets go: every later journey was refused its tab.
+  for (const [how, end] of [['the server closes it', ({ ops }) => ops.close()], ['the person presses Stop', ({ command }) => command('stop')]]) {
+    it(`lets go of a tab whose page stopped answering when ${how}, and the next journey opens`, async () => {
+      const walking = await walked();
+      const { ops, dispatch, rearm } = walking;
+      const { sendCommand, detach } = chrome.debugger;
+      const next = async () => {
+        rearm();
+        dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+        return (await ops.open({ url: 'http://localhost:3000/', name: 'Mira' })).value.tabId;
+      };
+      await ops.close();
+      const stuck = await next();
+      const left = [];
+      chrome.debugger.detach = async (target) => { left.push(target.tabId); return detach?.(target); };
+      chrome.debugger.sendCommand = () => new Promise(() => {});
+      try {
+        const ended = await Promise.race([end(walking).then(() => 'ended'), new Promise((resolve) => { setTimeout(resolve, 6000, 'still holding the tab').unref(); })]);
+        chrome.debugger.sendCommand = sendCommand;
+        assert.deepEqual([ended, left], ['ended', [stuck]]);
+        assert.ok(await next());
+      } finally {
+        Object.assign(chrome.debugger, { sendCommand, detach });
+        await ops.close();
+      }
+    });
+  }
+
   // Catches a look held at a pause spinning forever once the socket went, which froze the worker.
   it('refuses a look held at a pause once the socket goes, and the worker goes on', async () => {
     const { ops, command, dispatch, rearm } = await walked();
