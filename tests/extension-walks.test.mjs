@@ -4838,6 +4838,29 @@ describe('walk worker', () => {
     });
   }
 
+  // Catches a page that stopped answering keeping the walk as it lets go: every later journey was refused its tab.
+  it('lets go of a tab whose page stopped answering, and the next journey opens', async () => {
+    const { ops, dispatch, rearm } = await walked();
+    const { sendCommand } = chrome.debugger;
+    const next = async () => {
+      rearm();
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site: 'http://localhost:3000' } });
+      return ops.open({ url: 'http://localhost:3000/', name: 'Mira' });
+    };
+    await ops.close();
+    await next();
+    chrome.debugger.sendCommand = () => new Promise(() => {});
+    try {
+      const closed = await Promise.race([ops.close().then(() => 'closed'), new Promise((resolve) => { setTimeout(resolve, 5000, 'still holding the tab').unref(); })]);
+      assert.equal(closed, 'closed');
+    } finally {
+      chrome.debugger.sendCommand = sendCommand;
+      await ops.close();
+    }
+    assert.ok((await next()).value.tabId);
+    await ops.close();
+  });
+
   // Catches a look held at a pause spinning forever once the socket went, which froze the worker.
   it('refuses a look held at a pause once the socket goes, and the worker goes on', async () => {
     const { ops, command, dispatch, rearm } = await walked();

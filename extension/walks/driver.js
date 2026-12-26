@@ -861,6 +861,15 @@ function emptying(tab, { sessionId }, method, params) {
   return GUARDED.has(method);
 }
 
+/** How long the tab's page may take over what is asked of it as the walk lets go (`farewell`). */
+const FAREWELL_MS = 2000;
+/**
+ * What the walk asks of its tab as it lets go. A page that stopped answering (a script that never ends, a print box)
+ * answers none of it, and must not keep the walk: every later journey would be refused its tab. What it still owes then
+ * goes as the debugger leaves.
+ */
+const farewell = (work) => within(work, FAREWELL_MS, 'slow').catch(() => undefined);
+
 /** Ends the walk from in here: the debugger leaves at once (`emptied` aside), and the other end is told why. */
 export async function endWalk(told, why, { tidy = false } = {}) {
   const tab = walk;
@@ -868,7 +877,7 @@ export async function endWalk(told, why, { tidy = false } = {}) {
   const goes = ownsTab(tab);
   rememberTyped(tab);
   tab.ending = true;
-  if (tidy) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
+  if (tidy) for (const hook of hooks.closing) await farewell(hook(tab));
   if (walk !== tab) return;
   const slower = emptied(tab, why, goes);
   if (slower) {
@@ -878,8 +887,7 @@ export async function endWalk(told, why, { tidy = false } = {}) {
   }
   walk = null;
   clearWalkSecrets(tab);
-  await unsize(tab);
-  await unhook(tab);
+  await farewell(Promise.all([unsize(tab), unhook(tab)]));
   await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
   if (!slower) say({ ...told, writes: writesOf(tab) });
   await letGo(tab, why, goes);
@@ -4639,7 +4647,7 @@ export const ops = {
     const goes = tab ? ownsTab(tab) : false;
     if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
-    if (tab) for (const hook of hooks.closing) { try { await hook(tab); } catch { /* the tab may be gone */ } }
+    if (tab) for (const hook of hooks.closing) await farewell(hook(tab));
     if (tab && emptied(tab, 'closed', goes)) {
       await tab.emptying;
       if (walk !== tab) return { writes: writesOf(tab) };
@@ -4647,9 +4655,7 @@ export const ops = {
     walk = null;
     clearWalkSecrets(tab);
     if (tab) {
-      await releaseMouse(tab);
-      await unsize(tab);
-      await unhook(tab);
+      await farewell(Promise.all([releaseMouse(tab), unsize(tab), unhook(tab)]));
       await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
       await letGo(tab, 'closed', goes);
     }
