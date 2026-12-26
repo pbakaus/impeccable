@@ -2358,6 +2358,22 @@ function rowAt(start) {
 }
 
 /**
+ * The whole name of the button under a press, from the node Chrome hit: its text, label, title and value, however long.
+ * `submitsAt` reads no text past 40 characters, and the server names a button by more. '' for anything but a button: a
+ * box that takes clicks can hold many rows, and its words tell none of them. Runs in the walk's own world.
+ */
+function buttonAt(start) {
+  for (let e = start; e; e = e.parentElement ?? e.getRootNode?.()?.host ?? null) {
+    if (e.nodeType !== 1) continue;
+    const tag = String(e.localName ?? '').toLowerCase();
+    const input = tag === 'input' && /^(?:submit|button|image)$/i.test(e.getAttribute('type') ?? '');
+    if (input || tag === 'button' || e.getAttribute('role') === 'button') return [e.innerText || e.textContent, e.getAttribute('aria-label'), e.getAttribute('title'), input ? e.value : ''].filter(Boolean).join(' ');
+    if (['a', 'input', 'select', 'textarea', 'summary', 'label'].includes(tag) || /^(?:link|menuitem|option|tab|switch|checkbox|radio)/.test(e.getAttribute('role') ?? '') || e.getAttribute('onclick') !== null) return '';
+  }
+  return '';
+}
+
+/**
  * What a free walk asks the person before: the control a click, Enter or Space, or a typed new line would
  * press that sends something, unless the server marked it or has opened writes for a deed its plan approved: its name
  * and its row (`pressedNow`), or null. `around` runs the look (the badge hides for it).
@@ -2383,9 +2399,9 @@ function pressOf(tab, name, req) {
 
 /**
  * What a click, Enter or Space, or a typed new line would press now, whether or not it sends, read as `submitIn` reads
- * it: `{ said, row, node }`, `said` its name, null when it sends nothing, or UNREADABLE. Read when a press is asked
- * about and again right before a Yes presses it (control.js): a row that changed meanwhile is not pressed. Null for
- * anything else.
+ * it: `{ said, row, name, node }`, `said` its name, null when it sends nothing, or UNREADABLE, `name` a button's whole
+ * name (`buttonAt`). Read when a press is asked about and again right before a Yes presses it (control.js): a row that
+ * changed meanwhile is not pressed. Null for anything else.
  */
 export async function pressedNow(name, req, around = (look) => look()) {
   const tab = walk;
@@ -2393,14 +2409,14 @@ export async function pressedNow(name, req, around = (look) => look()) {
   return how ? pressIn(tab, how.at, how.enter, around) : null;
 }
 
-/** A press at `at`, or a key's at the focus (`at` null), read: `{ said, row, node }`, `node` the one pressed. */
+/** A press at `at`, or a key's at the focus (`at` null), read: `{ said, row, name, node }`, `node` the one pressed. */
 async function pressIn(tab, at, enter, around) {
   // A click: from the node Chrome hits, inside closed shadow roots too (cross-model read), read in the walk's own world.
   // A key: from the deepest node focus is on. One it can't reach from there (in a frame) is asked about.
   const found = await around(() => (at ? clickedControl(tab, at) : focusedControl(tab, enter))).catch(() => null);
   // Unreadable, or a control it can't read into: asked about, as the person can see what it is.
-  if (!found || found.value === '\u0000unread') return { said: UNREADABLE, row: '', node: found?.node };
-  return { said: typeof found.value === 'string' && found.value ? found.value : null, row: typeof found.row === 'string' ? found.row : '', node: found.node };
+  if (!found || found.value === '\u0000unread') return { said: UNREADABLE, row: '', name: '', node: found?.node };
+  return { said: typeof found.value === 'string' && found.value ? found.value : null, row: typeof found.row === 'string' ? found.row : '', name: typeof found.name === 'string' ? found.name : '', node: found.node };
 }
 
 /** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it, with its row (`rowAt`). */
@@ -2427,11 +2443,11 @@ async function focusedControl(tab, enter) {
   return controlOf(result.objectId, node?.backendNodeId, `null, ${enter === true}`);
 }
 
-/** `submitsAt(args, this)` and `rowAt(this)` on the node `objectId` holds, released after: `{ value, row, node }`. */
+/** `submitsAt(args, this)`, `rowAt(this)` and `buttonAt(this)` on the node `objectId` holds, released after: `{ value, row, name, node }`. */
 async function controlOf(objectId, node, args) {
   try {
-    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId, functionDeclaration: `function () { return { said: (${submitsAt})(${args}, this), row: (() => { try { return (${rowAt})(this); } catch { return ''; } })() }; }`, returnByValue: true });
-    return exceptionDetails ? null : { value: result?.value?.said, row: result?.value?.row, node };
+    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId, functionDeclaration: `function () { return { said: (${submitsAt})(${args}, this), row: (() => { try { return (${rowAt})(this); } catch { return ''; } })(), name: (() => { try { return (${buttonAt})(this); } catch { return ''; } })() }; }`, returnByValue: true });
+    return exceptionDetails ? null : { value: result?.value?.said, row: result?.value?.row, name: result?.value?.name, node };
   } finally {
     await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
   }

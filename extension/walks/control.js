@@ -251,10 +251,11 @@ const RISKY = /\b(?:delete|remove|erase|revoke|archive|trash|deactivate|cancel|b
  * The `item` the server says the persona clicked for, held up against the row the press lands in (driver.js `rowAt`):
  * the item when every word that tells it from other rows is in that row; false when none is, on a delete or a pay
  * (another row's Delete, or a row that can't be told; `kind` the server's own mark, if it asked): that press is held,
- * never asked about; else undefined, and the question names only the button.
+ * never asked about; else undefined, and the question names only the button. `name`: the button's whole name, for a
+ * question the server worded (driver.js `buttonAt`): words of it tell no row, however long it is.
  */
-function itemIn(item, said, row, kind) {
-  const own = new Set(wordsOf(said));
+function itemIn(item, said, row, kind, name = '') {
+  const own = new Set([...wordsOf(said), ...wordsOf(name)]);
   const tells = [...new Set(wordsOf(typeof item === 'string' ? item : ''))].filter((w) => w.length > 1 && !own.has(w) && !POINTING.test(w));
   if (tells.length === 0) return undefined;
   const there = new Set(wordsOf(row));
@@ -348,7 +349,7 @@ for (const [name, run] of Object.entries(ops)) {
           // when its row shows none of the item it is for: the server's question is never put for another row's Delete.
           if (!askedPress) {
             askedPress = await pressedNow(name, req, withoutBadge);
-            if (askedPress && askedPress.said !== UNREADABLE && itemIn(req?.item, askedPress.said, askedPress.row, ask.kind) === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
+            if (askedPress && askedPress.said !== UNREADABLE && itemIn(req?.item, askedPress.said, askedPress.row, ask.kind, askedPress.name) === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
           }
           // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
           // the question as the person sees it, so an answer given where the journey was started matches it.

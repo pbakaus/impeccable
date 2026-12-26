@@ -4356,6 +4356,21 @@ describe('walk worker', () => {
       await ops.writes({ open: false });
       assert.deepEqual(await tried('mouse', { action: 'click', x: 16, y: 1, ...marked('delete') }), { asked: ['delete', false], told: [], done: 'Declined', pressed: false }, 'the server’s question, no item');
       assert.deepEqual(await tried('mouse', { action: 'click', x: 1, y: 1, item: 'Add the Pothos to basket', ...marked('pay') }, 'yes'), { asked: null, told: [], done: 'NotAllowed', pressed: false }, 'the server’s pay, by its mark');
+      // A button named past the 40 characters `submitsAt` reads, in no row that can be told: its own words say what it
+      // is, so the server's question is put. Words that are in neither its name nor a row still hold it, and so does a
+      // clickable box that is no button, whose words can be many rows'.
+      const long = 'Delete all the finished to-dos from our shared family list';
+      for (const [label, x, made, item, held] of [
+        ['its own long name', 30, node('button', long, { type: 'button' }), long, false],
+        ['a long aria-label', 31, node('div', '×', { role: 'button', 'aria-label': long }), long, false],
+        ['an icon in it', 34, node('svg', '', { role: 'img' }, node('button', long, { type: 'button' }), false), long, false],
+        ['another item than the long name says', 32, node('button', long, { type: 'button' }), 'Delete Calathea', true],
+        ['a clickable box, no button', 33, node('div', `Calathea Delete Pothos Delete ${long}`, { onclick: '' }), 'Delete Calathea', true],
+      ]) {
+        at[x] = made;
+        assert.deepEqual(await tried('mouse', { action: 'click', x, y: 1, item, ...marked('delete') }, 'yes'), held ? { asked: null, told: [], done: 'NotAllowed', pressed: false } : { asked: ['delete', false], told: [], done: true, pressed: true }, label);
+      }
+      await ops.writes({ open: false });
       /** Starts the deed, lets `change` move the page once it is asked, says Yes: whether it was done, and pressed. */
       const yesAfter = async (op, req, change) => {
         const from = sent.length;
