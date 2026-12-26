@@ -131,37 +131,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     const [x, y] = event.detail > 0 ? [event.clientX, event.clientY] : [at.left + at.width / 2, at.top + at.height / 2];
     return document.elementFromPoint(x, y) === host;
   };
-  // Nobody says yes to a question they can't read whole: one too long for the pill is the side panel's to ask. `room` is
-  // the widest the pill may be; `short`, that it sent the person there.
-  let said = null;
-  let room = 0;
-  let short = false;
-  const cut = () => {
-    pill.style.maxWidth = 'none';
-    const wide = pill.getBoundingClientRect().width > room;
-    pill.style.maxWidth = `${room}px`;
-    return wide;
-  };
-  const offer = () => {
-    const was = short;
-    title.hidden = false;
-    title.textContent = said.title;
-    sub.textContent = said.sub;
-    no.hidden = !said.no;
-    resume.hidden = !said.resume;
-    short = go === 'yes' && cut();
-    // Back in full: read afresh before it is answered.
-    if (was && !short) askedAt = performance.now();
-    if (!short) return;
-    title.hidden = no.hidden = resume.hidden = true;
-    sub.textContent = said.inPanel;
-  };
-  resume.addEventListener('click', (event) => {
-    if (!event.isTrusted) return;
-    // Measured again at the press: a font that came in since can have cut it.
-    if (go === 'yes' && (short || cut())) place();
-    else if (go !== 'yes' || seen(event, resume)) globalThis[binding](go);
-  });
+  resume.addEventListener('click', (event) => { if (event.isTrusted && (go !== 'yes' || seen(event, resume))) globalThis[binding](go); });
   no.addEventListener('click', (event) => { if (event.isTrusted) globalThis[binding]('no'); });
   stop.addEventListener('click', (event) => { if (event.isTrusted) globalThis[binding]('stop'); });
 
@@ -171,15 +141,25 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   let gone = false;
   let veiled = false;
   const showGlow = () => { glowHost.style.visibility = veiled || !glowing || Date.now() > glowing ? 'hidden' : ''; };
+  let said = null;
+  const say = (short) => {
+    title.textContent = said.title;
+    sub.textContent = short ? said.inPanel : said.sub;
+    title.hidden = short;
+    no.hidden = short || !said.no;
+    resume.hidden = short || !said.resume;
+  };
   const place = () => {
     // The walk lays the page out at its own size, which can be larger than the window: keep to the part on screen.
     if (!fit || !host.isConnected) return;
     const vw = Math.min(fit.w, innerWidth);
     const vh = Math.min(fit.h, innerHeight);
-    // Never wider than what is on screen: a question that ran past the edge took No, Yes and Stop with it.
-    room = vw - 32;
-    pill.style.maxWidth = pill.dataset.signin === 'yes' ? '' : `${room}px`;
-    offer();
+    // Nobody says yes to a question they can't read whole: one too long for the page is the side panel's to ask, and one
+    // asked here is never cut short. Should it grow, it runs off the screen, and a Yes no longer counts (`seen`).
+    const room = vw - 32;
+    pill.style.maxWidth = pill.dataset.signin === 'yes' ? '' : go === 'yes' ? 'none' : `${room}px`;
+    say(false);
+    if (go === 'yes' && pill.getBoundingClientRect().width > room) say(true);
     const box = pill.getBoundingClientRect();
     spot = pill.dataset.signin === 'yes'
       ? { left: Math.max(8, Math.round((vw - box.width) / 2)), top: 18 }
@@ -190,6 +170,9 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     host.style.left = `${spot.left}px`;
     host.style.top = `${spot.top}px`;
   };
+  // A font that came in late can change what fits. The pill moves then, so what it asks is read afresh.
+  const sized = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { askedAt = performance.now(); if (said) place(); }) : null;
+  sized?.observe(pill);
   const mount = () => {
     if (host.isConnected || !document.documentElement) return;
     document.documentElement.append(glowHost, host);
@@ -221,14 +204,14 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
       expires = Date.now() + lifeMs;
       glowing = state.glow ? Date.now() + glowLifeMs : 0;
       showGlow();
-      offer();
+      say(false);
       if (document.documentElement) mount(); else addEventListener('DOMContentLoaded', mount, { once: true });
       place();
     },
     beat() { expires = Date.now() + lifeMs; if (glowing) glowing = Date.now() + glowLifeMs; },
     veil(on) { veiled = on; host.style.visibility = on ? 'hidden' : ''; showGlow(); },
     // A badge that went is gone from its world too: one put there again starts afresh.
-    remove() { gone = true; clearInterval(timer); watch?.disconnect(); host.remove(); glowHost.remove(); if (globalThis.__impeccableWalkBadge === api) delete globalThis.__impeccableWalkBadge; },
+    remove() { gone = true; clearInterval(timer); watch?.disconnect(); sized?.disconnect(); host.remove(); glowHost.remove(); if (globalThis.__impeccableWalkBadge === api) delete globalThis.__impeccableWalkBadge; },
   };
   globalThis.__impeccableWalkBadge = api;
 }

@@ -6103,7 +6103,6 @@ describe('walk glow', () => {
     ['a new question, pressed at once', ({ api }) => api.set({ ...asking, sub: 'Pay $12' }), []],
     ['covered or faded, as Chrome sees it', ({ see }) => see(false), []],
     ['faded by the page’s own styles', ({ host }) => { host().css = { opacity: '0.01' }; }, []],
-    ['whose question no longer fits', ({ host }) => { host().shadow.children[0].getBoundingClientRect = () => ({ left: 0, top: 0, width: 2000, height: 30 }); }, []],
     ['moved from where it was put', ({ host }) => { host().getBoundingClientRect = () => ({ left: 20, top: 20, width: 100, height: 30 }); }, []],
     ['under something else at the press', ({ at }) => { at.cover = {}; }, []],
     ['in a Chrome with no visibility check', () => {}, [], { observer: false }],
@@ -6216,6 +6215,24 @@ describe('walk badge on a narrow page', () => {
       assert.equal((await grown.where()).length, 3);
       assert.ok((await grown.says()).includes('Buy oat milk and bread'));
       assert.deepEqual(await grown.pressYes(), ['yes']);
+
+      // A page's own font, under the name of the badge's, makes a question outgrow the page and then fit again.
+      const swapped = await open('Pay $12');
+      await new Promise((resolve) => { setTimeout(resolve, 800); });
+      const yes = (await swapped.where()).at(-2);
+      const font = readFileSync(new URL('../extension/fonts/jetbrainsmono.ttf', import.meta.url)).toString('base64');
+      await swapped.page.evaluate(async (data) => {
+        globalThis.faces = await Promise.all(['Avenir Next', 'Segoe UI', 'Helvetica Neue', 'Arial'].flatMap((name) => ['500', '600'].map((weight) => new FontFace(name, `url(data:font/ttf;base64,${data})`, { weight, sizeAdjust: '400%' }).load())));
+        for (const face of globalThis.faces) document.fonts.add(face);
+        await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+      }, font);
+      assert.ok(!(await swapped.where()).some(({ says }) => says === 'Yes'), 'no Yes on a question that outgrew the page');
+      assert.deepEqual((await swapped.press(yes)).filter((word) => word === 'yes'), []);
+      await swapped.page.evaluate(async () => { for (const face of globalThis.faces) document.fonts.delete(face); await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }); });
+      const back = (await swapped.where()).at(-2);
+      assert.equal(back.says, 'Yes', 'asked in full again');
+      assert.deepEqual((await swapped.press(back)).filter((word) => word === 'yes'), [], 'and read afresh first');
+      assert.ok((await swapped.pressYes()).includes('yes'));
     } finally {
       await browser.close();
     }
