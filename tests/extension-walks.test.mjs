@@ -6143,6 +6143,114 @@ describe('walk glow', () => {
   });
 });
 
+// Only a real Chrome lays the badge out. Catches a question that runs off a narrow page and takes No, Yes and Stop with it, and
+// a Yes taken for a question the person could not read whole.
+describe('walk badge on a narrow page', () => {
+  it('asks a question it can show whole, and leaves a longer one to the panel', async () => {
+    const { badgeInPage, badgeState } = await import('../extension/walks/badge.js');
+    const { default: puppeteer } = await import('puppeteer');
+    const browser = await puppeteer.launch({ headless: true, pipe: true, args: ['--host-resolver-rules=MAP * ~NOTFOUND'] });
+    try {
+      const open = async (what, w = 390) => {
+        const page = await browser.newPage();
+        await page.setViewport({ width: w, height: 844 });
+        await page.evaluate((source) => {
+          const attach = Element.prototype.attachShadow;
+          const roots = [];
+          globalThis.pressed = [];
+          globalThis.bind = (word) => { globalThis.pressed.push(word); };
+          Element.prototype.attachShadow = function (init) { const root = attach.call(this, init); roots.push(root); return root; };
+          (0, eval)(`(${source})`)('bind', 60_000, 60_000);
+          const pill = () => roots.map((root) => root.querySelector('.pill')).find(Boolean);
+          globalThis.says = () => pill().innerText;
+          globalThis.where = () => [...pill().querySelectorAll('button')].filter((button) => !button.hidden).map((button) => {
+            const { left, right, top, bottom } = button.getBoundingClientRect();
+            const box = pill().getBoundingClientRect();
+            const inside = left >= box.left && top >= box.top && right <= box.right && bottom <= box.bottom;
+            return { says: button.textContent, left, right, top, bottom, on: inside && left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight };
+          });
+          globalThis.pillBox = () => { const { left, right, top, bottom } = pill().getBoundingClientRect(); return { left, right, top, bottom }; };
+        }, String(badgeInPage));
+        const ask = (width, question = what) => page.evaluate((state) => globalThis.__impeccableWalkBadge.set(state),
+          { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what: question } }), fit: { w: width, h: 844 } });
+        await ask(w);
+        const where = () => page.evaluate(() => globalThis.where());
+        const press = async (box) => { await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2); return page.evaluate(() => globalThis.pressed); };
+        // A Yes counts only once the badge has been in plain sight for a moment: pressed until it does.
+        const pressYes = async () => { const yes = (await where()).at(-2); for (const end = Date.now() + 10_000; !(await press(yes)).includes('yes') && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 100); }); return page.evaluate(() => globalThis.pressed); };
+        return { page, ask, where, press, pressYes, says: () => page.evaluate(() => globalThis.says()) };
+      };
+
+      const whole = await open('Pay $12');
+      const at = await whole.where();
+      assert.equal(at.length, 3);
+      assert.ok(at.every(({ on }) => on));
+      // The page can style the badge's host, and insist: nothing it says of its size or its insides moves a button.
+      for (const [style, part = ''] of [['content: ""; display: block; height: 10px', '::before'], ['content: ""; float: left; width: 12px; height: 12px', '::before'], ...['display: flex; width: 900px', 'display: grid; width: 40px', 'display: flex; height: 20px', 'display: grid; height: 400px; align-items: center', 'padding: 9px 30px', 'border: 12px solid', 'columns: 2; height: 10px', 'writing-mode: vertical-rl', 'text-indent: 30px'].map((one) => [one])]) {
+        for (const insist of ['', ' !important']) {
+          await whole.page.evaluate((css, of) => {
+            const sheet = document.querySelector('#page-says') ?? document.head.appendChild(Object.assign(document.createElement('style'), { id: 'page-says' }));
+            sheet.textContent = `impeccable-walk${of} { ${css} }`;
+          }, style.split(';').map((one) => one + insist).join(';'), part);
+          assert.deepEqual(await whole.where(), at, `${part} ${style}${insist}`);
+        }
+      }
+      await whole.press(at[0]);
+      await whole.pressYes();
+      assert.deepEqual(await whole.press(at[2]), ['no', 'yes', 'stop']);
+      await whole.page.close();
+
+      for (const what of ['Delete the to-do “Buy oat milk and bread”', 'Place the order '.repeat(12), 'x'.repeat(200)]) {
+        const long = await open(what);
+        const [stop, ...others] = await long.where();
+        assert.deepEqual([stop.on, others], [true, []], `only Stop is offered: ${what}`);
+        assert.ok(!(await long.says()).includes(what.slice(0, 6)), 'no part of a question it cannot show whole');
+        await new Promise((resolve) => { setTimeout(resolve, 800); });
+        const box = await long.page.evaluate(() => globalThis.pillBox());
+        for (let x = box.left + 4; x < stop.left; x += 12) await long.press({ left: x, right: x, top: box.top, bottom: box.bottom });
+        for (const key of ['Tab', 'Enter', 'Space']) await long.page.keyboard.press(key);
+        assert.ok(!(await long.page.evaluate(() => globalThis.pressed)).some((word) => word !== 'stop'), 'nothing on it is a Yes');
+        await long.page.close();
+      }
+
+      // Room for it later: still the panel's. The next question is asked here again.
+      const grown = await open('Delete the to-do “Buy oat milk and bread”');
+      await grown.page.setViewport({ width: 900, height: 844 });
+      await grown.ask(900);
+      assert.deepEqual((await grown.where()).map(({ says }) => says), ['Stop']);
+      await grown.ask(900, 'Delete the to-do “Water the plants”');
+      assert.equal((await grown.where()).length, 3);
+      assert.deepEqual(await grown.pressYes(), ['yes']);
+      await grown.page.close();
+
+      // A page's own fonts, under every name it might try, change nothing about the badge.
+      const fonts = await open('Pay $12');
+      const before = await fonts.where();
+      const font = readFileSync(path.join(ROOT, 'extension/fonts/jetbrainsmono.ttf')).toString('base64');
+      const pageUses = await fonts.page.evaluate(async (data) => {
+        const src = `url(data:font/ttf;base64,${data})`;
+        const names = ['system-ui', '"system-ui"', 'sans-serif', '"sans-serif"', '"Avenir Next"', '"Segoe UI"', '"Helvetica Neue"', 'Arial'];
+        const style = document.createElement('style');
+        style.textContent = names.map((name) => `@font-face { font-family: ${name}; src: ${src}; size-adjust: 400%; ascent-override: 300%; font-weight: 100 900; }`).join('');
+        const line = document.createElement('span');
+        line.style.font = '12px Arial';
+        line.textContent = 'Pay $12';
+        document.body.append(line);
+        const plain = line.getBoundingClientRect().width;
+        document.head.append(style);
+        await Promise.all([...document.fonts].map((face) => face.load()));
+        await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+        return line.getBoundingClientRect().width > plain * 2;
+      }, font);
+      assert.equal(pageUses, true, 'the page itself draws with them');
+      assert.deepEqual(await fonts.where(), before);
+      assert.ok((await fonts.pressYes()).includes('yes'));
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
 describe('derived extension manifests', () => {
   const files = (folder) => [folder, ...readdirSync(path.join(ROOT, 'extension', folder), { recursive: true }).map((file) => `${folder}/${file}`)];
 

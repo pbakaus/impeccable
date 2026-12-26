@@ -30,13 +30,22 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   if (globalThis.__impeccableWalkBadge) return;
   const CSS = `
     :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; }
+    /* Final, over anything the page says of the host: the pill starts at its host's corner, so it can't be shifted inside it. */
+    :host { display: block !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; max-width: none !important; max-height: none !important; padding: 0 !important; border: 0 !important; columns: auto !important; contain: none !important; container-type: normal !important; writing-mode: horizontal-tb !important; direction: ltr !important; text-indent: 0 !important; overflow: visible !important; }
+    :host::before, :host::after { content: none !important; display: none !important; }
     :host([data-signin="yes"]) { top: 18px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%); }
     .pill { all: initial; visibility: inherit; direction: ltr; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 999px;
       background: oklch(99.5% 0 0); color: oklch(13% 0 0); box-shadow: 0 1px 1px oklch(13% 0 0 / 0.05), 0 2px 3px oklch(13% 0 0 / 0.04), 0 6px 12px oklch(13% 0 0 / 0.08);
-      font: 500 12px/1 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; white-space: nowrap; -webkit-font-smoothing: antialiased; }
+      font: 500 12px/1 system-ui, sans-serif; white-space: nowrap; -webkit-font-smoothing: antialiased; }
     .pill[data-signin="yes"] { gap: 12px; padding: 10px 12px 10px 16px; border: 2px solid oklch(84% 0.19 80.46); border-radius: 14px; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; white-space: normal;
       background: oklch(13% 0 0); color: oklch(99.5% 0 0); font-size: 13.5px; line-height: 1.3;
       box-shadow: 0 10px 30px oklch(13% 0 0 / 0.28), 0 0 0 4px oklch(84% 0.19 80.46 / 0.22); }
+    /* Only the system's own font, so that the pill reads the same whatever fonts a page brings. Keep it to generic names. */
+    /* One line, at a size of its own whatever its host's: words that don't fit end in an ellipsis, and no button moves. */
+    .pill:not([data-signin="yes"]) { box-sizing: border-box; flex: none; width: max-content; height: max-content; overflow: hidden; }
+    .pill:not([data-signin="yes"]) > * { flex: none; }
+    .pill:not([data-signin="yes"]) > :is(.title, .sub) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
+    .pill:not([data-signin="yes"]) > .sub { flex-shrink: 1000000; }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px oklch(84% 0.19 80 / 0.6); }
     .pill[data-state="paused"] .dot, .pill[data-state="takeover"] .dot { background: oklch(70% 0.12 188); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12); }
     .pill[data-signin="yes"] .dot { width: 9px; height: 9px; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 2px oklch(84% 0.19 80.46 / 0.3); }
@@ -136,12 +145,29 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   let gone = false;
   let veiled = false;
   const showGlow = () => { glowHost.style.visibility = veiled || !glowing || Date.now() > glowing ? 'hidden' : ''; };
+  let said = null;
+  let tooLong = null;
+  const say = (short) => {
+    title.textContent = said.title;
+    sub.textContent = short ? said.inPanel : said.sub;
+    title.hidden = short;
+    no.hidden = short || !said.no;
+    resume.hidden = short || !said.resume;
+  };
   const place = () => {
     // The walk lays the page out at its own size, which can be larger than the window: keep to the part on screen.
     if (!fit || !host.isConnected) return;
-    const box = pill.getBoundingClientRect();
     const vw = Math.min(fit.w, innerWidth);
     const vh = Math.min(fit.h, innerHeight);
+    // Nobody says yes to a question they can't read whole: one too long for the page is the side panel's to ask, from then
+    // on. One asked here is never cut short: should it grow, it runs off the screen, and a Yes no longer counts (`seen`).
+    const room = vw - 32;
+    pill.style.maxWidth = pill.dataset.signin === 'yes' ? '' : go === 'yes' ? 'none' : `${room}px`;
+    say(false);
+    if (go !== 'yes') tooLong = null;
+    else if (pill.getBoundingClientRect().width > room) tooLong = said.sub;
+    if (tooLong !== null && tooLong === said.sub) say(true);
+    const box = pill.getBoundingClientRect();
     spot = pill.dataset.signin === 'yes'
       ? { left: Math.max(8, Math.round((vw - box.width) / 2)), top: 18 }
       : { left: Math.max(8, vw - box.width - 16), top: Math.max(8, vh - box.height - 16) };
@@ -161,19 +187,16 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   const api = {
     set(state) {
       if (gone) return;
-      title.textContent = state.title;
-      sub.textContent = state.sub;
+      said = state;
       stop.textContent = state.stop;
       stop.hidden = !state.stop;
       resume.textContent = state.resume;
-      resume.hidden = !state.resume;
       go = state.go ?? 'resume';
       // A new question is read before it is answered: its moment starts now.
       const question = go === 'yes' ? state.sub : '';
       if (question && question !== asked) askedAt = performance.now();
       asked = question;
       no.textContent = state.no ?? '';
-      no.hidden = !state.no;
       pill.dataset.state = state.state;
       pill.dataset.step = String(state.step);
       const signInMode = state.signIn === true ? 'yes' : 'no';
@@ -185,6 +208,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
       expires = Date.now() + lifeMs;
       glowing = state.glow ? Date.now() + glowLifeMs : 0;
       showGlow();
+      say(false);
       if (document.documentElement) mount(); else addEventListener('DOMContentLoaded', mount, { once: true });
       place();
     },
@@ -203,7 +227,7 @@ export function badgeState(view) {
   if (view.ask?.kind === 'site') return { state: 'asking', step, title: COPY.ask.site(name, view.ask.what), sub: '', resume: '', no: COPY.ask.notNow, stop: COPY.badge.stop, glow: true };
   if (view.ask) {
     const what = view.ask.kind === 'go' ? COPY.ask.go(name, view.ask.what) : view.ask.what;
-    return { state: 'asking', step, title: COPY.ask.title, sub: what, resume: COPY.ask.yes, go: 'yes', no: COPY.ask.no, stop: COPY.badge.stop, glow: true };
+    return { state: 'asking', step, title: COPY.ask.title, sub: what, inPanel: COPY.badge.inPanel, resume: COPY.ask.yes, go: 'yes', no: COPY.ask.no, stop: COPY.badge.stop, glow: true };
   }
   const isSignIn = view.state === 'paused' && view.held === 'sign-in';
   const title = isSignIn ? COPY.badge.signIn(name) : view.state === 'paused' ? COPY.badge.paused(name) : view.state === 'takeover' ? COPY.badge.yours : COPY.badge.here(name);
