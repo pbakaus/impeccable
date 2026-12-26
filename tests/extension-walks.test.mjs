@@ -6171,8 +6171,8 @@ describe('walk badge on a narrow page', () => {
           });
           globalThis.pillBox = () => { const { left, right, top, bottom } = pill().getBoundingClientRect(); return { left, right, top, bottom }; };
         }, String(badgeInPage));
-        const ask = (width) => page.evaluate((state) => globalThis.__impeccableWalkBadge.set(state),
-          { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what } }), fit: { w: width, h: 844 } });
+        const ask = (width, question = what) => page.evaluate((state) => globalThis.__impeccableWalkBadge.set(state),
+          { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what: question } }), fit: { w: width, h: 844 } });
         await ask(w);
         const where = () => page.evaluate(() => globalThis.where());
         const press = async (box) => { await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2); return page.evaluate(() => globalThis.pressed); };
@@ -6208,31 +6208,38 @@ describe('walk badge on a narrow page', () => {
         await long.page.close();
       }
 
-      // Room for it again: it asks in full, and a Yes counts.
+      // Room for it later: still the panel's. The next question is asked here again.
       const grown = await open('Delete the to-do “Buy oat milk and bread”');
       await grown.page.setViewport({ width: 900, height: 844 });
       await grown.ask(900);
+      assert.deepEqual((await grown.where()).map(({ says }) => says), ['Stop']);
+      await grown.ask(900, 'Delete the to-do “Water the plants”');
       assert.equal((await grown.where()).length, 3);
-      assert.ok((await grown.says()).includes('Buy oat milk and bread'));
       assert.deepEqual(await grown.pressYes(), ['yes']);
+      await grown.page.close();
 
-      // A page's own font, under the name of the badge's, makes a question outgrow the page and then fit again.
-      const swapped = await open('Pay $12');
-      await new Promise((resolve) => { setTimeout(resolve, 800); });
-      const yes = (await swapped.where()).at(-2);
-      const font = readFileSync(new URL('../extension/fonts/jetbrainsmono.ttf', import.meta.url)).toString('base64');
-      await swapped.page.evaluate(async (data) => {
-        globalThis.faces = await Promise.all(['Avenir Next', 'Segoe UI', 'Helvetica Neue', 'Arial'].flatMap((name) => ['500', '600'].map((weight) => new FontFace(name, `url(data:font/ttf;base64,${data})`, { weight, sizeAdjust: '400%' }).load())));
-        for (const face of globalThis.faces) document.fonts.add(face);
+      // A page's own fonts, under every name it might try, change nothing about the badge.
+      const fonts = await open('Pay $12');
+      const before = await fonts.where();
+      const font = readFileSync(path.join(ROOT, 'extension/fonts/jetbrainsmono.ttf')).toString('base64');
+      const pageUses = await fonts.page.evaluate(async (data) => {
+        const src = `url(data:font/ttf;base64,${data})`;
+        const names = ['system-ui', '"system-ui"', 'sans-serif', '"sans-serif"', '"Avenir Next"', '"Segoe UI"', '"Helvetica Neue"', 'Arial'];
+        const style = document.createElement('style');
+        style.textContent = names.map((name) => `@font-face { font-family: ${name}; src: ${src}; size-adjust: 400%; ascent-override: 300%; font-weight: 100 900; }`).join('');
+        const line = document.createElement('span');
+        line.style.font = '12px Arial';
+        line.textContent = 'Pay $12';
+        document.body.append(line);
+        const plain = line.getBoundingClientRect().width;
+        document.head.append(style);
+        await Promise.all([...document.fonts].map((face) => face.load()));
         await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+        return line.getBoundingClientRect().width > plain * 2;
       }, font);
-      assert.ok(!(await swapped.where()).some(({ says }) => says === 'Yes'), 'no Yes on a question that outgrew the page');
-      assert.deepEqual((await swapped.press(yes)).filter((word) => word === 'yes'), []);
-      await swapped.page.evaluate(async () => { for (const face of globalThis.faces) document.fonts.delete(face); await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }); });
-      const back = (await swapped.where()).at(-2);
-      assert.equal(back.says, 'Yes', 'asked in full again');
-      assert.deepEqual((await swapped.press(back)).filter((word) => word === 'yes'), [], 'and read afresh first');
-      assert.ok((await swapped.pressYes()).includes('yes'));
+      assert.equal(pageUses, true, 'the page itself draws with them');
+      assert.deepEqual(await fonts.where(), before);
+      assert.ok((await fonts.pressYes()).includes('yes'));
     } finally {
       await browser.close();
     }

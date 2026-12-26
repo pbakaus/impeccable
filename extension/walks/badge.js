@@ -33,10 +33,11 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     :host([data-signin="yes"]) { top: 18px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%); }
     .pill { all: initial; visibility: inherit; direction: ltr; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 999px;
       background: oklch(99.5% 0 0); color: oklch(13% 0 0); box-shadow: 0 1px 1px oklch(13% 0 0 / 0.05), 0 2px 3px oklch(13% 0 0 / 0.04), 0 6px 12px oklch(13% 0 0 / 0.08);
-      font: 500 12px/1 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; white-space: nowrap; -webkit-font-smoothing: antialiased; }
+      font: 500 12px/1 system-ui, sans-serif; white-space: nowrap; -webkit-font-smoothing: antialiased; }
     .pill[data-signin="yes"] { gap: 12px; padding: 10px 12px 10px 16px; border: 2px solid oklch(84% 0.19 80.46); border-radius: 14px; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; white-space: normal;
       background: oklch(13% 0 0); color: oklch(99.5% 0 0); font-size: 13.5px; line-height: 1.3;
       box-shadow: 0 10px 30px oklch(13% 0 0 / 0.28), 0 0 0 4px oklch(84% 0.19 80.46 / 0.22); }
+    /* Only the system's own font, so that the pill reads the same whatever fonts a page brings. Keep it to generic names. */
     /* One line, at a size of its own whatever its host's: words that don't fit end in an ellipsis, and no button moves. */
     .pill:not([data-signin="yes"]) { box-sizing: border-box; flex: none; width: max-content; height: max-content; overflow: hidden; }
     .pill:not([data-signin="yes"]) > * { flex: none; }
@@ -142,6 +143,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   let veiled = false;
   const showGlow = () => { glowHost.style.visibility = veiled || !glowing || Date.now() > glowing ? 'hidden' : ''; };
   let said = null;
+  let tooLong = null;
   const say = (short) => {
     title.textContent = said.title;
     sub.textContent = short ? said.inPanel : said.sub;
@@ -154,12 +156,14 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     if (!fit || !host.isConnected) return;
     const vw = Math.min(fit.w, innerWidth);
     const vh = Math.min(fit.h, innerHeight);
-    // Nobody says yes to a question they can't read whole: one too long for the page is the side panel's to ask, and one
-    // asked here is never cut short. Should it grow, it runs off the screen, and a Yes no longer counts (`seen`).
+    // Nobody says yes to a question they can't read whole: one too long for the page is the side panel's to ask, from then
+    // on. One asked here is never cut short: should it grow, it runs off the screen, and a Yes no longer counts (`seen`).
     const room = vw - 32;
     pill.style.maxWidth = pill.dataset.signin === 'yes' ? '' : go === 'yes' ? 'none' : `${room}px`;
     say(false);
-    if (go === 'yes' && pill.getBoundingClientRect().width > room) say(true);
+    if (go !== 'yes') tooLong = null;
+    else if (pill.getBoundingClientRect().width > room) tooLong = said.sub;
+    if (tooLong !== null && tooLong === said.sub) say(true);
     const box = pill.getBoundingClientRect();
     spot = pill.dataset.signin === 'yes'
       ? { left: Math.max(8, Math.round((vw - box.width) / 2)), top: 18 }
@@ -170,9 +174,6 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     host.style.left = `${spot.left}px`;
     host.style.top = `${spot.top}px`;
   };
-  // A font that came in late can change what fits. The pill moves then, so what it asks is read afresh.
-  const sized = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { askedAt = performance.now(); if (said) place(); }) : null;
-  sized?.observe(pill);
   const mount = () => {
     if (host.isConnected || !document.documentElement) return;
     document.documentElement.append(glowHost, host);
@@ -211,7 +212,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     beat() { expires = Date.now() + lifeMs; if (glowing) glowing = Date.now() + glowLifeMs; },
     veil(on) { veiled = on; host.style.visibility = on ? 'hidden' : ''; showGlow(); },
     // A badge that went is gone from its world too: one put there again starts afresh.
-    remove() { gone = true; clearInterval(timer); watch?.disconnect(); sized?.disconnect(); host.remove(); glowHost.remove(); if (globalThis.__impeccableWalkBadge === api) delete globalThis.__impeccableWalkBadge; },
+    remove() { gone = true; clearInterval(timer); watch?.disconnect(); host.remove(); glowHost.remove(); if (globalThis.__impeccableWalkBadge === api) delete globalThis.__impeccableWalkBadge; },
   };
   globalThis.__impeccableWalkBadge = api;
 }
