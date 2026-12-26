@@ -4371,6 +4371,10 @@ describe('walk worker', () => {
         assert.deepEqual(await tried('mouse', { action: 'click', x, y: 1, item, ...marked('delete') }, 'yes'), held ? { asked: null, told: [], done: 'NotAllowed', pressed: false } : { asked: ['delete', false], told: [], done: true, pressed: true }, label);
       }
       await ops.writes({ open: false });
+      // So does the extension's own question, for a button whose short label says less than its long text.
+      at[35] = node('button', long, { type: 'button', 'aria-label': 'Delete' });
+      assert.deepEqual((await tried('mouse', { action: 'click', x: 35, y: 1, item: long })).asked, ['send', true], 'a short label on a long text');
+      assert.equal((await tried('mouse', { action: 'click', x: 35, y: 1, item: 'Delete Calathea' })).done, 'NotAllowed', 'a short label on a long text, another item');
       /** Starts the deed, lets `change` move the page once it is asked, says Yes: whether it was done, and pressed. */
       const yesAfter = async (op, req, change) => {
         const from = sent.length;
@@ -4414,6 +4418,10 @@ describe('walk worker', () => {
       const hitAs = (from, to) => () => { answers['DOM.getNodeForLocation'] = (p) => (p.x === from ? { backendNodeId: to, frameId: 'main' } : hits(p)); return () => { answers['DOM.getNodeForLocation'] = hits; }; };
       assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, hitAs(17, 18)), HELD, 'the other like button in a box');
       assert.deepEqual(await yesAfter('mouse', { action: 'click', x: 17, y: 1 }, () => undefined), DONE, 'the same button in a box');
+      // A long name in no row, asked by the server: the same node renamed after the Yes is another item.
+      const longDelete = { action: 'click', x: 30, y: 1, item: long, ...marked('delete') };
+      assert.deepEqual(await yesAfter('mouse', longDelete, () => undefined), DONE, 'the same long name');
+      assert.deepEqual(await yesAfter('mouse', longDelete, () => { at[30].innerText = at[30].textContent = 'Delete all the finished to-dos from the list you share with work'; }), HELD, 'another long name');
       // A row whose relative times and counts move by themselves is the same row on the same node; another node whose row
       // differs only there is another item, and so is the same node whose clock time, duration or bare number changed.
       const fern = (when) => node('li', `Fern\nwatered ${when}\n5 likes\nEdit Delete`, {}, null, false);

@@ -251,17 +251,18 @@ const RISKY = /\b(?:delete|remove|erase|revoke|archive|trash|deactivate|cancel|b
  * The `item` the server says the persona clicked for, held up against the row the press lands in (driver.js `rowAt`):
  * the item when every word that tells it from other rows is in that row; false when none is, on a delete or a pay
  * (another row's Delete, or a row that can't be told; `kind` the server's own mark, if it asked): that press is held,
- * never asked about; else undefined, and the question names only the button. `name`: the button's whole name, for a
- * question the server worded (driver.js `buttonAt`): words of it tell no row, however long it is.
+ * never asked about; else undefined, and the question names only the button. Words of the button's whole `name`
+ * (driver.js `buttonAt`) need no row: `said` can leave a long one out.
  */
-function itemIn(item, said, row, kind, name = '') {
-  const own = new Set([...wordsOf(said), ...wordsOf(name)]);
+function itemIn(item, said, row, name, kind) {
+  const own = new Set(wordsOf(said));
   const tells = [...new Set(wordsOf(typeof item === 'string' ? item : ''))].filter((w) => w.length > 1 && !own.has(w) && !POINTING.test(w));
   if (tells.length === 0) return undefined;
   const there = new Set(wordsOf(row));
-  const found = tells.filter((w) => there.has(w)).length;
-  if (found === tells.length) return item;
-  return found === 0 && (RISKY.test(said ?? '') || kind === 'delete' || kind === 'pay') ? false : undefined;
+  if (tells.every((w) => there.has(w))) return item;
+  const whole = new Set(wordsOf(name));
+  const rest = tells.filter((w) => !whole.has(w));
+  return rest.length > 0 && !rest.some((w) => there.has(w)) && (RISKY.test(said ?? '') || kind === 'delete' || kind === 'pay') ? false : undefined;
 }
 
 /**
@@ -274,10 +275,11 @@ const steady = (row) => String(row ?? '').replace(TICKS, ' ').replace(/\s+/g, ' 
  * Whether a press read right before a Yes presses it (`pressedNow`) is the one asked about: the same control in the same
  * row. A row that can't be told is held to the very node asked about, as two like buttons in one box swap unseen. A row
  * whose times or counts moved by themselves is the same row only on that very node: another row that differs only
- * there is another item.
+ * there is another item. A button `said` has no name for is held to its whole one.
  */
 function samePress(asked, now) {
   if (now?.said !== asked.said) return false;
+  if (asked.said === null && steady(now.name) !== steady(asked.name)) return false;
   if (now.row === asked.row) return asked.row !== '' || now.node === asked.node;
   return asked.row !== '' && now.node !== undefined && now.node === asked.node && steady(now.row) === steady(asked.row);
 }
@@ -334,7 +336,7 @@ for (const [name, run] of Object.entries(ops)) {
           // Looked at as the press will be made, with the badge out of the way: else a submit under it goes unasked.
           const press = await submitIn(name, req, withoutBadge);
           if (press) {
-            const item = press.said === UNREADABLE ? undefined : itemIn(req?.item, press.said, press.row);
+            const item = press.said === UNREADABLE ? undefined : itemIn(req?.item, press.said, press.row, press.name);
             if (item === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
             // Raised here: its time left is this side's own wait until the server says otherwise (`heard`).
             [ask, agreed] = [{ kind: 'send', what: press.said === UNREADABLE ? 'Press something it can’t read' : submitAsk(press.said, item), q: askId(), left: ASK_MS }, false];
@@ -349,7 +351,7 @@ for (const [name, run] of Object.entries(ops)) {
           // when its row shows none of the item it is for: the server's question is never put for another row's Delete.
           if (!askedPress) {
             askedPress = await pressedNow(name, req, withoutBadge);
-            if (askedPress && askedPress.said !== UNREADABLE && itemIn(req?.item, askedPress.said, askedPress.row, ask.kind, askedPress.name) === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
+            if (askedPress && askedPress.said !== UNREADABLE && itemIn(req?.item, askedPress.said, askedPress.row, askedPress.name, ask.kind) === false) throw fail('NotAllowed', 'can’t match that button to the item; name it as its row shows it');
           }
           // The server stops the deed's clock while the person decides: it did not arm this ask, so it is told, with
           // the question as the person sees it, so an answer given where the journey was started matches it.
