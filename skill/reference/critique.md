@@ -148,7 +148,7 @@ Where: <file:line, selector, or a tool's crop or measurement>.
 
 A group with no findings gets no heading. Every problem named anywhere is an item; other sections only point back to items. Visitors: Assessment A's personas. Health rows, heuristics 1 to 10 in order: You can tell what's happening; Speaks the visitor's language; Easy to undo and get out; Consistent; Prevents mistakes; Nothing to remember; Fast for people who come back; Nothing unnecessary; Helps recover from errors; Help when it's needed.
 
-The applicable maximum is 4 per scored heuristic (never `of 40` over a partial set). Score honestly: 4 is genuinely excellent; most interfaces land at 20 to 32 of 40. On Persuade and Experience surfaces, heuristics 7, 10 or any genuinely inapplicable one may be `n/a` with a one-line reason, renormalizing total and band (**24 of 32**) and recording `max_score` and `na_heuristics`. The rating is the band word from [Scoring the report](#scoring-the-report), lowercase.
+The applicable maximum is 4 per scored heuristic (never `of 40` over a partial set). Score honestly: 4 is excellent; most interfaces land at 20 to 32 of 40. On Persuade and Experience surfaces, heuristics 7, 10 or any genuinely inapplicable one may be `n/a` with a one-line reason, renormalizing total and band (**24 of 32**) and recording `max_score` and `na_heuristics`. The rating is the band word from [Scoring the report](#scoring-the-report), lowercase.
 
 Be direct and specific: exact elements, user impact, concrete fixes (never "consider exploring"), no softened criticism.
 
@@ -217,7 +217,7 @@ Assessment A scores against [critique-rubric.md](critique-rubric.md).
 
 ### Scoring the report
 
-Rating bands by share of the applicable maximum: 90%+ Excellent (polish only), 70%+ Good (solid, weak areas), 50%+ Acceptable (significant work), 30%+ Poor (core experience broken), below 30% Critical (redesign). For example 24 of 32 is 75%, Good.
+Rating bands by share of the applicable maximum: 90%+ Excellent (polish only), 70%+ Good (solid, weak areas), 50%+ Acceptable (significant work), 30%+ Poor (core experience broken), below 30% Critical (redesign). A P0 or P1 finding caps the word at Acceptable; the score stays.
 
 #### Issue Severity (P0–P3)
 

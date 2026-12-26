@@ -252,6 +252,19 @@ describe('skill reference authoring contracts', () => {
       assert.deepEqual(scores, sections, filename);
     }
   });
+
+  // Catches: a report printing "28 of 40, Good" beside standing blockers, because the rating word
+  // followed the percentage alone.
+  it('caps the rating word at Acceptable while any P0 or P1 stands, never the score', () => {
+    const critique = readFileSync(join(ROOT, 'skill/reference/critique.md'), 'utf-8').replace(/\r\n?/g, '\n');
+    const scoring = critique.split(/^### Scoring the report$/m)[1]?.split(/^#{2,4} /m)[0] ?? '';
+    assert.match(scoring, /P0 or P1 finding caps the word at Acceptable; the score stays\./);
+    for (const filename of ['audit.md', 'audit.native.md']) {
+      const audit = readFileSync(join(ROOT, `skill/reference/${filename}`), 'utf-8').replace(/\r\n?/g, '\n');
+      const bands = audit.split('\n').find((line) => line.startsWith('**Rating bands**')) ?? '';
+      assert.match(bands, /P0 or P1 issue caps the word at Acceptable; the score stays\./, filename);
+    }
+  });
 });
 
 describe('command values in skill text', () => {
