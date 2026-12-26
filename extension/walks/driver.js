@@ -877,7 +877,7 @@ export async function endWalk(told, why, { tidy = false } = {}) {
   const goes = ownsTab(tab);
   rememberTyped(tab);
   tab.ending = true;
-  if (tidy) for (const hook of hooks.closing) await farewell(hook(tab));
+  if (tidy) for (const hook of hooks.closing) await farewell((async () => hook(tab))());
   if (walk !== tab) return;
   const slower = emptied(tab, why, goes);
   if (slower) {
@@ -4647,7 +4647,7 @@ export const ops = {
     const goes = tab ? ownsTab(tab) : false;
     if (tab) rememberTyped(tab);
     if (tab) tab.ending = true;
-    if (tab) for (const hook of hooks.closing) await farewell(hook(tab));
+    if (tab) for (const hook of hooks.closing) await farewell((async () => hook(tab))());
     if (tab && emptied(tab, 'closed', goes)) {
       await tab.emptying;
       if (walk !== tab) return { writes: writesOf(tab) };
