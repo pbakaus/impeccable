@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import {
-  versionsGate, lockGate, proKeyringGate, changelogGate, tagsGate, branchGate,
+  versionsGate, autoBumpVersionsGate, lockGate, proKeyringGate, changelogGate, notesGate, tagsGate, branchGate,
   signedOutGate, paragraphs, runGates, workspaceVersion,
   prelaunchWords, prelaunchCopyGate, signInOffered, fetchEngineIntegrities,
 } from '../scripts/release-gates.mjs';
@@ -139,16 +139,36 @@ describe('release gates', () => {
     }
   });
 
-  it('changelog: needs both the skill and the CLI entry', () => {
+  it('changelog: checks the unified vX.Y.Z entry', () => {
     const root = fresh('changelog', agreeing());
     assert.equal(changelogGate(root, V).ok, true);
     writeAll(root, { 'site/pages/changelog.astro': `<span class="cf-version">v${V}</span>` });
+    assert.equal(changelogGate(root, V).ok, true);
+    writeAll(root, { 'site/pages/changelog.astro': '<span class="cf-version">v4.13.0</span>' });
     const r = changelogGate(root, V);
     assert.equal(r.ok, false);
-    assert.match(r.detail, /"CLI v4\.14\.0"/);
+    assert.match(r.detail, /"v4\.14\.0"/);
   });
 
-  it('tags: refuses any of the three tags locally or on origin', () => {
+  it('notesGate: validates markdown release notes and prelaunch wording locally', () => {
+    const clean = 'One-line lead.\n\n- **Faster release.** Single pipeline with `release.yml`.\n';
+    assert.equal(notesGate(clean, { offered: false }).ok, true);
+    const bad = 'No bullets here.';
+    assert.equal(notesGate(bad, { offered: false }).ok, false);
+    const prelaunch = 'Lead.\n\n- **Pro.** Sign in to your account.\n';
+    assert.equal(notesGate(prelaunch, { offered: false }).ok, false);
+    assert.equal(notesGate(prelaunch, { offered: false, allowPrelaunch: true }).ok, true);
+    assert.equal(notesGate(prelaunch, { offered: true }).ok, true);
+  });
+
+  it('autoBumpVersionsGate: requires target version strictly newer than current tree', () => {
+    const root = fresh('auto-bump-ok', agreeing('4.13.21'));
+    assert.equal(autoBumpVersionsGate(root, '4.14.0').ok, true);
+    assert.equal(autoBumpVersionsGate(root, '4.13.21').ok, false);
+    assert.equal(autoBumpVersionsGate(root, '4.13.20').ok, false);
+  });
+
+  it('tags: refuses engine-v or skill-v locally or on origin (cli-v retired)', () => {
     const root = repo('tags', { mainFiles: agreeing() });
     assert.equal(tagsGate(root, V).ok, true);
     git(root, 'tag', `skill-v${V}`);
@@ -181,7 +201,7 @@ describe('release gates', () => {
     });
     git(root, 'add', '-A');
     git(root, 'commit', '-q', '-m', 'record checksums');
-    for (const tag of [`skill-v${V}`, `cli-v${V}`]) {
+    for (const tag of [`skill-v${V}`]) {
       git(root, 'tag', tag);
       git(root, 'push', '-q', 'origin', tag);
     }
@@ -191,9 +211,6 @@ describe('release gates', () => {
     git(root, 'tag', '-f', `skill-v${V}`, 'HEAD~1');
     assert.equal(tagsGate(root, V, opts).ok, false);
     git(root, 'tag', '-f', `skill-v${V}`, 'HEAD');
-    git(root, 'tag', '-f', `cli-v${V}`, 'HEAD~1');
-    assert.equal(tagsGate(root, V, opts).ok, false);
-    git(root, 'tag', '-f', `cli-v${V}`, 'HEAD');
     writeAll(root, { 'README.md': 'unapproved change\n' });
     git(root, 'add', '-A');
     git(root, 'commit', '-q', '-m', 'other change');
@@ -273,19 +290,17 @@ describe('release gates', () => {
   it('changelog: reads the published page as well as the source', () => {
     const root = fresh('changelog-page', agreeing());
     const page = path.join(root, 'changelog.html');
-    fs.writeFileSync(page, `<article class="release" id="v${V}" data-release data-component="skill"></article>\n<article class="release" id="cli-v${V}" data-release data-component="cli"></article>`);
-    assert.equal(changelogGate(root, V, { file: page }).ok, true);
     fs.writeFileSync(page, `<article class="release" id="v${V}" data-release data-component="skill"></article>`);
-    assert.match(changelogGate(root, V, { file: page }).detail, /"CLI v4\.14\.0"/);
+    assert.equal(changelogGate(root, V, { file: page }).ok, true);
     // A lookalike version never counts (the dot is not a wildcard).
-    fs.writeFileSync(page, '<article class="release" id="v4x14x0"></article><article class="release" id="cli-v4x14x0"></article>');
+    fs.writeFileSync(page, '<article class="release" id="v4x14x0"></article>');
     assert.equal(changelogGate(root, V, { file: page }).ok, false);
     assert.match(changelogGate(root, V, { file: path.join(root, 'missing.html') }).detail, /no changelog found/);
   });
 
-  it('branch (beta): an unmerged release branch with publishConfig beta passes; each leak refuses', () => {
+  it('branch (beta): an unmerged release branch passes without publishConfig churn; each leak refuses', () => {
     const stable = agreeing('4.13.0');
-    const release = { ...agreeing(), 'package.json': { ...agreeing()['package.json'], publishConfig: { tag: 'beta' } } };
+    const release = agreeing();
     assert.equal(branchGate(repo('beta-ok', { mainFiles: stable, branch: 'release/4.14.0', branchFiles: release }), V).ok, true);
 
     const offBranch = branchGate(repo('beta-main', { mainFiles: stable, branch: 'topic', branchFiles: release }), V);
@@ -294,9 +309,6 @@ describe('release gates', () => {
     const merged = branchGate(repo('beta-merged', { mainFiles: release, branch: 'release/4.14.0' }), V);
     assert.match(merged.detail, /HEAD is already on main/);
     assert.match(merged.detail, /main's plugin\.json already says 4\.14\.0/);
-
-    const noTag = branchGate(repo('beta-notag', { mainFiles: stable, branch: 'release/4.14.0', branchFiles: agreeing() }), V);
-    assert.match(noTag.detail, /publishConfig/);
   });
 
   it('signed-out: an ungated Impeccable offer refuses; engine-gated, quoted or allowlisted ones pass', () => {
@@ -333,13 +345,22 @@ describe('release gates', () => {
     ]);
   });
 
-  it('runGates runs every gate even after one fails, and adds branch only for beta', () => {
+  it('runGates runs every gate even after one fails, and uses notes + autoBump when supplied', () => {
     const root = repo('run', { mainFiles: { ...agreeing(), ENGINE_VERSION: '0.1.35\n' } });
     const stable = runGates(root, { version: V, cargo: fakeCargo('cargo-run', 0) });
     assert.deepEqual(stable.map((g) => g.id), ['versions', 'lock', 'pro-keyring', 'changelog', 'tags', 'signed-out']);
     assert.equal(stable.find((g) => g.id === 'versions').ok, false);
     assert.equal(stable.find((g) => g.id === 'pro-keyring').ok, true);
     assert.ok(runGates(root, { version: V, channel: 'beta', cargo: fakeCargo('cargo-run2', 0) }).some((g) => g.id === 'branch'));
+    const auto = runGates(repo('run-auto', { mainFiles: agreeing('4.13.21') }), {
+      version: V,
+      channel: 'beta',
+      autoBump: true,
+      notes: 'Lead.\n\n- **Ship.** Details.\n',
+      cargo: fakeCargo('cargo-run3', 0),
+    });
+    assert.deepEqual(auto.map((g) => g.id), ['versions', 'lock', 'pro-keyring', 'notes', 'tags', 'signed-out']);
+    assert.equal(auto.every((g) => g.ok), true);
   });
 });
 

@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 /**
- * Stable promotion (REN-2843): moves stable to a release that is already on
- * beta. promote.yml runs `gates` before the approval and `run` after it.
+ * Stable promotion: moves stable to a release that is already on beta.
+ * release.yml runs `run` after beta smoke passes (and `gates` is runnable on
+ * its own for diagnostics).
  *
  *   node scripts/release-promote.mjs gates --version X.Y.Z --root <checkout> --sha <commit> [--branch release/skill-X.Y.Z] [--json]
- *   node scripts/release-promote.mjs run   --version X.Y.Z --root <checkout> --sha <commit> [--branch …] --notify true|false --ticket REN-N
+ *   node scripts/release-promote.mjs run   --version X.Y.Z --root <checkout> --sha <commit> [--branch …] --notify true|false [--ticket REN-N] [--notes-file path] [--base-sha sha]
  *
- * The script runs from the trusted revision promote.yml was dispatched from
+ * The script runs from the trusted revision release.yml was triggered from
  * (main), never from the release branch: the release branch is a separate
  * checkout at --root, pinned to --sha (fetched with its tags), and only read.
- * The approved job holds the app key and the npm token, so nothing a push to
- * the branch could change ever runs there, and the promote PR merges only the
- * pinned commit plus the one commit the run adds.
+ * The approved job holds the app key and npm auth, so nothing a push to the
+ * branch could change ever runs there, and the promote PR merges only the
+ * pinned commit plus at most one commit to drop legacy publishConfig.
  *
  * gates (read-only):
  *   tag          skill-vX.Y.Z exists and the branch head descends from it
@@ -21,7 +22,7 @@
  *   engine       the branch's ENGINE_VERSION is published (five binaries,
  *                .sha256, npm platform packages) and its engine-checksums.txt
  *                matches every published .sha256 (check-engine-release)
- *   releases     engine-v, skill-v and cli-v GitHub releases exist
+ *   releases     engine-v and skill-v GitHub releases exist
  *   bundle       skill-vX.Y.Z's universal.zip is signed by a trusted key for
  *                exactly those bytes
  *   npm          impeccable@X.Y.Z is published
@@ -30,13 +31,15 @@
  *
  * run (after the approval), each step skipping what is already done, so a
  * rerun of the job picks up where a failure stopped:
- *   1. promote PR: drop publishConfig on the branch, open release/… -> main,
- *      recheck the diff, and merge only a clean, green head. A conflict or a
- *      red check stops for a person; the run never resolves either itself.
+ *   1. promote PR: drop any legacy publishConfig on the branch, open
+ *      release/… -> main, recheck the diff, and merge only a clean, green head.
+ *      A conflict or a red check stops for a person; the run never resolves
+ *      either itself.
  *   2. npm: impeccable@X.Y.Z becomes latest, and beta too when it is newer.
- *   3. GitHub: the three releases stop being prereleases; skill-v is latest.
- *   4. the stable pointer, last, since it is what tells users: a site PR whose
- *      whole diff is published-skill.json (with quiet when --notify false).
+ *   3. GitHub: engine-v and skill-v stop being prereleases; skill-v is latest.
+ *   4. the stable pointer + changelog, last, since it is what tells users: one
+ *      site PR updating published-skill.json (and site/pages/changelog.astro
+ *      when release notes are supplied).
  *
  * Exit 4 means a person is needed (the message says what); 1 is an error.
  */
@@ -52,11 +55,13 @@ import { releaseToken } from './lib/app-token.mjs';
 import { checkReleaseEnvironment } from './check-release-environment.mjs';
 import { checkProRules, resolveCliBase } from './check-pro-rules.mjs';
 import { bunLockDiffOk } from './release-gates.mjs';
+import { BUMP_FILES } from './release-bump.mjs';
 
 export { bunLockDiffOk };
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 const CHECKSUMS = 'skill/scripts/engine-checksums.txt';
+const BUMP_SET = new Set(BUMP_FILES);
 export const defaultBranch = (version) => `release/skill-${version}`;
 
 /** GENERATED_PATHS from sync-generated-output.yml: the copies the sync commits. */
@@ -67,9 +72,13 @@ export function generatedPaths(root) {
   return m[1].split('\n').map((l) => l.trim()).filter(Boolean);
 }
 
-/** Whether `file` is bookkeeping the branch may gain after the tag. */
-export function bookkeeping(file, generated) {
-  return file === CHECKSUMS || file === 'package.json' || file === 'bun.lock' || generated.some((g) => file === g || file.startsWith(`${g}/`));
+/** Whether `file` is bookkeeping the branch may gain after the tag (or from baseSha in auto-bump mode). */
+export function bookkeeping(file, generated, { allowBumpFiles = false } = {}) {
+  return file === CHECKSUMS
+    || file === 'package.json'
+    || file === 'bun.lock'
+    || (allowBumpFiles && BUMP_SET.has(file))
+    || generated.some((g) => file === g || file.startsWith(`${g}/`));
 }
 
 /** package.json may differ from the tagged one only by dropping publishConfig. */
@@ -188,9 +197,9 @@ export async function gates({ version, deps }) {
   });
   await gate('releases', async () => {
     const missing = [];
-    for (const t of [`engine-v${engine}`, tag, `cli-v${version}`]) if (!(await deps.release(t))) missing.push(t);
+    for (const t of [`engine-v${engine}`, tag]) if (!(await deps.release(t))) missing.push(t);
     if (missing.length) throw new Error(`no GitHub release ${missing.join(', ')}`);
-    return `engine-v${engine}, ${tag}, cli-v${version}`;
+    return `engine-v${engine}, ${tag}`;
   });
   let sha256;
   await gate('bundle', async () => {
@@ -241,16 +250,23 @@ async function fileAt(api, file, ref) {
 }
 
 /** Step 1: the promote PR, release/… -> main, merged only clean and green. */
-export async function promotePr(api, { version, engine, integrities, branch, tagSha, pinnedSha, generated, ticket, log = console.log, ...time }) {
+export async function promotePr(api, { version, engine, integrities, branch, tagSha, pinnedSha, baseSha, generated, ticket, log = console.log, ...time }) {
   if (!branch.startsWith('release/')) throw new Error(`${branch} is not a release/… branch`);
   if (!/^[0-9a-f]{40}$/.test(pinnedSha ?? '')) throw new Error('promotePr needs the commit the gates checked');
-  const merged = async () => ['identical', 'behind'].includes((await api('GET', `/repos/${IMPECCABLE}/compare/main...${encodeURIComponent(branch)}`)).status);
+  const merged = async () => {
+    try {
+      return ['identical', 'behind'].includes((await api('GET', `/repos/${IMPECCABLE}/compare/main...${encodeURIComponent(branch)}`)).status);
+    } catch (e) {
+      if (e.status !== 404) throw e;
+      return ['identical', 'behind'].includes((await api('GET', `/repos/${IMPECCABLE}/compare/main...${pinnedSha}`)).status);
+    }
+  };
   if (await merged()) {
     log(`✓ main already contains ${branch}`);
     return;
   }
   // Only the commit the gates checked before the approval goes to main, plus the
-  // one commit this run adds. A push to the branch since then stops the run.
+  // one commit this run adds (only when a legacy branch still carries publishConfig).
   const head = (await api('GET', `/repos/${IMPECCABLE}/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
   let expectedHead = pinnedSha;
   const pkg = await fileAt(api, 'package.json', pinnedSha);
@@ -276,7 +292,7 @@ export async function promotePr(api, { version, engine, integrities, branch, tag
     title: `Promote ${version} to stable`,
     head: branch,
     base: 'main',
-    body: `${ticket}: promotes ${version} to stable. Brings ${branch} to main: the released versions, ENGINE_VERSION, the recorded engine checksums and the regenerated copies that marketplace and \`npx skills\` installs read. Opened by promote.yml after Paul's approval; merged by it only when it merges cleanly and every check passed.\n\nOpened by impeccable's release workflow (AI-assisted tooling).`,
+    body: `${ticket ? `${ticket}: promotes` : 'Promotes'} ${version} to stable. Brings ${branch} to main: the released versions, ENGINE_VERSION, the recorded engine checksums and the regenerated copies that marketplace and \`npx skills\` installs read. Opened by release.yml after approval; merged by it only when it merges cleanly and every check passed.\n\nOpened by impeccable's release workflow (AI-assisted tooling).`,
   });
   log(`→ promote PR #${pr.number}`);
   // The head can't be checked until GitHub has computed mergeability and CI has run on it.
@@ -292,6 +308,11 @@ export async function promotePr(api, { version, engine, integrities, branch, tag
   const diffFiles = (diff.files ?? []).map((f) => f.filename);
   const other = diffFiles.filter((f) => !bookkeeping(f, generated));
   if (other.length) throw new NeedsPerson(`${branch} changed more than bookkeeping since skill-v${version}: ${other.join(', ')}`);
+  if (baseSha) {
+    const baseDiff = await api('GET', `/repos/${IMPECCABLE}/compare/${baseSha}...${pr.head.sha}`);
+    const baseOther = (baseDiff.files ?? []).map((f) => f.filename).filter((f) => !bookkeeping(f, generated, { allowBumpFiles: true }));
+    if (baseOther.length) throw new NeedsPerson(`${branch} changed more than release bookkeeping since ${baseSha.slice(0, 7)}: ${baseOther.join(', ')}`);
+  }
   if (diffFiles.includes('bun.lock')) {
     const [taggedLock, mergingLock] = await Promise.all([fileAt(api, 'bun.lock', tagSha), fileAt(api, 'bun.lock', pr.head.sha)]);
     if (!taggedLock || !mergingLock || !bunLockDiffOk(taggedLock.text, mergingLock.text, engine, integrities)) {
@@ -316,6 +337,7 @@ export function npmTags(version, {
   oidc = Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL),
   log = console.log,
 } = {}) {
+  if (!VERSION.test(version ?? '')) throw new Error(`invalid version for npmTags: ${version}`);
   const runNpm = npm ?? ((args) => {
     const env = { ...process.env };
     delete env.RELEASE_APP_ID;
@@ -323,7 +345,7 @@ export function npmTags(version, {
     delete env.GITHUB_TOKEN;
     delete env.GH_TOKEN;
     if (!token) delete env.NODE_AUTH_TOKEN;
-    return execFileSync('npm', args, { encoding: 'utf8', env }).trim();
+    return execFileSync('npm', args, { encoding: 'utf8', env, shell: process.platform === 'win32' }).trim();
   });
   const tags = JSON.parse(runNpm(['view', 'impeccable', 'dist-tags', '--json']));
   const moves = [];
@@ -353,9 +375,9 @@ export function npmTags(version, {
   return moves;
 }
 
-/** Step 3: engine-v, skill-v and cli-v are full releases; skill-v is the repository's latest. */
+/** Step 3: engine-v and skill-v are full releases; skill-v is the repository's latest. */
 export async function fullReleases(api, { version, engine, log = console.log }) {
-  for (const tag of [`engine-v${engine}`, `cli-v${version}`, `skill-v${version}`]) {
+  for (const tag of [`engine-v${engine}`, `skill-v${version}`]) {
     const r = await api('GET', `/repos/${IMPECCABLE}/releases/tags/${tag}`);
     const latest = tag.startsWith('skill-v');
     if (!r.prerelease && !latest) {
@@ -367,16 +389,48 @@ export async function fullReleases(api, { version, engine, log = console.log }) 
   }
 }
 
-export async function runPromotion({ version, branch, notify, ticket, sha256, engine, integrities, engineSha, tagSha, pinnedSha, generated, impeccable, site, proRepo, checkProRules: checkPro, npm, log = console.log, ...time }) {
+export async function runPromotion({
+  version,
+  branch,
+  notify,
+  ticket,
+  changelog,
+  allowPrelaunch = false,
+  sha256,
+  engine,
+  integrities,
+  engineSha,
+  tagSha,
+  pinnedSha,
+  baseSha,
+  generated,
+  impeccable,
+  site,
+  proRepo,
+  checkProRules: checkPro,
+  npm,
+  log = console.log,
+  ...time
+}) {
   if (proRepo) await verifyProReady(proRepo, { engine, sha: engineSha ?? tagSha, log });
   if (checkPro) {
     const pro = await checkPro(engine);
     if (!pro?.ok) throw new NeedsPerson(pro?.message || `Refusing to publish impeccable: production Pro rules for engine ${engine} are not published yet.`);
   }
-  await promotePr(impeccable, { version, engine, integrities, branch, tagSha, pinnedSha, generated, ticket, log, ...time });
+  await promotePr(impeccable, { version, engine, integrities, branch, tagSha, pinnedSha, baseSha, generated, ticket, log, ...time });
   npmTags(version, { ...(npm ?? {}), log });
   await fullReleases(impeccable, { version, engine, log });
-  await movePointer(site, { channel: 'stable', version, sha256, quiet: !notify, ticket, log, ...time });
+  await movePointer(site, {
+    channel: 'stable',
+    version,
+    sha256,
+    quiet: !notify,
+    ticket,
+    changelog,
+    allowPrelaunch,
+    log,
+    ...time,
+  });
 }
 
 function report(result) {
@@ -415,21 +469,29 @@ async function main(argv) {
   if (!result.gates.every((g) => g.ok)) throw new NeedsPerson('a promotion gate fails now (above); fix it, then rerun the whole workflow');
   const notify = value('--notify');
   if (!['true', 'false'].includes(notify ?? '')) throw new Error('--notify true|false');
-  const ticket = value('--ticket');
-  if (!/^REN-\d+$/.test(ticket ?? '')) throw new Error('--ticket REN-N');
+  const ticket = value('--ticket') || '';
+  if (ticket && !/^REN-\d+$/.test(ticket)) throw new Error('--ticket REN-N');
+  const baseSha = value('--base-sha') || undefined;
+  if (baseSha && !/^[0-9a-f]{40}$/.test(baseSha)) throw new Error('--base-sha <40-hex commit>');
+  const notesFile = value('--notes-file');
+  const changelog = notesFile && fs.existsSync(notesFile) ? fs.readFileSync(notesFile, 'utf8').trim() || undefined : undefined;
+  const allowPrelaunch = rest.includes('--allow-prelaunch-copy');
   let engineSha = result.tagSha;
   try { engineSha = deps.git('rev-parse', `engine-v${result.engine}^{commit}`); } catch {}
   await runPromotion({
     version,
     branch,
     notify: notify === 'true',
-    ticket,
+    ticket: ticket || undefined,
+    changelog,
+    allowPrelaunch,
     sha256: result.sha256,
     engine: result.engine,
     integrities: result.integrities,
     engineSha,
     tagSha: result.tagSha,
     pinnedSha: pinned,
+    baseSha,
     generated: generatedPaths(trusted),
     impeccable: github(releaseToken(IMPECCABLE, { contents: 'write', pull_requests: 'write', checks: 'read' })),
     site: github(releaseToken(SITE, { contents: 'write', pull_requests: 'write', checks: 'read' })),

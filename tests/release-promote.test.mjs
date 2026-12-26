@@ -99,7 +99,7 @@ describe('promotion gates', () => {
       [{ headPkg: `${JSON.stringify({ name: 'impeccable', version: '4.14.1' }, null, 2)}\n` }, ['branch-diff']],
       [{ engineMissing: true }, ['engine']],
       [{ proRulesMissing: true }, ['pro-rules']],
-      [{ missingRelease: `cli-v${V}` }, ['releases']],
+      [{ missingRelease: `engine-v${V}` }, ['releases']],
       [{ tampered: true }, ['bundle']],
       [{ npmBeta: '4.13.2' }, ['beta-agrees']],
       [{ stable: '4.15.0' }, ['not-older']],
@@ -209,7 +209,7 @@ function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alrea
     locks: { [TAG_SHA]: LOCK_OLD, [PINNED]: headLock ?? LOCK_NEW, [OWN]: headLock ?? LOCK_NEW },
     head: alreadyDropped ? OWN : moved ? 'm'.repeat(40) : PINNED,
     merged: alreadyMerged, prs: [], patches: [], calls: [],
-    releases: { [`engine-v${V}`]: { id: 1, prerelease: true }, [`cli-v${V}`]: { id: 2, prerelease: true }, [`skill-v${V}`]: { id: 3, prerelease: true } },
+    releases: { [`engine-v${V}`]: { id: 1, prerelease: true }, [`skill-v${V}`]: { id: 3, prerelease: true } },
   };
   const api = async (method, route, body) => {
     s.calls.push(`${method} ${route.split('?')[0]}`);
@@ -341,10 +341,10 @@ describe('promotion run', () => {
     assert.equal(s.calls.length, 0);
   });
 
-  it('makes the three releases full, skill-v latest, and a rerun changes only skill-v', async () => {
+  it('makes engine-v and skill-v full releases (cli-v retired), skill-v latest, and a rerun changes only skill-v', async () => {
     const { api, s } = fakeImpeccable();
     await fullReleases(api, { version: V, engine: V, log: () => {} });
-    assert.deepEqual(s.patches, [[1, 'false'], [2, 'false'], [3, 'true']]);
+    assert.deepEqual(s.patches, [[1, 'false'], [3, 'true']]);
     s.patches.length = 0;
     await fullReleases(api, { version: V, engine: V, log: () => {} });
     assert.deepEqual(s.patches, [[3, 'true']]);

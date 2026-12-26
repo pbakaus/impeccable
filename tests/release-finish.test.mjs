@@ -5,7 +5,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { checksumsToReleaseBranch, moveBetaPointer, movePointer, pointerJson, updateBunLockText, POINTER, SITE } from '../scripts/release-finish.mjs';
+import { bookkeepingToReleaseBranch, checksumsToReleaseBranch, moveBetaPointer, movePointer, pointerJson, updateBunLockText, POINTER, CHANGELOG_FILE, SITE } from '../scripts/release-finish.mjs';
 import { NeedsPerson } from '../scripts/release-pro.mjs';
 
 const enc = (s) => Buffer.from(s).toString('base64');
@@ -370,5 +370,123 @@ describe('release finish steps', () => {
     const { api, repo } = fakeGit({ files: { 'published-skill.json': '{"skills":"4.13.1","sha256":"x"}', [POINTER]: pointerJson('4.14.0', SUM) } });
     await moveBetaPointer(api, { version: '4.14.0', sha256: SUM, served: async () => '4.14.0', ...quick });
     assert.equal(repo.prs.length, 0);
+  });
+
+  it('stable pointer with changelog updates published-skill.json and changelog.astro in ONE PR and waits for both live', async () => {
+    const startAstro = '<Changelog>\n  <article id="v4.13.21" class="cf-entry"><header class="cf-entry-head"><span class="cf-version">v4.13.21</span><span class="cf-date">December 22, 2026</span></header><ul class="cf-items"><li><strong>Old.</strong> Details.</li></ul></article>\n</Changelog>\n';
+    const { api, repo } = fakeGit({
+      files: {
+        'published-skill.json': pointerJson('4.13.21', 'a'.repeat(64)),
+        [CHANGELOG_FILE]: startAstro,
+      },
+    });
+    const notes = 'One-pipeline release.\n\n- **Unified.** Runs in one approval.\n';
+    await movePointer(api, {
+      channel: 'stable',
+      version: '4.14.0',
+      sha256: SUM,
+      ticket: 'REN-2897',
+      changelog: notes,
+      date: 'December 26, 2026',
+      served: async () => ({ skills: repo.prs[0]?.merged ? '4.14.0' : '4.13.21' }),
+      changelogServed: async (v) => Boolean(repo.prs[0]?.merged && repo.files[CHANGELOG_FILE].includes(`id="v${v}"`)),
+      ...quick,
+    });
+    assert.equal(repo.prs.length, 1);
+    assert.equal(repo.prs[0].merged, true);
+    assert.deepEqual(JSON.parse(repo.files['published-skill.json']), { skills: '4.14.0', sha256: SUM });
+    assert.match(repo.files[CHANGELOG_FILE], /<article id="v4\.14\.0"/);
+    assert.match(repo.files[CHANGELOG_FILE], /<span class="cf-date">December 26, 2026<\/span>/);
+
+    // Rejects any unexpected 3rd file in the 2-file PR.
+    const extra = fakeGit({
+      files: {
+        'published-skill.json': pointerJson('4.13.21', 'a'.repeat(64)),
+        [CHANGELOG_FILE]: startAstro,
+      },
+      extraFile: 'site/pages/index.astro',
+    });
+    await assert.rejects(
+      movePointer(extra.api, {
+        channel: 'stable',
+        version: '4.14.0',
+        sha256: SUM,
+        changelog: notes,
+        served: async () => ({ skills: '4.14.0' }),
+        changelogServed: async () => true,
+        ...quick,
+      }),
+      (e) => e instanceof NeedsPerson && /changes more than/.test(e.message),
+    );
+    assert.equal(extra.repo.prs[0].merged, undefined);
+  });
+
+  it('bookkeepingToReleaseBranch creates, reuses (including beneath checksums), and rejects disallowed paths', async () => {
+    const BASE = 'a'.repeat(40);
+    const BUMP_COMMIT = 'b'.repeat(40);
+    const CHECKSUM_COMMIT = 'c'.repeat(40);
+    const state = { branchSha: null, restCommits: {}, trees: 0, refsPosted: [] };
+    const api = async (method, route, body) => {
+      if (method === 'GET' && route.endsWith(`/git/commits/${BASE}`)) return { tree: { sha: 'base-tree' } };
+      if (method === 'GET' && route.includes('/git/ref/heads/release/')) {
+        if (!state.branchSha) throw notFound();
+        return { object: { sha: state.branchSha } };
+      }
+      if (method === 'GET' && route.includes('/commits/')) {
+        return state.restCommits[route.split('/commits/')[1]];
+      }
+      if (method === 'POST' && route.endsWith('/git/blobs')) return { sha: `blob-${body.content.slice(0, 6)}` };
+      if (method === 'POST' && route.endsWith('/git/trees')) { state.trees += 1; return { sha: 'bump-tree' }; }
+      if (method === 'POST' && route.endsWith('/git/commits')) {
+        state.restCommits[BUMP_COMMIT] = {
+          commit: { tree: { sha: body.tree }, verification: { verified: true } },
+          parents: body.parents.map((sha) => ({ sha })),
+          author: { login: 'impeccable-release[bot]' },
+          committer: { login: 'web-flow' },
+        };
+        return { sha: BUMP_COMMIT };
+      }
+      if (method === 'POST' && route.endsWith('/git/refs')) { state.branchSha = body.sha; state.refsPosted.push(body); return {}; }
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+    const manifest = {
+      schema: 1,
+      version: '4.14.0',
+      baseSha: BASE,
+      entries: [
+        { path: 'ENGINE_VERSION', mode: '100644', contentBase64: enc('4.14.0\n') },
+        { path: '.claude/skills/impeccable/SKILL.md', mode: '100644', contentBase64: enc('synced\n') },
+      ],
+    };
+    const first = await bookkeepingToReleaseBranch(api, { branch: 'release/skill-4.14.0', baseSha: BASE, version: '4.14.0', manifest, generated: ['.claude'], ...quick });
+    assert.deepEqual(first, { changed: true, sha: BUMP_COMMIT, files: 2 });
+
+    // Rerun directly on the bookkeeping commit reuses it.
+    const second = await bookkeepingToReleaseBranch(api, { branch: 'release/skill-4.14.0', baseSha: BASE, version: '4.14.0', manifest, generated: ['.claude'], ...quick });
+    assert.deepEqual(second, { changed: false, sha: BUMP_COMMIT, files: 2 });
+
+    // Rerun after checksums landed on top still returns BUMP_COMMIT cleanly.
+    state.branchSha = CHECKSUM_COMMIT;
+    state.restCommits[CHECKSUM_COMMIT] = {
+      commit: { tree: { sha: 'checksum-tree' }, verification: { verified: true } },
+      parents: [{ sha: BUMP_COMMIT }],
+      author: { login: 'impeccable-release[bot]' },
+      committer: { login: 'web-flow' },
+    };
+    const third = await bookkeepingToReleaseBranch(api, { branch: 'release/skill-4.14.0', baseSha: BASE, version: '4.14.0', manifest, generated: ['.claude'], ...quick });
+    assert.deepEqual(third, { changed: false, sha: BUMP_COMMIT, files: 2 });
+
+    // Disallowed path fails closed before any API call.
+    await assert.rejects(
+      bookkeepingToReleaseBranch(api, {
+        branch: 'release/skill-4.14.0',
+        baseSha: BASE,
+        version: '4.14.0',
+        manifest: { ...manifest, entries: [{ path: 'crates/cli/src/main.rs', mode: '100644', contentBase64: enc('x') }] },
+        generated: ['.claude'],
+        ...quick,
+      }),
+      /disallowed bookkeeping path/,
+    );
   });
 });

@@ -1,59 +1,68 @@
 name: release
-# One run and one approval releases engine, skill and CLI to beta (REN-2842).
-# Dispatch it from main with the release/… branch to build and publish; every
-# job builds and publishes that one pinned commit. Stable promotion is a
-# separate workflow.
+# One tag (or one dispatch), one pipeline, one approval releases engine, skill,
+# CLI, and changelog from beta through stable.
 #
-#   gates -> build -> loop-fallback-matrix -> publish (environment `release`: Paul's one approval):
-#   publish-engine -> publish-skill -> pro -> beta-pointer -> checksums
+#   gates -> build-engine + build-skill -> loop-fallback-matrix
+#     -> publish (environment `release`: one human approval):
+#        bookkeeping (auto-bump) -> publish-engine -> platform packages -> checksums
+#        -> pro-rules gate -> sign & publish skill-v + npm beta -> beta-pointer
+#        -> beta smoke -> auto-promote (promote PR -> npm latest -> full releases
+#        -> impeccable-site stable pointer + changelog.astro PR)
 #
-# Trust: the tools always run from main (so the `release` environment stays
-# main-only and nothing pushed to a release branch runs next to signing, app
-# or npm credentials). The release branch is a separate checkout (`release-src`),
-# pinned to the commit the gates checked and only read during `publish`.
-# Every publishing step lives in the one `publish` job, so nothing publishes
-# without the `release` approval whatever secrets the repository holds, and
-# only an explicit dispatch from main with dry_run false reaches it. dry_run
-# (the default) runs the gates and builds for real and prints the publish plan.
-# Every step is wired. A real run needs the release environment, the Azure
-# credential, npm trusted publishing and the impeccable-release app (one setup
-# card for Paul); it refuses to publish until the environment exists.
+# Trust: the tools that hold signing, GitHub App, and npm credentials ALWAYS
+# come from main (`github.sha` verified as `refs/heads/main` on dispatch or as
+# an ancestor of `origin/main` on a `vX.Y.Z` tag push). Every publishing step
+# lives in the one `publish` job behind `environment: release` with verified
+# `required_reviewers`, so nothing publishes without approval whatever secrets
+# the repository holds.
 #
 # Runners come from repository variables, so a sandbox copy without Namespace
 # runners can prove the workflow on GitHub-hosted ones. Third-party actions are
 # pinned to commit SHAs.
 on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       version:
-        description: Release version, X.Y.Z (the skill and CLI version; from 4.14.0 the engine too)
+        description: Release version, X.Y.Z (engine, skill, and CLI)
         required: true
         type: string
-      branch:
-        description: Release branch to build and publish (defaults to release/skill-X.Y.Z-beta)
+      notes:
+        description: Release notes Markdown (lead sentence + "- **Headline.** Details" bullets; auto-added to impeccable-site changelog on promote)
         required: false
         type: string
-      engine_version:
-        description: Before 4.14.0 only, the engine version (two-version mode, said loudly in the gates)
+      branch:
+        description: Optional pre-cut release/… branch (leave blank to auto-bump from main)
         required: false
         type: string
       ticket:
-        description: The REN ticket carrying Paul's release decision; pristine and the site name it in their bot PRs (decision-trace, REN-2151)
-        required: true
+        description: Optional tracking ticket id for bot PRs
+        required: false
         type: string
-      channel:
-        description: Every release goes to beta first
-        required: true
-        type: choice
-        default: beta
-        options: [beta]
+      notify:
+        description: Notify existing users of the update on stable promotion (uncheck for quiet promote)
+        required: false
+        type: boolean
+        default: true
+      beta_only:
+        description: Stop after beta verification instead of auto-promoting to stable
+        required: false
+        type: boolean
+        default: false
+      allow_prelaunch_copy:
+        description: Allow pre-launch words (Pro, account, sign-in) in release notes while sign-in is off
+        required: false
+        type: boolean
+        default: false
       dry_run:
         description: Run the gates and build, then print the publish plan instead of publishing
         required: true
         type: boolean
         default: true
       resume:
-        description: Resume a partially published release at the exact same commit (allows existing tags only if they point at HEAD)
+        description: Resume a partially published release at the exact same commit
         required: false
         type: boolean
         default: false
@@ -70,99 +79,215 @@ jobs:
   gates:
     runs-on: ${{ vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable' }}
     outputs:
+      version: ${{ steps.inputs.outputs.version }}
       branch: ${{ steps.inputs.outputs.branch }}
+      auto_bump: ${{ steps.inputs.outputs.auto_bump }}
+      notify: ${{ steps.inputs.outputs.notify }}
+      beta_only: ${{ steps.inputs.outputs.beta_only }}
+      allow_prelaunch: ${{ steps.inputs.outputs.allow_prelaunch }}
+      dry_run: ${{ steps.inputs.outputs.dry_run }}
+      ticket: ${{ steps.notes.outputs.ticket }}
+      has_notes: ${{ steps.notes.outputs.has_notes }}
       sha: ${{ steps.pin.outputs.sha }}
     steps:
       - name: Check the inputs
         id: inputs
         env:
-          VERSION: ${{ inputs.version }}
-          BRANCH: ${{ inputs.branch }}
-          ENGINE: ${{ inputs.engine_version }}
-          TICKET: ${{ inputs.ticket }}
-          DRY: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          VERSION_IN: ${{ inputs.version }}
+          BRANCH_IN: ${{ inputs.branch }}
+          TICKET_IN: ${{ inputs.ticket }}
+          NOTIFY_IN: ${{ inputs.notify }}
+          BETA_ONLY_IN: ${{ inputs.beta_only }}
+          ALLOW_PRELAUNCH_IN: ${{ inputs.allow_prelaunch_copy }}
+          DRY_IN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
-          [ -z "$ENGINE" ] || [[ "$ENGINE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::engine_version must be X.Y.Z"; exit 1; }
-          [[ "$TICKET" =~ ^REN-[0-9]+$ ]] || { echo "::error::ticket must be a REN id, like REN-2897"; exit 1; }
-          branch="${BRANCH:-release/skill-${VERSION}-beta}"
-          [[ "$branch" =~ ^release/[A-Za-z0-9._-]+$ ]] || { echo "::error::branch must be a release/… branch"; exit 1; }
-          # Anywhere but the real repository's main branch, only a dry run.
-          if [ "$DRY" != "true" ] && [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
-            echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: only dry_run is allowed here."
+          if [ "$EVENT_NAME" = "push" ]; then
+            [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::error::tag ref must be refs/tags/vX.Y.Z, got ${REF}"; exit 1; }
+            version="${BASH_REMATCH[1]}"
+            branch="release/skill-${version}"
+            auto_bump="true"
+            notify="true"
+            beta_only="false"
+            allow_prelaunch="false"
+            dry="false"
+            if [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
+              echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: tag push releases run only on pbakaus/impeccable."
+              exit 1
+            fi
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            version="$VERSION_IN"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
+            [ -z "$TICKET_IN" ] || [[ "$TICKET_IN" =~ ^REN-[0-9]+$ ]] || { echo "::error::ticket must match REN-<number>"; exit 1; }
+            if [ -n "$BRANCH_IN" ]; then
+              branch="$BRANCH_IN"
+              [[ "$branch" =~ ^release/[A-Za-z0-9._-]+$ ]] || { echo "::error::branch must be a release/… branch"; exit 1; }
+              auto_bump="false"
+            else
+              branch="release/skill-${version}"
+              auto_bump="true"
+            fi
+            notify="${NOTIFY_IN:-true}"
+            beta_only="${BETA_ONLY_IN:-false}"
+            allow_prelaunch="${ALLOW_PRELAUNCH_IN:-false}"
+            dry="${DRY_IN:-true}"
+            if [ "$dry" != "true" ] && [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
+              echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: only dry_run is allowed here."
+              exit 1
+            fi
+            if [ "$dry" != "true" ] && [ "$REF" != "refs/heads/main" ]; then
+              echo "::error::real releases must be dispatched from main, not ${REF}"
+              exit 1
+            fi
+          else
+            echo "::error::unsupported event ${EVENT_NAME}"
             exit 1
           fi
-          if [ "$DRY" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::real releases must be dispatched from main, not ${GITHUB_REF}"
-            exit 1
-          fi
-          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
-      # The tools, from the dispatched revision (main for real runs).
+          {
+            echo "version=${version}"
+            echo "branch=${branch}"
+            echo "auto_bump=${auto_bump}"
+            echo "notify=${notify}"
+            echo "beta_only=${beta_only}"
+            echo "allow_prelaunch=${allow_prelaunch}"
+            echo "dry_run=${dry}"
+          } >> "$GITHUB_OUTPUT"
+
+      # Trusted tools checkout (main on dispatch, tagged commit verified on main on tag push).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      # The release branch, read-only, with full history for the branch and tag gates.
+
+      - name: Verify tag commit is on main
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          git fetch -q origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag ${GITHUB_REF} (${GITHUB_SHA}) is not on origin/main; refusing to release off-main tag"
+            exit 1
+          fi
+
+      # Target source checkout: pre-cut release branch when supplied, otherwise the main commit at github.sha.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.inputs.outputs.branch }}
+          ref: ${{ steps.inputs.outputs.auto_bump == 'true' && github.sha || steps.inputs.outputs.branch }}
           path: release-src
           fetch-depth: 0
           persist-credentials: false
+
       - name: Pin the release commit
         id: pin
         run: echo "sha=$(git -C release-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+
+      - name: Extract release notes and optional ticket
+        id: notes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VERSION: ${{ steps.inputs.outputs.version }}
+          NOTES_IN: ${{ inputs.notes }}
+          TICKET_IN: ${{ inputs.ticket }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-notes
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag_type="$(git cat-file -t "refs/tags/v${VERSION}" 2>/dev/null || echo missing)"
+            if [ "$tag_type" != "tag" ]; then
+              echo "::error::v${VERSION} must be an annotated tag containing release notes (git tag -a v${VERSION} -F notes.md); got object type '${tag_type}'"
+              exit 1
+            fi
+            git tag -l --format='%(contents)' "v${VERSION}" > release-notes/notes.md
+          elif [ -n "$NOTES_IN" ]; then
+            printf '%s\n' "$NOTES_IN" > release-notes/notes.md
+          else
+            rm -f release-notes/notes.md
+          fi
+          ticket="$TICKET_IN"
+          if [ -s release-notes/notes.md ]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+            if [ -z "$ticket" ]; then
+              parsed_ticket="$(node --input-type=module -e '
+                import fs from "node:fs";
+                import { parseReleaseNotes } from "./scripts/release-changelog.mjs";
+                try {
+                  const p = parseReleaseNotes(fs.readFileSync("release-notes/notes.md", "utf8"));
+                  if (p.ticket) process.stdout.write(p.ticket);
+                } catch {}
+              ')"
+              ticket="$parsed_ticket"
+            fi
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "ticket=${ticket}" >> "$GITHUB_OUTPUT"
+
       - name: Install the pinned toolchain
         working-directory: release-src
         run: rustup show
-      # The changelog lives in the private impeccable-site repo. Its entry merges
-      # and deploys before the release, so the gate reads the public page and
-      # this job needs no credentials.
-      # A failed download is not a failure here: the changelog gate then
-      # reports "no changelog found" with the other gates, so a dry run during
-      # a site outage still shows every other result.
-      - name: Fetch the published changelog
+
+      # Fallback only when dispatching without inline notes (e.g. a hand-authored changelog PR already landed).
+      - name: Fetch the published changelog (fallback when no inline notes were given)
+        if: steps.notes.outputs.has_notes != 'true'
         run: |
           if ! curl -fsSL --retry 3 https://impeccable.style/changelog/ -o changelog.html; then
             rm -f changelog.html
             echo "::warning::Could not fetch https://impeccable.style/changelog/; the changelog gate will report it."
           fi
+
       - name: Run every release gate
-        # A dry run reports failing gates without stopping, so the rest of the
-        # shape can still be proven; a real run stops here.
-        continue-on-error: ${{ inputs.dry_run }}
+        continue-on-error: ${{ steps.inputs.outputs.dry_run == 'true' }}
         env:
-          VERSION: ${{ inputs.version }}
-          ENGINE: ${{ inputs.engine_version }}
-          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ steps.inputs.outputs.version }}
+          AUTO_BUMP: ${{ steps.inputs.outputs.auto_bump }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
+          ALLOW_PRELAUNCH: ${{ steps.inputs.outputs.allow_prelaunch }}
           RESUME: ${{ inputs.resume }}
         run: |
           set -uo pipefail
-          args=(--version "$VERSION" --channel "$CHANNEL" --root release-src --changelog changelog.html --json)
-          [ -z "$ENGINE" ] || args+=(--engine-version "$ENGINE")
+          args=(--version "$VERSION" --channel beta --root release-src --json)
+          [ "$AUTO_BUMP" != "true" ] || args+=(--auto-bump)
+          if [ "$HAS_NOTES" = "true" ]; then
+            args+=(--notes-file release-notes/notes.md)
+          else
+            args+=(--changelog changelog.html)
+          fi
+          [ "$ALLOW_PRELAUNCH" != "true" ] || args+=(--allow-prelaunch-copy)
           [ "$RESUME" != "true" ] || args+=(--allow-existing-tags-at-head)
           node scripts/release-gates.mjs "${args[@]}" > gates.json
           status=$?
           node -e '
             const r = JSON.parse(require("fs").readFileSync("gates.json", "utf8"));
             const rows = r.gates.map((g) => `| ${g.ok ? "pass" : "FAIL"} | ${g.id} | ${g.detail.replace(/\|/g, "\\|").replace(/\n/g, " ")} |`);
-            console.log([`## Release gates for ${r.version} (${r.channel})`, "", "| | gate | detail |", "|---|---|---|", ...rows].join("\n"));
+            console.log([`## Release gates for ${r.version}`, "", "| | gate | detail |", "|---|---|---|", ...rows].join("\n"));
           ' >> "$GITHUB_STEP_SUMMARY"
           exit $status
+
       - name: Verify release environment has required reviewers
-        continue-on-error: ${{ inputs.dry_run }}
+        continue-on-error: ${{ steps.inputs.outputs.dry_run == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/check-release-environment.mjs --repo "$GITHUB_REPOSITORY" --environment release
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: release-gates
           path: gates.json
           if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.notes.outputs.has_notes == 'true'
+        with:
+          name: release-notes
+          path: release-notes/notes.md
+          if-no-files-found: error
 
   build-engine:
     needs: gates
@@ -181,9 +306,19 @@ jobs:
         with:
           ref: ${{ needs.gates.outputs.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.gates.outputs.auto_bump == 'true'
+        with:
+          node-version: 24
       - name: Install the pinned toolchain
         shell: bash
         run: rustup show && rustup target add ${{ matrix.target }}
+      - name: Apply single-version release bump
+        if: needs.gates.outputs.auto_bump == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.gates.outputs.version }}
+        run: node scripts/release-bump.mjs bump --version "$VERSION" --cargo-lock
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - if: matrix.cross
@@ -196,14 +331,14 @@ jobs:
         if: ${{ !matrix.cross }}
         shell: bash
         env:
-          WANT: ${{ inputs.engine_version || inputs.version }}
+          WANT: ${{ needs.gates.outputs.version }}
         run: |
           set -e
           got="$(target/${{ matrix.target }}/release/impeccable${{ runner.os == 'Windows' && '.exe' || '' }} engine-probe)"
           [ "$got" = "impeccable-engine $WANT" ] || { echo "::error::engine-probe printed '$got', want 'impeccable-engine $WANT'"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # Unsigned: Windows signing runs after the approval, in publish-engine.
+          # Unsigned: Windows signing runs after the approval, in publish.
           name: ${{ matrix.short == 'windows-x64' && 'unsigned-windows-x64' || format('impeccable-{0}', matrix.short) }}
           path: target/${{ matrix.target }}/release/impeccable${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
@@ -220,6 +355,14 @@ jobs:
         with:
           node-version: 24
       - uses: ./.github/actions/setup-bun
+      - name: Install the pinned toolchain for Cargo.lock bump
+        if: needs.gates.outputs.auto_bump == 'true'
+        run: rustup show
+      - name: Apply single-version release bump
+        if: needs.gates.outputs.auto_bump == 'true'
+        env:
+          VERSION: ${{ needs.gates.outputs.version }}
+        run: node scripts/release-bump.mjs bump --version "$VERSION" --cargo-lock
       - name: Install locked build dependencies
         # A new engine's @impeccable/cli-* optionalDependencies are not on npm
         # until publish runs, so bun install --frozen-lockfile fails unless
@@ -268,9 +411,20 @@ jobs:
             dist/universal.zip
             dist/impeccable-*.tgz
           if-no-files-found: error
-      - name: The committed copies match the build
-        # As in gates: a dry run reports drift without stopping.
-        continue-on-error: ${{ inputs.dry_run }}
+      - name: Export verified bookkeeping diff (auto-bump mode)
+        if: needs.gates.outputs.auto_bump == 'true'
+        env:
+          VERSION: ${{ needs.gates.outputs.version }}
+        run: node scripts/release-bump.mjs export-bookkeeping --version "$VERSION" --out dist/bookkeeping.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.gates.outputs.auto_bump == 'true'
+        with:
+          name: release-bookkeeping
+          path: dist/bookkeeping.json
+          if-no-files-found: error
+      - name: The committed copies match the build (pre-cut release branch)
+        if: needs.gates.outputs.auto_bump != 'true'
+        continue-on-error: ${{ needs.gates.outputs.dry_run == 'true' }}
         run: |
           if [ -n "$(git status --porcelain)" ]; then
             echo "::error::build:release changed committed files; the release branch's copies are not synced:"
@@ -282,7 +436,7 @@ jobs:
     needs: [gates, build-engine]
     runs-on: ${{ vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable' }}
     steps:
-      # The gate script comes from main at the dispatched commit, matching gates and publish.
+      # The gate script comes from main at github.sha, matching gates and publish.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -314,12 +468,15 @@ jobs:
   # printed. It runs no publishing code and is the only path a dry run takes.
   publish-plan:
     needs: [gates, build-engine, build-skill, loop-fallback-matrix]
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version }}
+      VERSION: ${{ needs.gates.outputs.version }}
       BRANCH: ${{ needs.gates.outputs.branch }}
-      ENGINE: ${{ inputs.engine_version || inputs.version }}
+      AUTO_BUMP: ${{ needs.gates.outputs.auto_bump }}
+      BETA_ONLY: ${{ needs.gates.outputs.beta_only }}
+      NOTIFY: ${{ needs.gates.outputs.notify }}
+      HAS_NOTES: ${{ needs.gates.outputs.has_notes }}
       SHA: ${{ needs.gates.outputs.sha }}
       RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -340,76 +497,81 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "## Dry run: approve ${VERSION} to beta"
+            echo "## Dry run: approve ${VERSION}"
             echo
-            echo "- Commit: \`${SHA}\` on \`${BRANCH}\`"
-            echo "- Engine ${ENGINE}, skill and CLI ${VERSION}, channel beta"
+            echo "- Commit: \`${SHA}\` (branch \`${BRANCH}\`, auto_bump=${AUTO_BUMP})"
+            echo "- Engine, skill, and CLI: ${VERSION} (beta_only=${BETA_ONLY}, notify=${NOTIFY}, changelog_from_notes=${HAS_NOTES})"
             echo "- Gates and artifacts: ${RUN}"
             echo
             echo "### Publish plan"
-            echo "1. publish-engine: sign the Windows binary; tag engine-v${ENGINE} at ${SHA}; publish the GitHub release with the five binaries and .sha256; publish @impeccable/cli-<os>-<arch>@${ENGINE} (npm trusted publishing); record engine-checksums.txt"
-            echo "2. publish-skill: record checksums across all tracked copies on ${BRANCH} before tagging skill-v${VERSION} and cli-v${VERSION}; patch and sign universal.zip; tag skill-v${VERSION} and cli-v${VERSION} as prereleases (--latest=false); npm publish the shim to the beta dist-tag"
-            echo "3. beta-pointer: require npm view impeccable@beta version == ${VERSION}; site PR from skill:publish-pointer ${VERSION} --channel beta, auto-merged only if published-skill-beta.json is the whole diff; wait for /api/version beta == ${VERSION}"
-            echo "4. pro-dispatch: dispatch the Pro repo engine bump rev=<engine-v${ENGINE} sha> asynchronously (Pro build follows independently; stable promotion gates on it)"
+            echo "1. publish-engine: commit bookkeeping to ${BRANCH} (if auto_bump); sign Windows binary; tag & publish engine-v${VERSION}; publish @impeccable/cli-<os>-<arch>@${VERSION} (OIDC); record engine-checksums.txt + bun.lock"
+            echo "2. publish-beta: verify production Pro rules for ${VERSION}; patch & sign universal.zip; publish skill-v${VERSION} prerelease; npm publish --tag beta; move beta pointer; run automated beta smoke check"
+            if [ "$BETA_ONLY" != "true" ]; then
+              echo "3. auto-promote: merge ${BRANCH} -> main; npm dist-tag add impeccable@${VERSION} latest; mark engine-v${VERSION} and skill-v${VERSION} full (skill-v latest); open & auto-merge impeccable-site PR for published-skill.json${HAS_NOTES:+ + site/pages/changelog.astro}"
+            else
+              echo "3. beta_only=true: stop after beta smoke check"
+            fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # The real path, and the one approval: Paul approves this job's deployment
-  # to the `release` environment. Every publishing step lives in this one job,
-  # so nothing can publish without that approval whatever secrets the
-  # repository holds, and a dry run never reaches it. It runs on Windows
-  # because signing needs Windows, and each further job on a protected
-  # environment would ask for another approval.
+  # The real path, and the ONE human approval: a team reviewer approves this
+  # job's deployment to the `release` environment. Every publishing and
+  # promotion step lives in this single job, so nothing can publish without
+  # that one approval whatever secrets the repository holds.
   #
-  # Rerun this job, not the workflow, after a failure: an engine release that
-  # already exists is reused (downloaded and verified), never re-signed or
-  # rebuilt, and published npm versions are skipped.
+  # Rerun this job, not the workflow, after a failure: every step skips already
+  # completed work (existing engine release is reused & verified; existing npm
+  # versions, tags, commits, and PRs are reused safely).
   publish:
     needs: [gates, build-engine, build-skill, loop-fallback-matrix]
-    # Only an explicit dispatch from main with dry_run false: the tools that
-    # hold signing, app and npm credentials always come from main, never from
-    # an unmerged release branch.
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main' && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' && needs.loop-fallback-matrix.result == 'success' }}
+    if: ${{ ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main')) && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' && needs.loop-fallback-matrix.result == 'success' }}
     runs-on: windows-latest
     environment: release
     permissions:
       actions: read # verify the release environment's required_reviewers rule
-      contents: write # the engine-v tag and GitHub release
+      contents: write # tags and GitHub releases
       id-token: write # Azure signing and npm trusted publishing, both OIDC
     defaults:
       run:
         shell: bash
     env:
-      VERSION: ${{ inputs.version }}
+      VERSION: ${{ needs.gates.outputs.version }}
       BRANCH: ${{ needs.gates.outputs.branch }}
-      ENGINE: ${{ inputs.engine_version || inputs.version }}
+      AUTO_BUMP: ${{ needs.gates.outputs.auto_bump }}
+      NOTIFY: ${{ needs.gates.outputs.notify }}
+      BETA_ONLY: ${{ needs.gates.outputs.beta_only }}
+      ALLOW_PRELAUNCH: ${{ needs.gates.outputs.allow_prelaunch }}
+      HAS_NOTES: ${{ needs.gates.outputs.has_notes }}
       SHA: ${{ needs.gates.outputs.sha }}
-      TICKET: ${{ inputs.ticket }}
+      TICKET: ${{ needs.gates.outputs.ticket }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Only pbakaus/impeccable publishes, and only from a protected environment
+      - name: Only pbakaus/impeccable publishes, and only from main with a protected release environment
         env:
-          # An environment variable set only on the real `release` environment,
-          # beside its required reviewer. GitHub creates a missing environment on
-          # first use with no protection; that one lacks this variable and stops here.
           PROTECTED: ${{ vars.RELEASE_ENVIRONMENT_PROTECTED }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           [ "$GITHUB_REPOSITORY" = "pbakaus/impeccable" ] || { echo "::error::${GITHUB_REPOSITORY} cannot publish"; exit 1; }
-          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::publish runs its tools from main only, not ${GITHUB_REF}"; exit 1; }
           [ "$PROTECTED" = "required-reviewers" ] || { echo "::error::the release environment is not set up (RELEASE_ENVIRONMENT_PROTECTED is not 'required-reviewers'), so it may have no required reviewer"; exit 1; }
-          # Verify the environment's real GitHub protection rules before checkout or OIDC/secret use (REN-3447):
-          # a repo-level variable can still be set when the release environment has zero required reviewers.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::publish runs its tools from main only, not ${GITHUB_REF}"; exit 1; }
+          elif [ "$EVENT_NAME" = "push" ]; then
+            [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected push ref ${GITHUB_REF}"; exit 1; }
+          else
+            echo "::error::unsupported event ${EVENT_NAME}"
+            exit 1
+          fi
+          # Verify real GitHub required_reviewers AND (on tag push) that GITHUB_SHA is on main before checkout/OIDC/secrets.
           node -e '
             (async () => {
               const repo = process.env.GITHUB_REPOSITORY;
-              const res = await fetch(`https://api.github.com/repos/${repo}/environments/release`, {
-                headers: {
-                  accept: "application/vnd.github+json",
-                  authorization: `Bearer ${process.env.GH_TOKEN}`,
-                  "cache-control": "no-cache",
-                  "user-agent": "impeccable-release",
-                },
-              });
+              const headers = {
+                accept: "application/vnd.github+json",
+                authorization: `Bearer ${process.env.GH_TOKEN}`,
+                "cache-control": "no-cache",
+                "user-agent": "impeccable-release",
+              };
+              const res = await fetch(`https://api.github.com/repos/${repo}/environments/release`, { headers });
               if (!res.ok) {
                 console.error(`::error::GitHub API returned HTTP ${res.status} reading environment release on ${repo}`);
                 process.exit(1);
@@ -421,36 +583,77 @@ jobs:
                 console.error(`::error::environment release on ${repo} has no required_reviewers protection rule configured; refusing to publish without reviewer approval`);
                 process.exit(1);
               }
+              if (process.env.EVENT_NAME === "push") {
+                const cmp = await fetch(`https://api.github.com/repos/${repo}/compare/main...${process.env.GITHUB_SHA}`, { headers });
+                if (!cmp.ok) {
+                  console.error(`::error::GitHub API returned HTTP ${cmp.status} verifying tag ancestry against main`);
+                  process.exit(1);
+                }
+                const diff = await cmp.json();
+                if (!["identical", "behind"].includes(diff.status)) {
+                  console.error(`::error::tag commit ${process.env.GITHUB_SHA} is not on main (status=${diff.status}); refusing to publish`);
+                  process.exit(1);
+                }
+              }
             })().catch((err) => { console.error(`::error::${err.message}`); process.exit(1); });
           '
 
-      # The tools, from main at the dispatched commit.
+      # Trusted tools, from main at github.sha (verified above).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      # The release commit, read-only (for ENGINE_VERSION and engine-checksums.txt).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.gates.outputs.sha }}
-          path: release-src
-          persist-credentials: false
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+
       - name: npm supports trusted publishing
         run: |
           v="$(npm --version)"
           node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$v" \
             || { echo "::error::npm $v predates trusted publishing (11.5.1)"; exit 1; }
 
-      - name: Does engine-v${{ env.ENGINE }} already exist?
+      - if: needs.gates.outputs.has_notes == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: release-notes
+
+      - if: needs.gates.outputs.auto_bump == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bookkeeping
+          path: bookkeeping
+
+      - name: Commit verified release bookkeeping to release branch
+        id: bump
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ "$AUTO_BUMP" = "true" ]; then
+            node scripts/release-finish.mjs bookkeeping --branch "$BRANCH" --base "$SHA" --version "$VERSION" --manifest bookkeeping/bookkeeping.json
+          else
+            echo "bump_sha=${SHA}" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The release commit, read-only (for ENGINE_VERSION and engine-checksums.txt).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.bump.outputs.bump_sha }}
+          path: release-src
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Does engine-v${{ env.VERSION }} already exist?
         id: existing
         run: |
-          if gh release view "engine-v${ENGINE}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          if gh release view "engine-v${VERSION}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::engine-v${ENGINE} exists: reusing its published assets"
+            echo "::notice::engine-v${VERSION} exists: reusing its published assets"
           else
             echo "release=false" >> "$GITHUB_OUTPUT"
           fi
@@ -501,106 +704,112 @@ jobs:
           if ($null -eq $signature.TimeStamperCertificate) { throw 'The Windows signature has no timestamp.' }
           New-Item -ItemType Directory -Force -Path artifacts/impeccable-windows-x64 | Out-Null
           Copy-Item unsigned/impeccable.exe artifacts/impeccable-windows-x64/impeccable.exe
-      - name: Publish the engine-v${{ env.ENGINE }} release
+      - name: Publish the engine-v${{ env.VERSION }} release
         if: steps.existing.outputs.release == 'false'
+        env:
+          BUMP_SHA: ${{ steps.bump.outputs.bump_sha }}
         run: |
           set -euo pipefail
+          [ -n "$BUMP_SHA" ] || { echo "::error::missing bump commit"; exit 1; }
           node scripts/release-publish-engine.mjs layout --artifacts artifacts --out out
-          # Atomically bind the tag to $SHA (422 means the tag exists; verify it points to $SHA, never swallow auth/5xx errors).
-          if ! err="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/engine-v${ENGINE}" -f sha="$SHA" 2>&1)"; then
-            echo "$err" | grep -q "Reference already exists" || { echo "::error::failed to create tag engine-v${ENGINE}: ${err}"; exit 1; }
-            tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha)"
-            [ "$tagged" = "$SHA" ] || { echo "::error::existing tag engine-v${ENGINE} points at ${tagged}, not ${SHA}"; exit 1; }
+          if ! err="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/engine-v${VERSION}" -f sha="$BUMP_SHA" 2>&1)"; then
+            echo "$err" | grep -q "Reference already exists" || { echo "::error::failed to create tag engine-v${VERSION}: ${err}"; exit 1; }
+            tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${VERSION}" --jq .sha)"
+            [ "$tagged" = "$BUMP_SHA" ] || { echo "::error::existing tag engine-v${VERSION} points at ${tagged}, not ${BUMP_SHA}"; exit 1; }
           fi
-          # gh creates a draft, uploads every asset, then publishes, and deletes
-          # the draft if a step fails, so the release is never public half-filled.
-          gh release create "engine-v${ENGINE}" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
-            --title "impeccable engine engine-v${ENGINE}" \
-            --notes "Prebuilt impeccable engine binaries (engine-v${ENGINE}). The launcher, the npm shim and impeccable install download these on first run. Docs: https://impeccable.style" \
+          gh release create "engine-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$BUMP_SHA" \
+            --title "impeccable engine engine-v${VERSION}" \
+            --notes "Prebuilt impeccable engine binaries (engine-v${VERSION}). The launcher, the npm shim and impeccable install download these on first run. Docs: https://impeccable.style" \
+            --prerelease --latest=false \
             out/*
-          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha)"
-          [ "$tagged" = "$SHA" ] || { echo "::error::published tag engine-v${ENGINE} points at ${tagged}, not ${SHA}"; exit 1; }
+          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${VERSION}" --jq .sha)"
+          [ "$tagged" = "$BUMP_SHA" ] || { echo "::error::published tag engine-v${VERSION} points at ${tagged}, not ${BUMP_SHA}"; exit 1; }
 
-      # publish-engine, rerun: the release exists, so verify its tag target
-      # belongs to this run's approved lineage before reusing its bits.
-      - name: Reuse the published engine-v${{ env.ENGINE }} assets
+      # publish-engine, rerun: verify tag target belongs to this run's approved lineage before reusing its bits.
+      - name: Reuse the published engine-v${{ env.VERSION }} assets
         if: steps.existing.outputs.release == 'true'
+        env:
+          BUMP_SHA: ${{ steps.bump.outputs.bump_sha }}
         run: |
           set -euo pipefail
-          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha)"
-          if [ "$tagged" != "$SHA" ]; then
-            parent="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${SHA}" --jq 'if (.parents | length) == 1 then .parents[0].sha else "" end')"
-            [ "$tagged" = "$parent" ] || { echo "::error::tag engine-v${ENGINE} points at ${tagged}, not ${SHA} or its sole parent ${parent}"; exit 1; }
+          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${VERSION}" --jq .sha)"
+          if [ "$tagged" != "$BUMP_SHA" ]; then
+            parent="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${BUMP_SHA}" --jq 'if (.parents | length) == 1 then .parents[0].sha else "" end')"
+            [ "$tagged" = "$parent" ] || { echo "::error::tag engine-v${VERSION} points at ${tagged}, not ${BUMP_SHA} or its sole parent ${parent}"; exit 1; }
           fi
-          node scripts/release-publish-engine.mjs reuse --engine "$ENGINE" --out out
+          node scripts/release-publish-engine.mjs reuse --engine "$VERSION" --out out
 
       - name: Publish the platform packages (npm trusted publishing)
-        run: node scripts/release-publish-engine.mjs npm --engine "$ENGINE" --assets out
+        run: node scripts/release-publish-engine.mjs npm --engine "$VERSION" --assets out
+
       - name: Record and check the engine checksums
         run: |
           set -euo pipefail
-          [ "$(tr -d '[:space:]' < release-src/ENGINE_VERSION)" = "$ENGINE" ] || { echo "::error::release-src/ENGINE_VERSION is not ${ENGINE}"; exit 1; }
-          node scripts/release-publish-engine.mjs checksums --engine "$ENGINE" --root release-src
-          # The file must now name this engine (a no-op would leave the last one).
-          grep -q "^${ENGINE} impeccable-" release-src/skill/scripts/engine-checksums.txt || { echo "::error::engine-checksums.txt does not name ${ENGINE}"; exit 1; }
+          [ "$(tr -d '[:space:]' < release-src/ENGINE_VERSION)" = "$VERSION" ] || { echo "::error::release-src/ENGINE_VERSION is not ${VERSION}"; exit 1; }
+          node scripts/release-publish-engine.mjs checksums --engine "$VERSION" --root release-src
+          grep -q "^${VERSION} impeccable-" release-src/skill/scripts/engine-checksums.txt || { echo "::error::engine-checksums.txt does not name ${VERSION}"; exit 1; }
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-checksums
           path: release-src/skill/scripts/engine-checksums.txt
           if-no-files-found: error
 
-      # publish-skill: the Linux-built bundle and npm package, with the recorded
-      # checksums patched in place (every other byte and mode as built), signed,
-      # released as prereleases, and the shim on npm's beta tag.
+      # publish-skill: patch checksums into the Linux-built bundle and npm tarball,
+      # commit checksums + bun.lock to the release branch, verify Pro rules, sign,
+      # publish skill-v prerelease + npm beta + beta pointer, then run beta smoke.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: skill-unsigned
           path: skill-dist
+
       - name: Patch the engine checksums into the bundle and the npm package
         run: |
           set -euo pipefail
           node scripts/release-publish-skill.mjs patch --checksums release-src/skill/scripts/engine-checksums.txt \
             --zip skill-dist/universal.zip --tgz "skill-dist/impeccable-${VERSION}.tgz"
+
       - name: Record the engine checksums on the release branch
         id: checksums
         env:
+          BUMP_SHA: ${{ steps.bump.outputs.bump_sha }}
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-        run: node scripts/release-finish.mjs checksums --branch "$BRANCH" --file release-src/skill/scripts/engine-checksums.txt --base "$SHA" --lockfile
-      # Production Pro rules gate (fail-closed): never create skill/CLI prereleases,
-      # publish the npm shim, or move the beta pointer unless production Pro rules
-      # exist for this engine. When missing, dispatch the Pro engine bump first so
-      # staging + production approval start, then stop cleanly so a rerun after Pro
-      # ships publishes everything together.
-      - name: Verify production Pro rules exist for engine ${{ env.ENGINE }}
+        run: node scripts/release-finish.mjs checksums --branch "$BRANCH" --file release-src/skill/scripts/engine-checksums.txt --base "$BUMP_SHA" --lockfile
+
+      # Production Pro rules gate (fail-closed): never create skill-v, publish the
+      # npm shim, or move the beta pointer unless production Pro rules exist.
+      - name: Verify production Pro rules exist for engine ${{ env.VERSION }}
         env:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if ! err="$(node scripts/check-pro-rules.mjs --engine "$ENGINE" --root release-src 2>&1)"; then
+          if ! err="$(node scripts/check-pro-rules.mjs --engine "$VERSION" --root release-src 2>&1)"; then
             echo "$err" >&2
             if printf '%s' "$err" | grep -q "are not published yet"; then
-              engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${ENGINE}" --jq .sha || true)"
+              engine_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/engine-v${VERSION}" --jq .sha || true)"
               if [ -n "$engine_sha" ]; then
-                if ! node scripts/release-pro.mjs --dispatch-only --engine "$ENGINE" --sha "$engine_sha" --ticket "$TICKET"; then
-                  echo "::warning::failed to dispatch the Pro engine bump for ${ENGINE}; check the Pro repository workflow"
+                args=(--dispatch-only --engine "$VERSION" --sha "$engine_sha")
+                [ -z "$TICKET" ] || args+=(--ticket "$TICKET")
+                if ! node scripts/release-pro.mjs "${args[@]}"; then
+                  echo "::warning::failed to dispatch the Pro engine bump for ${VERSION}; check the Pro repository workflow"
                 fi
               else
-                echo "::warning::missing engine-v${ENGINE} tag commit; skipped Pro engine bump dispatch"
+                echo "::warning::missing engine-v${VERSION} tag commit; skipped Pro engine bump dispatch"
               fi
             fi
             exit 1
           fi
           echo "$err"
+
       - name: Does skill-v${{ env.VERSION }} already exist?
         id: skill
         run: |
           state="$(gh release view "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)"
           echo "state=${state}" >> "$GITHUB_OUTPUT"
           echo "skill-v${VERSION}: ${state}"
-      # A draft holding a locally signed pair (the key stayed in 1Password):
-      # publish exactly what was signed, after checking it is this run's bundle.
+
       - name: Verify the locally signed bundle
         if: steps.skill.outputs.state == 'draft'
         env:
@@ -613,16 +822,11 @@ jobs:
           node -e 'const f=require("fs"); process.exit(f.readFileSync(process.argv[1]).equals(f.readFileSync(process.argv[2])) ? 0 : 1)' signed/universal.zip skill-dist/universal.zip \
             || { echo "::error::the draft's universal.zip is not this run's bundle"; exit 1; }
           node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip signed/universal.zip --sig signed/universal.zip.sig.json
-          # The draft's tag must be this run's commit, so the release's source is
-          # what built the download. An existing tag has to resolve to $TAG_SHA; a
-          # draft with no tag yet gets $TAG_SHA as its target when it is published.
           if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/skill-v${VERSION}" > /dev/null 2>&1; then
             tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
             [ "$tagged" = "$TAG_SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${TAG_SHA}"; exit 1; }
           fi
-      # A rerun or fresh run after skill-v<version> is already published: verify
-      # the published bundle's signature and tag target, and hash those exact
-      # bytes for the beta pointer (rebuilt zips can differ in entry mtimes).
+
       - name: Verify the published skill bundle
         if: steps.skill.outputs.state == 'published'
         env:
@@ -635,12 +839,11 @@ jobs:
           node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip signed/universal.zip --sig signed/universal.zip.sig.json
           tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
           [ "$tagged" = "$TAG_SHA" ] || { echo "::error::tag skill-v${VERSION} points at ${tagged}, not this run's ${TAG_SHA}"; exit 1; }
+
       - name: Sign the bundle
         if: steps.skill.outputs.state == 'none'
         id: sign
         env:
-          # Only if the signing key is configured in this environment;
-          # without it the job stops here for local signing.
           SKILL_SIGNING_KEY: ${{ secrets.SKILL_SIGNING_KEY }}
         run: |
           set +e
@@ -652,6 +855,7 @@ jobs:
           if [ "$code" = 0 ]; then
             node scripts/release-publish-skill.mjs verify --version "$VERSION" --zip skill-dist/universal.zip --sig skill-dist/universal.zip.sig.json
           fi
+
       - name: Hand the bundle over for local signing
         if: steps.sign.outputs.needs_local == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -659,6 +863,7 @@ jobs:
           name: universal-zip-to-sign
           path: skill-dist/universal.zip
           if-no-files-found: error
+
       - name: Stop for local signing
         if: steps.sign.outputs.needs_local == 'true'
         env:
@@ -670,11 +875,12 @@ jobs:
             echo
             echo "1. Download the \`universal-zip-to-sign\` artifact from this run."
             echo "2. \`node scripts/sign-bundle.mjs ${VERSION} universal.zip\` (1Password)."
-            echo "3. \`gh release create skill-v${VERSION} --draft --target ${TAG_SHA} --title \"Skill ${VERSION} (beta)\" --notes \"Signed bundle for release workflow\" universal.zip universal.zip.sig.json\`"
+            echo "3. \`gh release create skill-v${VERSION} --draft --target ${TAG_SHA} --title \"Impeccable ${VERSION}\" --notes \"Signed bundle for release workflow\" universal.zip universal.zip.sig.json\`"
             echo "4. Rerun this job: it checks the draft holds this run's bundle and a valid signature, then publishes."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::error::No signing key in the release environment; the summary lists the local signing steps."
           exit 1
+
       - name: Publish skill-v${{ env.VERSION }} as a prerelease
         if: steps.skill.outputs.state != 'published'
         env:
@@ -687,32 +893,25 @@ jobs:
             tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
             [ "$tagged" = "$TAG_SHA" ] || { echo "::error::existing tag skill-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
           fi
-          notes="Impeccable ${VERSION} (beta). What's new: https://impeccable.style/changelog/#v${VERSION}. Beta users: npx impeccable@beta update --channel beta"
-          if [ "${{ steps.skill.outputs.state }}" = draft ]; then
-            gh release edit "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "Skill ${VERSION} (beta)" --notes "$notes" --prerelease --latest=false --draft=false
+          if [ "$HAS_NOTES" = "true" ] && [ -s release-notes/notes.md ]; then
+            node --input-type=module -e '
+              import fs from "node:fs";
+              import { parseReleaseNotes, renderGitHubReleaseNotes } from "./scripts/release-changelog.mjs";
+              const parsed = parseReleaseNotes(fs.readFileSync("release-notes/notes.md", "utf8"));
+              fs.writeFileSync("skill-release-notes.md", renderGitHubReleaseNotes(parsed, { version: process.env.VERSION, beta: process.env.BETA_ONLY === "true" }));
+            '
           else
-            gh release create "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "Skill ${VERSION} (beta)" \
-              --notes "$notes" --prerelease --latest=false skill-dist/universal.zip skill-dist/universal.zip.sig.json
+            printf 'Impeccable %s. What'\''s new: https://impeccable.style/changelog/#v%s\n' "$VERSION" "$VERSION" > skill-release-notes.md
+          fi
+          if [ "${{ steps.skill.outputs.state }}" = draft ]; then
+            gh release edit "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "Impeccable ${VERSION}" --notes-file skill-release-notes.md --prerelease --latest=false --draft=false
+          else
+            gh release create "skill-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "Impeccable ${VERSION}" \
+              --notes-file skill-release-notes.md --prerelease --latest=false skill-dist/universal.zip skill-dist/universal.zip.sig.json
           fi
           tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/skill-v${VERSION}" --jq .sha)"
           [ "$tagged" = "$TAG_SHA" ] || { echo "::error::published tag skill-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
-      - name: Publish cli-v${{ env.VERSION }} as a prerelease
-        env:
-          TAG_SHA: ${{ steps.checksums.outputs.tag_sha }}
-        run: |
-          [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
-          set -euo pipefail
-          if ! err="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/cli-v${VERSION}" -f sha="$TAG_SHA" 2>&1)"; then
-            echo "$err" | grep -q "Reference already exists" || { echo "::error::failed to create tag cli-v${VERSION}: ${err}"; exit 1; }
-            tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/cli-v${VERSION}" --jq .sha)"
-            [ "$tagged" = "$TAG_SHA" ] || { echo "::error::existing tag cli-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
-          fi
-          if gh release view "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "cli-v${VERSION} exists at ${TAG_SHA}"; exit 0; fi
-          gh release create "cli-v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$TAG_SHA" --title "CLI ${VERSION} (beta)" \
-            --notes "Impeccable CLI ${VERSION} (beta): npx impeccable@beta. What's new: https://impeccable.style/changelog/#cli-v${VERSION}" \
-            --prerelease --latest=false
-          tagged="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/cli-v${VERSION}" --jq .sha)"
-          [ "$tagged" = "$TAG_SHA" ] || { echo "::error::published tag cli-v${VERSION} points at ${tagged}, not ${TAG_SHA}"; exit 1; }
+
       - name: Publish the npm shim to the beta tag
         run: |
           set -euo pipefail
@@ -726,7 +925,9 @@ jobs:
           elif [ "$code" != 0 ]; then
             exit "$code"
           fi
-          node scripts/release-publish-skill.mjs wait-beta --version "$VERSION"
+          wait_args=(wait-beta --version "$VERSION")
+          [ "$BETA_ONLY" = "true" ] || wait_args+=(--allow-latest)
+          node scripts/release-publish-skill.mjs "${wait_args[@]}"
 
       - name: Move the beta pointer
         env:
@@ -734,18 +935,58 @@ jobs:
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          node scripts/release-publish-skill.mjs wait-beta --version "$VERSION" --timeout-ms 15000
+          wait_args=(wait-beta --version "$VERSION" --timeout-ms 15000)
+          [ "$BETA_ONLY" = "true" ] || wait_args+=(--allow-latest)
+          node scripts/release-publish-skill.mjs "${wait_args[@]}"
           zip=skill-dist/universal.zip
           [ -f signed/universal.zip ] && zip=signed/universal.zip
           sum="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$zip")"
-          node scripts/release-finish.mjs beta-pointer --version "$VERSION" --sha256 "$sum" --ticket "$TICKET"
-      - name: Released to beta
+          args=(beta-pointer --version "$VERSION" --sha256 "$sum")
+          [ -z "$TICKET" ] || args+=(--ticket "$TICKET")
+          node scripts/release-finish.mjs "${args[@]}"
+
+      - name: Automated beta smoke check
+        run: |
+          set -euo pipefail
+          smoke_args=(smoke --version "$VERSION")
+          [ "$BETA_ONLY" = "true" ] || smoke_args+=(--allow-latest)
+          node scripts/release-publish-skill.mjs "${smoke_args[@]}"
+
+      - name: Auto-promote to stable (PR, npm latest, full releases, site pointer & changelog)
+        if: needs.gates.outputs.beta_only != 'true'
+        env:
+          TAG_SHA: ${{ steps.checksums.outputs.tag_sha }}
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [ -n "$TAG_SHA" ] || { echo "::error::missing checksum commit"; exit 1; }
+          git -C release-src fetch -q --tags origin
+          git -C release-src fetch -q origin "$BRANCH" || git -C release-src fetch -q origin "$TAG_SHA"
+          git -C release-src checkout -q --detach "$TAG_SHA"
+          args=(run --version "$VERSION" --branch "$BRANCH" --root release-src --sha "$TAG_SHA" --notify "$NOTIFY")
+          [ "$AUTO_BUMP" != "true" ] || args+=(--base-sha "$SHA")
+          [ -z "$TICKET" ] || args+=(--ticket "$TICKET")
+          [ "$HAS_NOTES" != "true" ] || [ ! -s release-notes/notes.md ] || args+=(--notes-file release-notes/notes.md)
+          [ "$ALLOW_PRELAUNCH" != "true" ] || args+=(--allow-prelaunch-copy)
+          node scripts/release-promote.mjs "${args[@]}"
+
+      - name: Release summary
         run: |
           {
-            echo "## ${VERSION} is on beta"
-            echo
-            echo "- Engine ${ENGINE}: engine-v${ENGINE}, the five platform packages, and production Pro rules verified"
-            echo "- skill-v${VERSION} and cli-v${VERSION} prereleases; impeccable@beta is ${VERSION}"
-            echo "- The beta pointer serves ${VERSION}; ${BRANCH} carries the recorded checksums"
-            echo "- Stable moves only by promotion (which verifies the production Pro build)"
+            if [ "$BETA_ONLY" = "true" ]; then
+              echo "## ${VERSION} is on beta"
+              echo
+              echo "- Engine ${VERSION}: engine-v${VERSION}, five platform packages, and production Pro rules verified"
+              echo "- skill-v${VERSION} prerelease; impeccable@beta is ${VERSION}; beta pointer verified"
+              echo "- Stopped at beta (beta_only=true)"
+            else
+              echo "## ${VERSION} is live on stable"
+              echo
+              echo "- Engine & skill ${VERSION}: engine-v${VERSION} and skill-v${VERSION} (latest)"
+              echo "- npm: impeccable@latest is ${VERSION}"
+              echo "- Site: https://impeccable.style/api/version and https://impeccable.style/changelog/#v${VERSION}"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

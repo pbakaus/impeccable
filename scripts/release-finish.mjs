@@ -29,6 +29,8 @@ import { createHash } from 'node:crypto';
 import { checkRecorded } from './release-publish-skill.mjs';
 import { CHECKSUM_COPY_RE, bunLockDiffOk, fetchEngineIntegrities } from './release-gates.mjs';
 import { ENGINE_TARGETS } from './fetch-engine.mjs';
+import { isAllowedBookkeepingPath, readGeneratedPaths } from './release-bump.mjs';
+import { formatChangelogDate, insertChangelogEntry, parseReleaseNotes } from './release-changelog.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -39,6 +41,7 @@ export { fetchEngineIntegrities };
 export const IMPECCABLE = 'pbakaus/impeccable';
 export const SITE = 'renaissance-geek-inc/impeccable-site';
 export const POINTER = 'published-skill-beta.json';
+export const CHANGELOG_FILE = 'site/pages/changelog.astro';
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 const SRI_SHA512_RE = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const RETRYABLE_SITE_CHECKS = new Set(['Cloudflare Pages', 'preview']);
@@ -93,6 +96,116 @@ async function fileAt(api, repo, file, ref) {
 }
 
 export { CHECKSUM_COPY_RE };
+
+function isAuthenticatedReleaseBotCommit(commit) {
+  const verified = commit?.commit?.verification?.verified === true;
+  const appAuthor = commit?.author?.login === 'impeccable-release[bot]';
+  const appCommitter = commit?.committer?.login === 'web-flow' || commit?.committer?.login === 'impeccable-release[bot]';
+  return verified && appAuthor && appCommitter;
+}
+
+/**
+ * Atomically creates/updates `release/skill-X.Y.Z` at `baseSha` with the
+ * verified version-bump + GENERATED_PATHS bookkeeping manifest.
+ * Strictly validates every path against `BUMP_FILES ∪ generated` from the
+ * trusted main checkout and reuses an already-verified release-bot commit on
+ * rerun (even if a follow-up checksum commit already sits on top of it).
+ */
+export async function bookkeepingToReleaseBranch(api, { branch, baseSha, version, manifest, generated, log = console.log }) {
+  if (!/^release\/[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..')) {
+    throw new Error(`refusing to write bookkeeping to ${branch}: only a release/… branch, never main`);
+  }
+  if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
+  if (!/^[0-9a-f]{40}$/.test(baseSha ?? '')) throw new Error('bookkeeping requires a 40-hex base commit SHA');
+  if (!manifest || manifest.schema !== 1 || manifest.version !== version || manifest.baseSha !== baseSha || !Array.isArray(manifest.entries)) {
+    throw new Error(`bookkeeping manifest does not match version ${version} at ${baseSha}`);
+  }
+  if (!Array.isArray(generated) || !generated.length) throw new Error('bookkeeping requires trusted GENERATED_PATHS');
+  for (const entry of manifest.entries) {
+    if (!entry || typeof entry.path !== 'string' || !isAllowedBookkeepingPath(entry.path, generated)) {
+      throw new Error(`refusing disallowed bookkeeping path: ${entry?.path}`);
+    }
+    if (!entry.deleted) {
+      if (!['100644', '100755'].includes(entry.mode)) throw new Error(`invalid file mode ${entry.mode} for ${entry.path}`);
+      if (typeof entry.contentBase64 !== 'string') throw new Error(`missing contentBase64 for ${entry.path}`);
+    }
+  }
+
+  const base = `/repos/${IMPECCABLE}`;
+  const baseCommit = await api('GET', `${base}/git/commits/${baseSha}`);
+  const baseTreeSha = baseCommit.tree.sha;
+  const buildTree = async () => {
+    if (!manifest.entries.length) return baseTreeSha;
+    const treeEntries = [];
+    for (const entry of manifest.entries) {
+      if (entry.deleted) {
+        treeEntries.push({ path: entry.path, mode: '100644', type: 'blob', sha: null });
+      } else {
+        const blob = await api('POST', `${base}/git/blobs`, { content: entry.contentBase64, encoding: 'base64' });
+        treeEntries.push({ path: entry.path, mode: entry.mode, type: 'blob', sha: blob.sha });
+      }
+    }
+    const built = await api('POST', `${base}/git/trees`, { base_tree: baseTreeSha, tree: treeEntries });
+    return built.sha;
+  };
+
+  let existingBranchSha = null;
+  try {
+    const ref = await api('GET', `${base}/git/ref/heads/${branch}`);
+    existingBranchSha = ref.object.sha;
+  } catch (e) {
+    if (e.status !== 404) throw e;
+  }
+
+  const expectedTreeSha = await buildTree();
+  if (existingBranchSha && existingBranchSha !== baseSha) {
+    const head = await api('GET', `${base}/commits/${existingBranchSha}`);
+    const parents = (head.parents ?? []).map((p) => p.sha);
+    if (parents.length === 1 && parents[0] === baseSha) {
+      if (!isAuthenticatedReleaseBotCommit(head) || head.commit?.tree?.sha !== expectedTreeSha) {
+        throw new Error(`refusing to reuse ${branch}: head ${existingBranchSha.slice(0, 7)} is not the verified bookkeeping commit on ${baseSha.slice(0, 7)}`);
+      }
+      log(`✓ ${branch} already carries verified ${version} bookkeeping commit (${existingBranchSha.slice(0, 7)})`);
+      return { changed: false, sha: existingBranchSha, files: manifest.entries.length };
+    }
+    // Rerun after checksumsToReleaseBranch already landed one commit on top of the bookkeeping commit.
+    if (parents.length === 1 && isAuthenticatedReleaseBotCommit(head)) {
+      const parentCommit = await api('GET', `${base}/commits/${parents[0]}`);
+      const grandParents = (parentCommit.parents ?? []).map((p) => p.sha);
+      if (
+        grandParents.length === 1
+        && grandParents[0] === baseSha
+        && isAuthenticatedReleaseBotCommit(parentCommit)
+        && parentCommit.commit?.tree?.sha === expectedTreeSha
+      ) {
+        log(`✓ ${branch} already carries verified ${version} bookkeeping commit (${parents[0].slice(0, 7)}) beneath checksums (${existingBranchSha.slice(0, 7)})`);
+        return { changed: false, sha: parents[0], files: manifest.entries.length };
+      }
+    }
+    throw new Error(`refusing to write bookkeeping: ${branch} moved past ${baseSha.slice(0, 7)} with unexpected lineage`);
+  }
+
+  if (expectedTreeSha === baseTreeSha) {
+    if (!existingBranchSha) {
+      await api('POST', `${base}/git/refs`, { ref: `refs/heads/${branch}`, sha: baseSha });
+    }
+    log(`✓ ${branch} already matches ${version} bookkeeping at ${baseSha.slice(0, 7)}`);
+    return { changed: false, sha: baseSha, files: 0 };
+  }
+
+  const newCommit = await api('POST', `${base}/git/commits`, {
+    message: `Release ${version}: bump versions and sync generated output`,
+    tree: expectedTreeSha,
+    parents: [baseSha],
+  });
+  if (!existingBranchSha) {
+    await api('POST', `${base}/git/refs`, { ref: `refs/heads/${branch}`, sha: newCommit.sha });
+  } else {
+    await api('PATCH', `${base}/git/refs/heads/${branch}`, { sha: newCommit.sha, force: false });
+  }
+  log(`✓ committed ${version} bookkeeping to ${branch} (${manifest.entries.length} files, ${newCommit.sha.slice(0, 7)})`);
+  return { changed: true, sha: newCommit.sha, files: manifest.entries.length };
+}
 
 /** Atomically records verified checksums across every tracked distribution copy (and optionally bun.lock). */
 export async function checksumsToReleaseBranch(api, { branch, text, expectedBase, lockfile = false, integrities, fetchImpl, log = console.log }) {
@@ -194,24 +307,67 @@ export const cmp = (a, b) => {
 };
 
 /**
- * Opens, checks and merges a site PR whose whole diff is one pointer file,
- * then waits for the live site to serve it. `channel` is beta (the release
- * run) or stable (promotion, REN-2843; `quiet` promotes without a notice).
- * Neither pointer may name a version older than stable.
+ * Opens, checks and merges a site PR updating the pointer file (and optionally
+ * `site/pages/changelog.astro` on stable promotion), then waits for
+ * the live site to serve it. `channel` is beta (the release run) or stable
+ * (promotion; `quiet` promotes without a notice). Neither pointer may name a
+ * version older than stable.
  */
-export async function movePointer(api, { channel, version, sha256, quiet = false, ticket, log = console.log, sleep, now, minutes = 1, served = liveVersion }) {
+export async function movePointer(api, {
+  channel,
+  version,
+  sha256,
+  quiet = false,
+  ticket,
+  changelog,
+  allowPrelaunch = false,
+  date,
+  log = console.log,
+  sleep,
+  now,
+  minutes = 1,
+  served = liveVersion,
+  changelogServed = liveChangelogHasVersion,
+}) {
   if (!['beta', 'stable'].includes(channel)) throw new Error(`unknown channel ${channel}`);
   if (quiet && channel !== 'stable') throw new Error('only a stable promotion can be quiet');
+  if (changelog && channel !== 'stable') throw new Error('only a stable promotion updates changelog.astro');
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('sha256 must be the bundle digest, 64 hex');
+  const parsedNotes = changelog ? parseReleaseNotes(changelog) : null;
   const file = channel === 'beta' ? POINTER : STABLE_POINTER;
   const body = pointerJson(version, sha256, { quiet });
   const stable = await fileAt(api, SITE, STABLE_POINTER, 'main');
   const stableVersion = stable && JSON.parse(stable.text).skills;
   if (stableVersion && cmp(version, stableVersion) < 0) throw new NeedsPerson(`${channel} ${version} is older than stable ${stableVersion}`);
   const opts = (m) => ({ timeoutMs: m * 60_000 * minutes, everyMs: 15_000 * minutes, sleep, now });
-  const title = `${channel === 'beta' ? 'Beta' : 'Stable'} pointer: ${version}${quiet ? ' (quiet)' : ''}`;
   const onMain = await fileAt(api, SITE, file, 'main');
-  if (onMain?.text !== body) {
+  const pointerNeedsUpdate = onMain?.text !== body;
+
+  let changelogMain = null;
+  let nextChangelogText = null;
+  let changelogNeedsUpdate = false;
+  if (parsedNotes) {
+    changelogMain = await fileAt(api, SITE, CHANGELOG_FILE, 'main');
+    if (!changelogMain) throw new NeedsPerson(`could not read ${CHANGELOG_FILE} from ${SITE} main`);
+    const inserted = insertChangelogEntry(changelogMain.text, {
+      version,
+      date: date ?? formatChangelogDate(),
+      lead: parsedNotes.lead,
+      items: parsedNotes.items,
+      allowPrelaunch,
+    });
+    changelogNeedsUpdate = inserted.changed;
+    nextChangelogText = inserted.text;
+  }
+
+  const expectedFiles = new Set();
+  if (pointerNeedsUpdate) expectedFiles.add(file);
+  if (changelogNeedsUpdate) expectedFiles.add(CHANGELOG_FILE);
+  const title = changelogNeedsUpdate
+    ? `Release ${version}: stable pointer and changelog${quiet ? ' (quiet)' : ''}`
+    : `${channel === 'beta' ? 'Beta' : 'Stable'} pointer: ${version}${quiet ? ' (quiet)' : ''}`;
+
+  if (expectedFiles.size > 0) {
     const branch = `bot/${channel}-pointer-${version}${quiet ? '-quiet' : ''}`;
     const { object } = await api('GET', `/repos/${SITE}/git/ref/heads/main`);
     try {
@@ -219,23 +375,39 @@ export async function movePointer(api, { channel, version, sha256, quiet = false
     } catch (e) {
       if (e.status !== 422) throw e; // the branch exists from an earlier attempt
     }
-    const onBranch = await fileAt(api, SITE, file, branch);
-    if (onBranch?.text !== body) {
-      await api('PUT', `/repos/${SITE}/contents/${file}`, { message: title, content: b64(body), branch, ...(onBranch ? { sha: onBranch.sha } : {}) });
+    if (pointerNeedsUpdate) {
+      const onBranch = await fileAt(api, SITE, file, branch);
+      if (onBranch?.text !== body) {
+        await api('PUT', `/repos/${SITE}/contents/${file}`, { message: title, content: b64(body), branch, ...(onBranch ? { sha: onBranch.sha } : {}) });
+      }
+    }
+    if (changelogNeedsUpdate) {
+      const clBranch = await fileAt(api, SITE, CHANGELOG_FILE, branch);
+      if (clBranch?.text !== nextChangelogText) {
+        await api('PUT', `/repos/${SITE}/contents/${CHANGELOG_FILE}`, {
+          message: `Add v${version} changelog entry`,
+          content: b64(nextChangelogText),
+          branch,
+          ...(clBranch ? { sha: clBranch.sha } : {}),
+        });
+      }
     }
     const open = await api('GET', `/repos/${SITE}/pulls?state=open&head=${encodeURIComponent(`renaissance-geek-inc:${branch}`)}`);
     const what = channel === 'beta'
       ? 'after the release and its Pro build'
       : `at promotion${quiet ? ', without an update notice (engines that know the quiet field skip UPDATE_AVAILABLE for this version)' : ''}`;
+    const expectedList = [...expectedFiles].sort().join(' and ');
     const pr = open[0] ?? await api('POST', `/repos/${SITE}/pulls`, {
       title,
       head: branch,
       base: 'main',
-      body: `${ticket ? `${ticket}: ` : ''}Moves the ${channel} pointer to ${version} (universal.zip sha256 ${sha256}). Opened by impeccable's release workflow ${what}; the site build re-verifies the signed bundle. Merged by the workflow when the diff is only ${file} and every check passed.`,
+      body: `${ticket ? `${ticket}: ` : ''}Moves the ${channel} pointer to ${version} (universal.zip sha256 ${sha256})${changelogNeedsUpdate ? ` and adds the v${version} changelog entry` : ''}. Opened by impeccable's release workflow ${what}; the site build re-verifies the signed bundle. Merged by the workflow when the diff is only ${expectedList} and every check passed.`,
     });
     const files = await api('GET', `/repos/${SITE}/pulls/${pr.number}/files?per_page=100`);
-    if (files.length !== 1 || files[0].filename !== file || files[0].previous_filename) {
-      throw new NeedsPerson(`impeccable-site#${pr.number} changes more than ${file}: ${files.map((f) => f.filename).join(', ')}`);
+    const allowedDiff = files.length === expectedFiles.size
+      && files.every((f) => expectedFiles.has(f.filename) && !f.previous_filename);
+    if (!allowedDiff) {
+      throw new NeedsPerson(`impeccable-site#${pr.number} changes more than ${expectedList}: ${files.map((f) => f.filename).join(', ')}`);
     }
     let current = await api('GET', `/repos/${SITE}/pulls/${pr.number}`);
     let head = current.head.sha;
@@ -268,12 +440,27 @@ export async function movePointer(api, { channel, version, sha256, quiet = false
     if (state !== 'success') throw new NeedsPerson(`impeccable-site#${pr.number}: ${state}`);
     await mergeOrEnqueue(api, SITE, current, { log, sleep, now, minutes });
   } else {
-    log(`✓ impeccable-site main already points ${channel} at ${version}`);
+    log(`✓ impeccable-site main already points ${channel} at ${version}${parsedNotes ? ' with changelog entry' : ''}`);
   }
   // Live: stable is `skills` (and `quiet` names it when quiet); beta is `beta`.
   const live = (v) => (channel === 'beta' ? v?.beta === version : v?.skills === version && (v?.quiet === version) === quiet);
   await until(`impeccable.style to serve ${channel} ${version}`, async () => live(await served()), opts(45));
   log(`✓ https://impeccable.style/api/version serves ${channel} ${version}${quiet ? ' (quiet)' : ''}`);
+  if (parsedNotes) {
+    await until(`impeccable.style/changelog/ to include v${version}`, async () => Boolean(await changelogServed(version)), opts(15));
+    log(`✓ https://impeccable.style/changelog/#v${version} is live`);
+  }
+}
+
+export async function liveChangelogHasVersion(version) {
+  try {
+    const res = await fetch(`https://impeccable.style/changelog/?t=${Date.now()}`, { headers: { 'cache-control': 'no-cache' } });
+    if (!res.ok) return false;
+    const html = await res.text();
+    return new RegExp(`id="v${version.replace(/\./g, '\\.')}"`).test(html);
+  } catch {
+    return false;
+  }
 }
 
 /** The release run's beta pointer (REN-2842). */
@@ -299,7 +486,19 @@ async function main(argv) {
     const i = rest.indexOf(name);
     return i === -1 ? undefined : rest[i + 1];
   };
-  if (command === 'checksums') {
+  if (command === 'bookkeeping') {
+    const api = github(releaseToken(IMPECCABLE, { contents: 'write' }));
+    const trustedRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const manifest = JSON.parse(fs.readFileSync(value('--manifest'), 'utf8'));
+    const result = await bookkeepingToReleaseBranch(api, {
+      branch: value('--branch') ?? '',
+      baseSha: value('--base') ?? '',
+      version: value('--version') ?? '',
+      manifest,
+      generated: readGeneratedPaths(trustedRoot),
+    });
+    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `bump_sha=${result.sha}\n`);
+  } else if (command === 'checksums') {
     const api = github(releaseToken(IMPECCABLE, { contents: 'write' }));
     const branch = value('--branch') ?? '';
     const text = fs.readFileSync(value('--file'), 'utf8');
@@ -313,7 +512,7 @@ async function main(argv) {
     if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) throw new Error('--version X.Y.Z');
     await moveBetaPointer(api, { version, sha256: value('--sha256') ?? '', ticket: value('--ticket') });
   } else {
-    throw new Error('usage: release-finish.mjs <checksums|beta-pointer> …');
+    throw new Error('usage: release-finish.mjs <bookkeeping|checksums|beta-pointer> …');
   }
 }
 
