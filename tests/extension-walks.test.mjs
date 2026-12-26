@@ -6186,13 +6186,13 @@ describe('walk badge on a narrow page', () => {
       assert.equal(at.length, 3);
       assert.ok(at.every(({ on }) => on));
       // The page can style the badge's host, and insist: nothing it says of its size or its insides moves a button.
-      for (const style of ['display: flex; width: 900px', 'display: grid; width: 40px', 'display: flex; height: 20px', 'display: grid; height: 400px; align-items: center', 'padding: 9px 30px', 'border: 12px solid', 'columns: 2; height: 10px', 'writing-mode: vertical-rl', 'text-indent: 30px']) {
+      for (const [style, part = ''] of [['content: ""; display: block; height: 10px', '::before'], ['content: ""; float: left; width: 12px; height: 12px', '::before'], ...['display: flex; width: 900px', 'display: grid; width: 40px', 'display: flex; height: 20px', 'display: grid; height: 400px; align-items: center', 'padding: 9px 30px', 'border: 12px solid', 'columns: 2; height: 10px', 'writing-mode: vertical-rl', 'text-indent: 30px'].map((one) => [one])]) {
         for (const insist of ['', ' !important']) {
-          await whole.page.evaluate((css) => {
+          await whole.page.evaluate((css, of) => {
             const sheet = document.querySelector('#page-says') ?? document.head.appendChild(Object.assign(document.createElement('style'), { id: 'page-says' }));
-            sheet.textContent = `impeccable-walk { ${css} }`;
-          }, style.split(';').map((one) => one + insist).join(';'));
-          assert.deepEqual(await whole.where(), at, style + insist);
+            sheet.textContent = `impeccable-walk${of} { ${css} }`;
+          }, style.split(';').map((one) => one + insist).join(';'), part);
+          assert.deepEqual(await whole.where(), at, `${part} ${style}${insist}`);
         }
       }
       await whole.press(at[0]);
