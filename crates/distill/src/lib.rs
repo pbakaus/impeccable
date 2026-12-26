@@ -29,7 +29,8 @@ use crate::edit::{apply_span_edits, unified_diff, FileOutcome, RunOutcome, RunSu
 use impeccable_common::Io;
 use impeccable_core::registry::{filter_by_scopes, rule_scopes};
 use impeccable_detect::config::{
-    filter_detection_findings, read_detection_config, should_ignore_detection_file, DetectionConfig,
+    filter_detection_findings, find_config_root, read_detection_config, should_ignore_detection_file,
+    DetectionConfig,
 };
 use impeccable_detect::design_system::{load_design_system_for_target, DesignSystemCache};
 use impeccable_detect::file_system::{uses_html_engine, walk_dir_reporting};
@@ -364,6 +365,8 @@ struct DetectContext {
     cwd: String,
     home: String,
     config: DetectionConfig,
+    config_enabled: bool,
+    config_cache: HashMap<String, DetectionConfig>,
     inline_ignores_enabled: bool,
     design_system_enabled: bool,
     no_advisory: bool,
@@ -401,6 +404,8 @@ impl DetectContext {
             cwd,
             home,
             config,
+            config_enabled: opts.config_enabled,
+            config_cache: HashMap::new(),
             inline_ignores_enabled,
             design_system_enabled,
             no_advisory: opts.no_advisory,
@@ -414,12 +419,36 @@ impl DetectContext {
             cwd: ".".to_string(),
             home: String::new(),
             config: DetectionConfig::raw(),
+            config_enabled: false,
+            config_cache: HashMap::new(),
             inline_ignores_enabled,
             design_system_enabled: false,
             no_advisory: false,
             scopes: Vec::new(),
             ds_cache: DesignSystemCache::new(),
         }
+    }
+
+    /// Nearest project config for `file_path`, cached by config root.
+    fn config_for_file(&mut self, file_path: &str) -> (String, DetectionConfig) {
+        if !self.config_enabled {
+            return (self.cwd.clone(), DetectionConfig::raw());
+        }
+        let root = find_config_root(file_path, &self.cwd, &self.home);
+        if root == self.cwd {
+            return (root, self.config.clone());
+        }
+        let cfg = self
+            .config_cache
+            .entry(root.clone())
+            .or_insert_with(|| read_detection_config(&root))
+            .clone();
+        (root, cfg)
+    }
+
+    fn should_ignore_file(&mut self, file_path: &str) -> bool {
+        let (root, config) = self.config_for_file(file_path);
+        should_ignore_detection_file(file_path, &root, &config)
     }
 }
 
@@ -571,7 +600,7 @@ fn build_linked_css_index(
             let clean_href = href.split(['?', '#']).next().unwrap_or(href);
             let candidate = html_dir.join(clean_href);
             let candidate_str = candidate.to_string_lossy();
-            if should_ignore_detection_file(&candidate_str, &detect_ctx.cwd, &detect_ctx.config) {
+            if detect_ctx.should_ignore_file(&candidate_str) {
                 continue;
             }
             let canon = canonical_or_raw(&candidate);
@@ -705,7 +734,7 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
         };
         for f in changed_files {
             let resolved = jsp::resolve(&detect_ctx.cwd, &[&f]);
-            if should_ignore_detection_file(&resolved, &detect_ctx.cwd, &detect_ctx.config) {
+            if detect_ctx.should_ignore_file(&resolved) {
                 continue;
             }
             let p = PathBuf::from(&resolved);
@@ -737,7 +766,7 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
                     return Err(err);
                 }
                 for f in walked {
-                    if should_ignore_detection_file(&f, &detect_ctx.cwd, &detect_ctx.config) {
+                    if detect_ctx.should_ignore_file(&f) {
                         continue;
                     }
                     let fp = PathBuf::from(&f);
@@ -751,7 +780,7 @@ pub fn execute(opts: &DistillOptions) -> Result<RunOutcome, String> {
                     }
                 }
             } else if stat.is_file() {
-                if should_ignore_detection_file(&resolved, &detect_ctx.cwd, &detect_ctx.config) {
+                if detect_ctx.should_ignore_file(&resolved) {
                     continue;
                 }
                 if is_supported_file(&resolved_path)
@@ -2827,6 +2856,81 @@ body { background: #0a0a16; color: #fff; }
             assert!(res_changed.files[0].path.ends_with("dirty.html"));
         }
         let _ = std::fs::remove_dir_all(&repo_dir);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detect_fix_respects_subproject_ignore_files() {
+        let dir = std::env::temp_dir().join(format!("distill-nested-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app/.impeccable")).unwrap();
+        std::fs::write(
+            dir.join("app/.impeccable/config.json"),
+            r#"{"detector":{"ignoreFiles":["index.html"]}}"#,
+        )
+        .unwrap();
+        let page_html = r#"<!doctype html><html><head><style>
+.tight-fix { font-size: 48px; letter-spacing: -0.09em; }
+</style></head><body>
+<h2 class="tight-fix">Reported tight display headline</h2>
+</body></html>"#;
+        std::fs::write(dir.join("app/index.html"), page_html).unwrap();
+
+        // Explicit file target from the repo root honors the subproject's ignoreFiles.
+        let res_explicit = execute(&DistillOptions {
+            paths: vec![dir.join("app/index.html")],
+            cwd: Some(dir.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(res_explicit.summary.files_scanned, 0, "explicit ignored file must be skipped: {:?}", res_explicit);
+        assert_eq!(std::fs::read_to_string(dir.join("app/index.html")).unwrap(), page_html);
+
+        // Directory scan from the repo root skips it as well.
+        let res_dir = execute(&DistillOptions {
+            paths: vec![dir.clone()],
+            cwd: Some(dir.clone()),
+            write: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(res_dir.summary.files_scanned, 0, "directory scan must skip subproject-ignored file: {:?}", res_dir);
+        assert_eq!(std::fs::read_to_string(dir.join("app/index.html")).unwrap(), page_html);
+
+        // `--changed` skips it too.
+        let git_ok = std::process::Command::new("git")
+            .args(["-c", "init.defaultBranch=main", "init", "-q"])
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success());
+        if git_ok {
+            let res_changed = execute(&DistillOptions {
+                cwd: Some(dir.clone()),
+                changed: true,
+                write: true,
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(res_changed.summary.files_scanned, 0, "--changed must skip subproject-ignored file: {:?}", res_changed);
+            assert_eq!(std::fs::read_to_string(dir.join("app/index.html")).unwrap(), page_html);
+        }
+
+        // `--no-config` opts out of the subproject exclusion and allows the edit.
+        let res_raw = execute(&DistillOptions {
+            paths: vec![dir.join("app/index.html")],
+            cwd: Some(dir.clone()),
+            write: true,
+            config_enabled: false,
+            inline_ignores_enabled: false,
+            design_system_enabled: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(res_raw.summary.files_scanned, 1, "--no-config must scan the ignored file: {:?}", res_raw);
+        let after = std::fs::read_to_string(dir.join("app/index.html")).unwrap();
+        assert!(after.contains("letter-spacing: -0.04em"), "--no-config must still allow the fix: {after}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
