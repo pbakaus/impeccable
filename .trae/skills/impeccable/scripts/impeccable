@@ -524,12 +524,22 @@ version=""
 bin="$dir/bin/$os-$arch/impeccable"
 [ "$os" = windows ] && bin="$bin.exe"
 
-# Lost the executable bit in transit (zip extraction, some copiers).
-if [ -f "$bin" ] && { [ -x "$bin" ] || chmod +x "$bin" 2>/dev/null; }; then
-  if [ -n "$probing" ] || [ -z "$version" ] || { probe_ok "$bin" && [ "$probe_version" = "$version" ]; }; then
-    run_engine "$bin" "$@"
+# Runs sibling engine $1 with the remaining arguments when it is usable.
+try_sibling() {
+  sibling=$1
+  shift
+  # Lost the executable bit in transit (zip extraction, some copiers).
+  if [ -f "$sibling" ] && { [ -x "$sibling" ] || chmod +x "$sibling" 2>/dev/null; }; then
+    if [ -n "$probing" ] || [ -z "$version" ] || { probe_ok "$sibling" && [ "$probe_version" = "$version" ]; }; then
+      run_engine "$sibling" "$@"
+    fi
+    echo "impeccable: skipping $sibling: it reports engine ${probe_version:-unknown} but this skill pins $version; delete it to stop this warning" >&2
   fi
-  echo "impeccable: skipping $bin: it reports engine ${probe_version:-unknown} but this skill pins $version; delete it to stop this warning" >&2
+}
+try_sibling "$bin" "$@"
+# Windows on ARM runs x64 binaries, and offline bundles ship only that one.
+if [ "$os" = windows ] && [ "$arch" = arm64 ]; then
+  try_sibling "$dir/bin/windows-x64/impeccable.exe" "$@"
 fi
 # On Windows (an MSYS/Git Bash shell) the cached names carry .exe so this
 # launcher and impeccable.cmd share one cache.
