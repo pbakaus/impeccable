@@ -59,34 +59,29 @@ describe('workflow execution boundaries', () => {
     });
   });
 
-  // The unified release workflow can never publish without reviewer approval.
-  // human approval on the `release` environment, even if secrets are added later,
-  // and tools always come from main (verified on both dispatch and `vX.Y.Z` tag push).
+  // The unified release workflow can never publish without reviewer approval
+  // on the `release` environment, triggers ONLY via workflow_dispatch from
+  // `refs/heads/main` (never a pushed tag that could swap the workflow YAML),
+  // and derives bookkeeping directly inside `publish` from verified `main`.
   test('release.yml publishes and promotes only from the release-environment job, with main-only tools', () => {
     const release = workflows['release.yml'];
     expect(release.permissions).toEqual({ actions: 'read', contents: 'read' });
-    expect(Object.keys(release.on).sort()).toEqual(['push', 'workflow_dispatch']);
-    expect(release.on.push.tags).toEqual(['v[0-9]+.[0-9]+.[0-9]+']);
+    expect(Object.keys(release.on)).toEqual(['workflow_dispatch']);
     expect(release.on.workflow_dispatch.inputs.dry_run.default).toBe(true);
     expect(release.on.workflow_dispatch.inputs.beta_only.default).toBe(false);
     expect(release.on.workflow_dispatch.inputs.notify.default).toBe(true);
 
     const publish = release.jobs.publish;
     expect(publish.environment).toBe('release');
-    expect(publish.if).toContain("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')");
     expect(publish.if).toContain("github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main'");
+    expect(publish.if).not.toContain("github.event_name == 'push'");
     // Only the approval-gated job may write or mint OIDC tokens, and only these.
     expect(publish.permissions).toEqual({ actions: 'read', contents: 'write', 'id-token': 'write' });
     expect(JSON.stringify(publish.steps[0])).toContain('RELEASE_ENVIRONMENT_PROTECTED');
-    // REN-3447: Step 1 verifies real GitHub required_reviewers AND tag-on-main ancestry via API before checkout/OIDC.
+    expect(JSON.stringify(publish.steps[0])).toContain('core.autocrlf false');
     expect(JSON.stringify(publish.steps[0])).toContain('/environments/release');
     expect(JSON.stringify(publish.steps[0])).toContain('required_reviewers');
-    expect(JSON.stringify(publish.steps[0])).toContain('/compare/main...');
     expect(JSON.stringify(publish.steps[0])).toContain('refs/heads/main');
-
-    const tagMainGate = release.jobs.gates.steps.find((st) => st.name === 'Verify tag commit is on main');
-    expect(tagMainGate?.if).toBe("github.event_name == 'push'");
-    expect(tagMainGate?.run).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
 
     const releaseEnvGate = release.jobs.gates.steps.find((st) => String(st.run ?? '').includes('check-release-environment.mjs'));
     expect(releaseEnvGate).toBeDefined();
@@ -100,7 +95,25 @@ describe('workflow execution boundaries', () => {
       }
     }
     expect(release.jobs['publish-plan'].if).toContain('inputs.dry_run == false');
-    expect(release.jobs['publish-plan'].if).toContain("startsWith(github.ref, 'refs/tags/v')");
+    expect(release.jobs['publish-plan'].if).toContain("github.ref == 'refs/heads/main'");
+
+    // Every upload-artifact step inside publish must set overwrite: true so job reruns never collide.
+    const publishUploads = publish.steps.filter((st) => String(st.uses ?? '').startsWith('actions/upload-artifact@'));
+    expect(publishUploads.length).toBeGreaterThanOrEqual(2);
+    for (const up of publishUploads) {
+      expect(up.with?.overwrite, up.with?.name).toBe(true);
+    }
+
+    // Bookkeeping is never downloaded from an untrusted pre-approval artifact.
+    const publishDownloads = publish.steps.filter((st) => String(st.uses ?? '').startsWith('actions/download-artifact@'));
+    for (const dl of publishDownloads) {
+      expect(dl.with?.name).not.toBe('release-bookkeeping');
+    }
+
+    // Beta smoke check inspects the pinned release checkout, never the pre-bump tools checkout.
+    const smokeStep = publish.steps.find((st) => String(st.run ?? '').includes('release-publish-skill.mjs'));
+    expect(publish.steps.some((st) => String(st.run ?? '').includes('smoke --version "$VERSION" --root release-src'))).toBe(true);
+    expect(smokeStep).toBeDefined();
 
     // The 128-cell Loop & fallback matrix runs on the built Linux engine binary and gates publish + publish-plan.
     const matrixJob = release.jobs['loop-fallback-matrix'];
@@ -138,6 +151,7 @@ describe('workflow execution boundaries', () => {
     }
     const installStep = release.jobs['build-skill'].steps.find((st) => String(st.run ?? '').includes('bun install'));
     expect(installStep?.run).toContain('--frozen-lockfile');
+    expect(installStep?.run).toContain('--ignore-scripts');
 
     // Windows signing uses Azure Trusted Signing OIDC with timestamping and verifies publisher before layout/publish.
     const signingStep = publish.steps.find((st) => String(st.uses ?? '').startsWith('azure/artifact-signing-action@'));

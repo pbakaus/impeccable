@@ -29,7 +29,7 @@ import { createHash } from 'node:crypto';
 import { checkRecorded } from './release-publish-skill.mjs';
 import { CHECKSUM_COPY_RE, bunLockDiffOk, fetchEngineIntegrities } from './release-gates.mjs';
 import { ENGINE_TARGETS } from './fetch-engine.mjs';
-import { isAllowedBookkeepingPath, readGeneratedPaths } from './release-bump.mjs';
+import { BUMP_FILES, computeExpectedBumpFiles, isAllowedBookkeepingPath, readGeneratedPaths } from './release-bump.mjs';
 import { formatChangelogDate, insertChangelogEntry, parseReleaseNotes } from './release-changelog.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,7 +111,7 @@ function isAuthenticatedReleaseBotCommit(commit) {
  * trusted main checkout and reuses an already-verified release-bot commit on
  * rerun (even if a follow-up checksum commit already sits on top of it).
  */
-export async function bookkeepingToReleaseBranch(api, { branch, baseSha, version, manifest, generated, log = console.log }) {
+export async function bookkeepingToReleaseBranch(api, { branch, baseSha, version, manifest, generated, baseTexts, log = console.log }) {
   if (!/^release\/[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..')) {
     throw new Error(`refusing to write bookkeeping to ${branch}: only a release/… branch, never main`);
   }
@@ -121,13 +121,45 @@ export async function bookkeepingToReleaseBranch(api, { branch, baseSha, version
     throw new Error(`bookkeeping manifest does not match version ${version} at ${baseSha}`);
   }
   if (!Array.isArray(generated) || !generated.length) throw new Error('bookkeeping requires trusted GENERATED_PATHS');
+  const seenPaths = new Set();
+  const manifestByPath = new Map();
   for (const entry of manifest.entries) {
     if (!entry || typeof entry.path !== 'string' || !isAllowedBookkeepingPath(entry.path, generated)) {
       throw new Error(`refusing disallowed bookkeeping path: ${entry?.path}`);
     }
+    if (seenPaths.has(entry.path)) throw new Error(`duplicate bookkeeping path: ${entry.path}`);
+    seenPaths.add(entry.path);
+    manifestByPath.set(entry.path, entry);
     if (!entry.deleted) {
       if (!['100644', '100755'].includes(entry.mode)) throw new Error(`invalid file mode ${entry.mode} for ${entry.path}`);
       if (typeof entry.contentBase64 !== 'string') throw new Error(`missing contentBase64 for ${entry.path}`);
+    }
+  }
+
+  // Independently derive expected contents for every BUMP_FILES entry from
+  // baseSha and refuse any byte-level deviation (e.g. altered package.json scripts).
+  const resolvedBaseTexts = baseTexts ?? Object.fromEntries(
+    (await Promise.all(BUMP_FILES.map(async (f) => {
+      const doc = await fileAt(api, IMPECCABLE, f, baseSha);
+      return doc ? [f, doc.text] : null;
+    }))).filter(Boolean),
+  );
+  const bumpSet = new Set(BUMP_FILES);
+  const expectedBump = computeExpectedBumpFiles(resolvedBaseTexts, version);
+  for (const entry of manifest.entries) {
+    if (!bumpSet.has(entry.path)) continue;
+    if (entry.deleted) throw new Error(`refusing bookkeeping manifest: cannot delete ${entry.path}`);
+    if (!Object.hasOwn(expectedBump, entry.path)) {
+      throw new Error(`refusing bookkeeping manifest: unexpected bump file ${entry.path} absent at ${baseSha.slice(0, 7)}`);
+    }
+    const actual = Buffer.from(entry.contentBase64, 'base64').toString('utf8');
+    if (actual !== expectedBump[entry.path]) {
+      throw new Error(`refusing bookkeeping manifest: ${entry.path} differs from deterministic version-only bump`);
+    }
+  }
+  for (const [file, want] of Object.entries(expectedBump)) {
+    if (want !== resolvedBaseTexts[file] && !manifestByPath.has(file)) {
+      throw new Error(`refusing bookkeeping manifest: missing required version bump for ${file}`);
     }
   }
 
@@ -150,37 +182,41 @@ export async function bookkeepingToReleaseBranch(api, { branch, baseSha, version
   };
 
   let existingBranchSha = null;
+  let branchDeletedAfterMerge = false;
   try {
     const ref = await api('GET', `${base}/git/ref/heads/${branch}`);
     existingBranchSha = ref.object.sha;
   } catch (e) {
     if (e.status !== 404) throw e;
+    // Rerun after promotion already merged and deleted the release branch: fall back to skill-vX.Y.Z tag commit.
+    try {
+      const tagged = await api('GET', `${base}/commits/refs/tags/skill-v${version}`);
+      if (tagged?.sha) {
+        existingBranchSha = tagged.sha;
+        branchDeletedAfterMerge = true;
+      }
+    } catch (tagErr) {
+      if (tagErr.status !== 404) throw tagErr;
+    }
   }
 
   const expectedTreeSha = await buildTree();
   if (existingBranchSha && existingBranchSha !== baseSha) {
-    const head = await api('GET', `${base}/commits/${existingBranchSha}`);
-    const parents = (head.parents ?? []).map((p) => p.sha);
-    if (parents.length === 1 && parents[0] === baseSha) {
-      if (!isAuthenticatedReleaseBotCommit(head) || head.commit?.tree?.sha !== expectedTreeSha) {
-        throw new Error(`refusing to reuse ${branch}: head ${existingBranchSha.slice(0, 7)} is not the verified bookkeeping commit on ${baseSha.slice(0, 7)}`);
+    // Walk up at most 2 authenticated impeccable-release[bot] commits (e.g. checksums, legacy publishConfig drop)
+    // to locate the verified bookkeeping commit directly on baseSha.
+    let cursorSha = existingBranchSha;
+    for (let depth = 0; depth <= 2; depth++) {
+      const cur = await api('GET', `${base}/commits/${cursorSha}`);
+      const parents = (cur.parents ?? []).map((p) => p.sha);
+      if (parents.length !== 1 || !isAuthenticatedReleaseBotCommit(cur)) break;
+      if (parents[0] === baseSha) {
+        if (cur.commit?.tree?.sha === expectedTreeSha) {
+          log(`✓ ${branch} already carries verified ${version} bookkeeping commit (${cursorSha.slice(0, 7)})${branchDeletedAfterMerge ? ' (via merged tag)' : ''}`);
+          return { changed: false, sha: cursorSha, files: manifest.entries.length };
+        }
+        break;
       }
-      log(`✓ ${branch} already carries verified ${version} bookkeeping commit (${existingBranchSha.slice(0, 7)})`);
-      return { changed: false, sha: existingBranchSha, files: manifest.entries.length };
-    }
-    // Rerun after checksumsToReleaseBranch already landed one commit on top of the bookkeeping commit.
-    if (parents.length === 1 && isAuthenticatedReleaseBotCommit(head)) {
-      const parentCommit = await api('GET', `${base}/commits/${parents[0]}`);
-      const grandParents = (parentCommit.parents ?? []).map((p) => p.sha);
-      if (
-        grandParents.length === 1
-        && grandParents[0] === baseSha
-        && isAuthenticatedReleaseBotCommit(parentCommit)
-        && parentCommit.commit?.tree?.sha === expectedTreeSha
-      ) {
-        log(`✓ ${branch} already carries verified ${version} bookkeeping commit (${parents[0].slice(0, 7)}) beneath checksums (${existingBranchSha.slice(0, 7)})`);
-        return { changed: false, sha: parents[0], files: manifest.entries.length };
-      }
+      cursorSha = parents[0];
     }
     throw new Error(`refusing to write bookkeeping: ${branch} moved past ${baseSha.slice(0, 7)} with unexpected lineage`);
   }
@@ -215,8 +251,16 @@ export async function checksumsToReleaseBranch(api, { branch, text, expectedBase
   const engine = checkRecorded(text);
   const wantBlobSha = blobSha(text);
   const base = `/repos/${IMPECCABLE}`;
-  const ref = await api('GET', `${base}/git/ref/heads/${branch}`);
-  const branchSha = ref.object.sha;
+  let branchSha;
+  try {
+    const ref = await api('GET', `${base}/git/ref/heads/${branch}`);
+    branchSha = ref.object.sha;
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    // Rerun after promotion already merged and deleted the release branch: resolve skill-v<engine> tag.
+    const tagged = await api('GET', `${base}/commits/refs/tags/skill-v${engine}`);
+    branchSha = tagged.sha;
+  }
   const sourceSha = expectedBase || branchSha;
   const sourceCommit = await api('GET', `${base}/git/commits/${sourceSha}`);
   const sourceTreeSha = sourceCommit.tree.sha;
@@ -251,31 +295,57 @@ export async function checksumsToReleaseBranch(api, { branch, text, expectedBase
     return entries;
   };
   if (expectedBase && branchSha !== expectedBase) {
-    // Only reuse an already-created single-parent checksum commit whose tree
-    // matches the exact tree derived from the verified base commit and was
-    // authored by the impeccable-release GitHub App with a verified signature.
+    // Only reuse an already-created authenticated impeccable-release[bot] checksum
+    // commit on expectedBase (or a legacy 1-commit publishConfig-drop child on top
+    // of that checksum commit, returning the checksum commit SHA).
     const head = await api('GET', `${base}/commits/${branchSha}`);
-    const parents = (head.parents ?? []).map((p) => p.sha);
-    if (parents.length !== 1 || parents[0] !== expectedBase) {
-      throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected lineage`);
-    }
-    const verified = head.commit?.verification?.verified === true;
-    const appAuthor = head.author?.login === 'impeccable-release[bot]';
-    const appCommitter = head.committer?.login === 'web-flow' || head.committer?.login === 'impeccable-release[bot]';
-    if (!verified || !appAuthor || !appCommitter) {
-      throw new Error(`refusing to commit/tag: ${branch} head ${branchSha.slice(0, 7)} is not an authenticated impeccable-release[bot] commit`);
-    }
+    const headParents = (head.parents ?? []).map((p) => p.sha);
     let expectedTreeSha = sourceTreeSha;
     const entries = await buildTreeEntries();
     if (entries.length) {
       const built = await api('POST', `${base}/git/trees`, { base_tree: sourceTreeSha, tree: entries });
       expectedTreeSha = built.sha;
     }
-    if (head.commit?.tree?.sha !== expectedTreeSha) {
-      throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected changes`);
+    let checksumCommitSha = null;
+    if (headParents.length === 1 && headParents[0] === expectedBase) {
+      if (!isAuthenticatedReleaseBotCommit(head)) {
+        throw new Error(`refusing to commit/tag: ${branch} head ${branchSha.slice(0, 7)} is not an authenticated impeccable-release[bot] commit`);
+      }
+      if (head.commit?.tree?.sha !== expectedTreeSha) {
+        throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected changes`);
+      }
+      checksumCommitSha = branchSha;
+    } else if (headParents.length === 1 && isAuthenticatedReleaseBotCommit(head)) {
+      const parentSha = headParents[0];
+      const parentCommit = await api('GET', `${base}/commits/${parentSha}`);
+      const grandParents = (parentCommit.parents ?? []).map((p) => p.sha);
+      if (
+        grandParents.length === 1
+        && grandParents[0] === expectedBase
+        && isAuthenticatedReleaseBotCommit(parentCommit)
+        && parentCommit.commit?.tree?.sha === expectedTreeSha
+      ) {
+        const diff = await api('GET', `${base}/compare/${parentSha}...${branchSha}`);
+        const files = (diff.files ?? []).map((f) => f.filename);
+        if (files.length === 1 && files[0] === 'package.json') {
+          const [beforePkg, afterPkg] = await Promise.all([
+            fileAt(api, IMPECCABLE, 'package.json', parentSha),
+            fileAt(api, IMPECCABLE, 'package.json', branchSha),
+          ]);
+          const a = beforePkg && JSON.parse(beforePkg.text);
+          const b = afterPkg && JSON.parse(afterPkg.text);
+          if (a && b && !Object.hasOwn(b, 'publishConfig')) {
+            delete a.publishConfig;
+            if (JSON.stringify(a) === JSON.stringify(b)) checksumCommitSha = parentSha;
+          }
+        }
+      }
     }
-    log(`✓ ${branch} already carries verified engine ${engine} checksums across all ${copies.length} copies${lockfile || integrities ? ' and bun.lock' : ''} (${branchSha.slice(0, 7)})`);
-    return { changed: false, sha: branchSha, updated: 0, total: copies.length };
+    if (!checksumCommitSha) {
+      throw new Error(`refusing to commit/tag: ${branch} moved past the verified base commit with unexpected lineage`);
+    }
+    log(`✓ ${branch} already carries verified engine ${engine} checksums across all ${copies.length} copies${lockfile || integrities ? ' and bun.lock' : ''} (${checksumCommitSha.slice(0, 7)})`);
+    return { changed: false, sha: checksumCommitSha, updated: 0, total: copies.length };
   }
   if (!stale.length && !lockStale) {
     log(`✓ ${branch} already carries engine ${engine} checksums across all ${copies.length} copies${lockfile || integrities ? ' and bun.lock' : ''} (${branchSha.slice(0, 7)})`);
@@ -403,14 +473,33 @@ export async function movePointer(api, {
       base: 'main',
       body: `${ticket ? `${ticket}: ` : ''}Moves the ${channel} pointer to ${version} (universal.zip sha256 ${sha256})${changelogNeedsUpdate ? ` and adds the v${version} changelog entry` : ''}. Opened by impeccable's release workflow ${what}; the site build re-verifies the signed bundle. Merged by the workflow when the diff is only ${expectedList} and every check passed.`,
     });
-    const files = await api('GET', `/repos/${SITE}/pulls/${pr.number}/files?per_page=100`);
-    const allowedDiff = files.length === expectedFiles.size
-      && files.every((f) => expectedFiles.has(f.filename) && !f.previous_filename);
-    if (!allowedDiff) {
-      throw new NeedsPerson(`impeccable-site#${pr.number} changes more than ${expectedList}: ${files.map((f) => f.filename).join(', ')}`);
-    }
+    // Capture the PR's immutable head SHA FIRST, validate the exact diff and
+    // file contents at that SHA (never a mutable /pulls/{n}/files list), wait
+    // for checks on that SHA, and confirm the PR still names it before merging.
     let current = await api('GET', `/repos/${SITE}/pulls/${pr.number}`);
     let head = current.head.sha;
+    const baseSha = current.base?.sha || object.sha;
+    const diff = await api('GET', `/repos/${SITE}/compare/${baseSha}...${head}`);
+    const files = Array.isArray(diff?.files) ? diff.files : null;
+    const allowedDiff = Boolean(files)
+      && files.length === expectedFiles.size
+      && files.length < 300
+      && files.every((f) => expectedFiles.has(f.filename) && !f.previous_filename);
+    if (!allowedDiff) {
+      throw new NeedsPerson(`impeccable-site#${pr.number} changes more than ${expectedList}: ${(files ?? []).map((f) => f.filename).join(', ')}`);
+    }
+    if (pointerNeedsUpdate) {
+      const atHead = await fileAt(api, SITE, file, head);
+      if (atHead?.text !== body) {
+        throw new NeedsPerson(`impeccable-site#${pr.number} ${file} at ${head.slice(0, 7)} does not match expected pointer JSON`);
+      }
+    }
+    if (changelogNeedsUpdate) {
+      const clAtHead = await fileAt(api, SITE, CHANGELOG_FILE, head);
+      if (clAtHead?.text !== nextChangelogText) {
+        throw new NeedsPerson(`impeccable-site#${pr.number} ${CHANGELOG_FILE} at ${head.slice(0, 7)} does not match expected changelog entry`);
+      }
+    }
     let retriedChecks = null;
     const state = await until(`impeccable-site#${pr.number}'s checks`, async () => {
       const { check_runs: runs } = await api('GET', `/repos/${SITE}/commits/${head}/check-runs?per_page=100`);
@@ -438,6 +527,10 @@ export async function movePointer(api, {
       return bad.length ? `checks failed: ${bad.map((r) => `${r.name} (${r.conclusion})`).join(', ')}` : 'success';
     }, opts(45));
     if (state !== 'success') throw new NeedsPerson(`impeccable-site#${pr.number}: ${state}`);
+    const beforeMerge = await api('GET', `/repos/${SITE}/pulls/${pr.number}`);
+    if (beforeMerge.head.sha !== head) {
+      throw new NeedsPerson(`impeccable-site#${pr.number} moved from ${head.slice(0, 7)} to ${beforeMerge.head.sha.slice(0, 7)} after diff validation`);
+    }
     await mergeOrEnqueue(api, SITE, current, { log, sleep, now, minutes });
   } else {
     log(`✓ impeccable-site main already points ${channel} at ${version}${parsedNotes ? ' with changelog entry' : ''}`);

@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 /**
- * Deterministic single-version release bumper & bookkeeping exporter (REN-5054).
+ * Deterministic single-version release bumper & bookkeeping exporter.
  *
  * Updates the exact tracked version files for an Impeccable release (`4.14.0+`)
- * and exports the verified bookkeeping diff (the version files, Cargo.lock, and
- * GENERATED_PATHS) as a self-contained JSON manifest so the approved `publish`
- * job can commit it atomically to `release/skill-X.Y.Z` without trusting any
- * other path.
+ * purely and deterministically (zero network or Cargo cache required), and
+ * exports the verified bookkeeping diff (the version files, Cargo.lock, and
+ * GENERATED_PATHS) as a JSON manifest.
  *
  *   node scripts/release-bump.mjs bump --version X.Y.Z [--cargo-lock] [--root <dir>]
  *   node scripts/release-bump.mjs export-bookkeeping --version X.Y.Z --out <file> [--root <dir>]
@@ -31,10 +30,11 @@ export const BUMP_FILES = [
 
 const BUMP_FILE_SET = new Set(BUMP_FILES);
 
-/** Read GENERATED_PATHS from .github/workflows/sync-generated-output.yml. */
+/** Read GENERATED_PATHS from .github/workflows/sync-generated-output.yml (CRLF-safe). */
 export function readGeneratedPaths(root) {
-  const text = fs.readFileSync(path.join(root, '.github/workflows/sync-generated-output.yml'), 'utf8');
-  const m = text.match(/GENERATED_PATHS:\s*>-\n((?:\s{4,}\S.*\n)+)/);
+  const raw = fs.readFileSync(path.join(root, '.github/workflows/sync-generated-output.yml'), 'utf8');
+  const text = raw.replace(/\r\n?/g, '\n');
+  const m = text.match(/GENERATED_PATHS:\s*>-\n((?:\s{4,}\S.*\n?)+)/);
   if (!m) throw new Error('could not read GENERATED_PATHS from sync-generated-output.yml');
   return m[1].split('\n').map((l) => l.trim()).filter(Boolean);
 }
@@ -44,6 +44,17 @@ export function isAllowedBookkeepingPath(file, generated) {
   if (!file || file.includes('..') || path.isAbsolute(file) || file.includes('\\')) return false;
   if (BUMP_FILE_SET.has(file)) return true;
   return generated.some((g) => file === g || file.startsWith(`${g}/`));
+}
+
+/** Read `[workspace.package].version` from Cargo.toml. */
+export function readCargoWorkspaceVersion(toml) {
+  const normalized = toml.replace(/\r\n?/g, '\n');
+  const sectionRe = /(^\[workspace\.package\]\n[\s\S]*?)(?=^\[|(?![\s\S]))/m;
+  const match = normalized.match(sectionRe);
+  if (!match) throw new Error('Cargo.toml has no [workspace.package] section');
+  const vm = match[1].match(/^version\s*=\s*"([^"]+)"/m);
+  if (!vm) throw new Error('Cargo.toml [workspace.package] has no version field');
+  return vm[1];
 }
 
 /** Rewrite only the `[workspace.package]` version field in Cargo.toml. */
@@ -59,32 +70,43 @@ export function bumpCargoToml(toml, version) {
 }
 
 /**
- * Bump all single-version release files in `root` to `version`.
- * Optionally refreshes `Cargo.lock` offline (`cargo update -w --offline`) and
- * verifies `--locked` metadata passes.
+ * Pure deterministic Cargo.lock workspace version updater (zero network or
+ * Cargo registry cache required). Updates ONLY `[[package]]` entries that have
+ * no `source = ` field (workspace crates) whose version equals `oldVersion`.
  */
-export function bumpVersions(root, version, { cargoLock = false, cargo = 'cargo' } = {}) {
+export function bumpCargoLock(lockText, oldVersion, newVersion) {
+  if (!VERSION_RE.test(oldVersion ?? '')) throw new Error(`invalid old Cargo.lock version: ${oldVersion}`);
+  if (!VERSION_RE.test(newVersion ?? '')) throw new Error(`invalid new Cargo.lock version: ${newVersion}`);
+  const eol = lockText.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = lockText.replace(/\r\n/g, '\n');
+  const marker = '\n[[package]]\n';
+  const parts = normalized.split(marker);
+  if (parts.length < 2) throw new Error('Cargo.lock has no [[package]] entries');
+
+  let updatedCount = 0;
+  for (let i = 1; i < parts.length; i++) {
+    const block = parts[i];
+    // External registry/git crates always declare a `source = ...` field;
+    // workspace crates never do.
+    if (/^source\s*=/m.test(block)) continue;
+    const versionRe = /^(version\s*=\s*")([^"]+)(")/m;
+    const m = block.match(versionRe);
+    if (m && m[2] === oldVersion) {
+      parts[i] = block.replace(versionRe, `$1${newVersion}$3`);
+      updatedCount += 1;
+    }
+  }
+  if (updatedCount === 0) {
+    throw new Error(`Cargo.lock had no workspace [[package]] entries at version ${oldVersion}`);
+  }
+  const joined = parts.join(marker);
+  return eol === '\r\n' ? joined.replace(/\n/g, '\r\n') : joined;
+}
+
+/** Deterministic version-only update for package.json. */
+export function bumpPackageJson(text, version) {
   if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
-  const updated = [];
-
-  fs.writeFileSync(path.join(root, 'ENGINE_VERSION'), `${version}\n`);
-  updated.push('ENGINE_VERSION');
-
-  const skillVerPath = path.join(root, 'skill/scripts/VERSION');
-  if (fs.existsSync(skillVerPath)) {
-    fs.writeFileSync(skillVerPath, `${version}\n`);
-    updated.push('skill/scripts/VERSION');
-  }
-
-  const cargoTomlPath = path.join(root, 'Cargo.toml');
-  if (fs.existsSync(cargoTomlPath)) {
-    const nextToml = bumpCargoToml(fs.readFileSync(cargoTomlPath, 'utf8'), version);
-    fs.writeFileSync(cargoTomlPath, nextToml);
-    updated.push('Cargo.toml');
-  }
-
-  const pkgPath = path.join(root, 'package.json');
-  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  const pkg = JSON.parse(text);
   pkg.version = version;
   if (pkg.optionalDependencies && typeof pkg.optionalDependencies === 'object') {
     for (const name of Object.keys(pkg.optionalDependencies)) {
@@ -92,30 +114,84 @@ export function bumpVersions(root, version, { cargoLock = false, cargo = 'cargo'
     }
   }
   if (pkg.publishConfig?.tag === 'beta') delete pkg.publishConfig;
-  fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
-  updated.push('package.json');
+  return `${JSON.stringify(pkg, null, 2)}\n`;
+}
 
-  const pluginPath = path.join(root, '.claude-plugin/plugin.json');
-  const plugin = JSON.parse(fs.readFileSync(pluginPath, 'utf8'));
+/** Deterministic version-only update for .claude-plugin/plugin.json. */
+export function bumpPluginJson(text, version) {
+  if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
+  const plugin = JSON.parse(text);
   plugin.version = version;
-  fs.writeFileSync(pluginPath, `${JSON.stringify(plugin, null, 2)}\n`);
-  updated.push('.claude-plugin/plugin.json');
+  return `${JSON.stringify(plugin, null, 2)}\n`;
+}
 
-  const marketplacePath = path.join(root, '.claude-plugin/marketplace.json');
-  const marketplace = JSON.parse(fs.readFileSync(marketplacePath, 'utf8'));
+/** Deterministic version-only update for .claude-plugin/marketplace.json. */
+export function bumpMarketplaceJson(text, version) {
+  if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
+  const marketplace = JSON.parse(text);
   if (!Array.isArray(marketplace.plugins) || !marketplace.plugins[0]) {
     throw new Error('.claude-plugin/marketplace.json has no plugins[0] entry');
   }
   marketplace.plugins[0].version = version;
-  fs.writeFileSync(marketplacePath, `${JSON.stringify(marketplace, null, 2)}\n`);
-  updated.push('.claude-plugin/marketplace.json');
+  return `${JSON.stringify(marketplace, null, 2)}\n`;
+}
 
-  if (cargoLock && fs.existsSync(cargoTomlPath)) {
-    execFileSync(cargo, ['update', '-w', '--offline'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
-    execFileSync(cargo, ['metadata', '--locked', '--format-version', '1'], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
-    updated.push('Cargo.lock');
+/**
+ * Compute the exact expected post-bump contents for every BUMP_FILES entry
+ * present in `baseTexts` (read from the trusted base commit). Used both to
+ * bump cleanly and to independently verify bookkeeping manifests before any
+ * App-authored commit.
+ */
+export function computeExpectedBumpFiles(baseTexts, version) {
+  if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
+  const out = {};
+  if (typeof baseTexts.ENGINE_VERSION === 'string') {
+    out.ENGINE_VERSION = `${version}\n`;
   }
+  if (typeof baseTexts['skill/scripts/VERSION'] === 'string') {
+    out['skill/scripts/VERSION'] = `${version}\n`;
+  }
+  let oldCargoVersion = null;
+  if (typeof baseTexts['Cargo.toml'] === 'string') {
+    oldCargoVersion = readCargoWorkspaceVersion(baseTexts['Cargo.toml']);
+    out['Cargo.toml'] = bumpCargoToml(baseTexts['Cargo.toml'], version);
+  }
+  if (typeof baseTexts['Cargo.lock'] === 'string') {
+    const oldVer = oldCargoVersion ?? baseTexts.ENGINE_VERSION?.trim();
+    out['Cargo.lock'] = bumpCargoLock(baseTexts['Cargo.lock'], oldVer, version);
+  }
+  if (typeof baseTexts['package.json'] === 'string') {
+    out['package.json'] = bumpPackageJson(baseTexts['package.json'], version);
+  }
+  if (typeof baseTexts['.claude-plugin/plugin.json'] === 'string') {
+    out['.claude-plugin/plugin.json'] = bumpPluginJson(baseTexts['.claude-plugin/plugin.json'], version);
+  }
+  if (typeof baseTexts['.claude-plugin/marketplace.json'] === 'string') {
+    out['.claude-plugin/marketplace.json'] = bumpMarketplaceJson(baseTexts['.claude-plugin/marketplace.json'], version);
+  }
+  return out;
+}
 
+/**
+ * Bump all single-version release files in `root` to `version`.
+ * Updates `Cargo.lock` purely (no Cargo cache or network needed) when
+ * `cargoLock` is true (or whenever `Cargo.lock` exists and `cargoLock !== false`).
+ */
+export function bumpVersions(root, version, { cargoLock = false } = {}) {
+  if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
+  const baseTexts = {};
+  for (const file of BUMP_FILES) {
+    if (file === 'Cargo.lock' && !cargoLock) continue;
+    const abs = path.join(root, file);
+    if (fs.existsSync(abs)) baseTexts[file] = fs.readFileSync(abs, 'utf8');
+  }
+  const expected = computeExpectedBumpFiles(baseTexts, version);
+  const updated = [];
+  for (const file of BUMP_FILES) {
+    if (!Object.hasOwn(expected, file)) continue;
+    fs.writeFileSync(path.join(root, file), expected[file]);
+    updated.push(file);
+  }
   return updated;
 }
 
@@ -123,25 +199,43 @@ function git(root, args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
+/** Collect `100755` paths and executable `skill/scripts/*` basenames from git HEAD. */
+function readExecutableHints(root) {
+  const execPaths = new Set();
+  const execScriptNames = new Set();
+  const out = git(root, ['ls-tree', '-r', 'HEAD']);
+  for (const line of out.split(/\r?\n/)) {
+    if (!line.startsWith('100755 ')) continue;
+    const tab = line.indexOf('\t');
+    if (tab === -1) continue;
+    const p = line.slice(tab + 1);
+    execPaths.add(p);
+    if (p.startsWith('skill/scripts/')) execScriptNames.add(p.slice('skill/scripts/'.length));
+  }
+  return { execPaths, execScriptNames };
+}
+
 /**
  * Collect every modified, added, or deleted file in `root` relative to HEAD,
  * asserting every path is an allowed bookkeeping file (version bump files,
  * Cargo.lock, or GENERATED_PATHS). Fails closed on any unexpected path or symlink.
+ * Preserves POSIX `100755` executable modes even when run on Windows.
  */
 export function exportBookkeeping(root, { version, generated = readGeneratedPaths(root) } = {}) {
   if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
   const baseSha = git(root, ['rev-parse', 'HEAD']).trim();
+  const { execPaths, execScriptNames } = readExecutableHints(root);
   const statusOut = git(root, ['status', '--porcelain=v1', '-z', '-uall']);
   const tokens = statusOut.split('\0').filter((t) => t.length > 0);
   const paths = new Set();
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     const code = token.slice(0, 2);
-    const file = token.slice(3);
+    const file = token.slice(3).replace(/\\/g, '/');
     paths.add(file);
     if (code.includes('R') || code.includes('C')) {
       i += 1; // skip original path token
-      if (tokens[i]) paths.add(tokens[i]);
+      if (tokens[i]) paths.add(tokens[i].replace(/\\/g, '/'));
     }
   }
   const sorted = [...paths].sort();
@@ -161,7 +255,10 @@ export function exportBookkeeping(root, { version, generated = readGeneratedPath
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(`refusing non-regular file in bookkeeping manifest: ${file}`);
     }
-    const mode = (stat.mode & 0o111) !== 0 ? '100755' : '100644';
+    const isExecHint = execPaths.has(file) || [...execScriptNames].some((name) => file.endsWith(`/scripts/${name}`));
+    const mode = process.platform === 'win32'
+      ? (isExecHint ? '100755' : '100644')
+      : ((stat.mode & 0o111) !== 0 ? '100755' : '100644');
     entries.push({
       path: file,
       mode,

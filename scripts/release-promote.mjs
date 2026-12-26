@@ -55,7 +55,7 @@ import { releaseToken } from './lib/app-token.mjs';
 import { checkReleaseEnvironment } from './check-release-environment.mjs';
 import { checkProRules, resolveCliBase } from './check-pro-rules.mjs';
 import { bunLockDiffOk } from './release-gates.mjs';
-import { BUMP_FILES } from './release-bump.mjs';
+import { BUMP_FILES, readGeneratedPaths } from './release-bump.mjs';
 
 export { bunLockDiffOk };
 
@@ -64,12 +64,9 @@ const CHECKSUMS = 'skill/scripts/engine-checksums.txt';
 const BUMP_SET = new Set(BUMP_FILES);
 export const defaultBranch = (version) => `release/skill-${version}`;
 
-/** GENERATED_PATHS from sync-generated-output.yml: the copies the sync commits. */
+/** GENERATED_PATHS from sync-generated-output.yml: the copies the sync commits (CRLF-safe). */
 export function generatedPaths(root) {
-  const text = fs.readFileSync(path.join(root, '.github/workflows/sync-generated-output.yml'), 'utf8');
-  const m = text.match(/GENERATED_PATHS:\s*>-\n((?:\s{4,}\S.*\n)+)/);
-  if (!m) throw new Error('could not read GENERATED_PATHS from sync-generated-output.yml');
-  return m[1].split('\n').map((l) => l.trim()).filter(Boolean);
+  return readGeneratedPaths(root);
 }
 
 /** Whether `file` is bookkeeping the branch may gain after the tag (or from baseSha in auto-bump mode). */

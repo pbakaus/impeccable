@@ -190,12 +190,15 @@ describe('release publish-skill steps', () => {
       if (url.includes('/api/version')) return { ok: true, status: 200, json: async () => ({ skills: '4.13.21', beta: siteBeta }) };
       throw new Error(`unexpected ${url}`);
     };
+    let seenRoot = null;
     const ok = await betaSmokeCheck('4.14.0', {
+      root: '/tmp/release-src',
       fetchImpl: makeFetch(),
       trustedKeys: keys,
-      checkPro: async () => ({ ok: true, message: 'Pro rules ready' }),
+      checkPro: async (_v, r) => { seenRoot = r; return { ok: true, message: 'Pro rules ready' }; },
       log: () => {},
     });
+    assert.equal(seenRoot, '/tmp/release-src');
     assert.equal(ok.sha256, sig.sha256);
     assert.equal(ok.keyId, 'test-only');
 

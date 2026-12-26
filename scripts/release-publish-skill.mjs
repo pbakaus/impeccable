@@ -240,9 +240,10 @@ export async function betaSmokeCheck(version, {
   repo = 'pbakaus/impeccable',
   registry = NPM_REGISTRY,
   siteUrl = 'https://impeccable.style/api/version',
+  root,
   fetchImpl = fetch,
   trustedKeys = readTrustedKeys(),
-  checkPro = (v) => checkProRules({ version: v, base: resolveCliBase(process.env) }),
+  checkPro = (v, r) => checkProRules({ version: v, ...(r ? { root: r } : {}), base: resolveCliBase(process.env) }),
   allowLatest = false,
   timeoutMs = 30_000,
   log = console.log,
@@ -284,7 +285,7 @@ export async function betaSmokeCheck(version, {
   }
   log(`✓ beta smoke: ${siteUrl} serves beta ${siteDoc.beta}`);
 
-  const pro = await checkPro(version);
+  const pro = await checkPro(version, root);
   if (!pro?.ok) throw new Error(`beta smoke: ${pro?.message || `Pro rules for ${version} not ready`}`);
   log(`✓ beta smoke: ${pro.message}`);
   return { version, sha256: sig.sha256, keyId, npm: npmTags, site: siteDoc };
@@ -332,7 +333,11 @@ async function main(argv) {
     console.log(`✓ npm beta tag is ${beta} (latest is ${latest})`);
   } else if (command === 'smoke') {
     const version = need('--version');
-    await betaSmokeCheck(version, { allowLatest: rest.includes('--allow-latest') });
+    const rootArg = value('--root');
+    await betaSmokeCheck(version, {
+      ...(rootArg ? { root: path.resolve(rootArg) } : {}),
+      allowLatest: rest.includes('--allow-latest'),
+    });
   } else {
     throw new Error('usage: release-publish-skill.mjs <patch|sign|verify|npm-published|wait-beta|smoke> …');
   }

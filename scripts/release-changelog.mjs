@@ -38,7 +38,26 @@ export function escapeHtml(text) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replace(/'/g, '&#39;')
+    .replace(/\{/g, '&#123;')
+    .replace(/\}/g, '&#125;');
+}
+
+/** Decode HTML numeric character references so obfuscated IDs cannot slip past filters. */
+function decodeNumericEntities(text) {
+  return String(text)
+    .replace(/&#(\d+);?/g, (_, n) => {
+      const code = Number.parseInt(n, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);?/gi, (_, h) => {
+      const code = Number.parseInt(h, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    });
+}
+
+function hasInternalId(text) {
+  return INTERNAL_ID_RE.test(text) || INTERNAL_ID_RE.test(decodeNumericEntities(text));
 }
 
 /** Reject raw HTML tags outside inline backtick code spans. */
@@ -141,11 +160,11 @@ export function parseReleaseNotes(markdown) {
   if (!items.length) throw new Error('release notes must include at least one "- **Headline.** Details" bullet');
 
   assertNoRawHtml(lead, 'lead');
-  if (INTERNAL_ID_RE.test(lead)) throw new Error('release notes lead must not contain internal ticket IDs (REN-*)');
+  if (hasInternalId(lead)) throw new Error('release notes lead must not contain internal ticket IDs (REN-*)');
   for (let i = 0; i < items.length; i++) {
     assertNoRawHtml(items[i].title, `bullet ${i + 1} title`);
     assertNoRawHtml(items[i].body, `bullet ${i + 1} body`);
-    if (INTERNAL_ID_RE.test(items[i].title) || INTERNAL_ID_RE.test(items[i].body)) {
+    if (hasInternalId(items[i].title) || hasInternalId(items[i].body)) {
       throw new Error(`release notes bullet ${i + 1} must not contain internal ticket IDs (REN-*)`);
     }
     if (!items[i].body) throw new Error(`release notes bullet ${i + 1} ("${items[i].title}") needs body text after the bold headline`);

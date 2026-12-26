@@ -361,7 +361,7 @@ describe('stable pointer', () => {
       const c = route.match(/\/contents\/([^?]+)(?:\?ref=(.+))?$/);
       if (c && method === 'GET') {
         const ref = decodeURIComponent(c[2]);
-        const text = ref === 'main' ? files[c[1]] : branches[ref]?.[c[1]];
+        const text = ref === 'main' ? files[c[1]] : (ref === 'p' ? Object.values(branches).at(-1)?.[c[1]] : branches[ref]?.[c[1]]);
         if (text === undefined) { const e = new Error('404'); e.status = 404; throw e; }
         return { content: Buffer.from(text).toString('base64'), sha: 'x' };
       }
@@ -369,9 +369,9 @@ describe('stable pointer', () => {
       if (route.endsWith('/git/ref/heads/main')) return { object: { sha: 'm' } };
       if (route.endsWith('/git/refs')) { branches[body.ref.replace('refs/heads/', '')] = {}; return {}; }
       if (route.includes('/pulls?')) return [];
-      if (method === 'POST' && route.endsWith('/pulls')) return { number: 5, head: { sha: 'p' } , branch: body.head, title: body.title };
-      if (route.endsWith('/pulls/5/files?per_page=100')) return [{ filename: 'published-skill.json' }];
-      if (route.endsWith('/pulls/5')) return { number: 5, node_id: 'S5', head: { sha: 'p' }, state: merged ? 'closed' : 'open', merged };
+      if (method === 'POST' && route.endsWith('/pulls')) return { number: 5, base: { sha: 'm' }, head: { sha: 'p' }, branch: body.head, title: body.title };
+      if (route.includes('/compare/')) return { files: [{ filename: 'published-skill.json' }] };
+      if (route.endsWith('/pulls/5')) return { number: 5, node_id: 'S5', base: { sha: 'm' }, head: { sha: 'p' }, state: merged ? 'closed' : 'open', merged };
       if (route.includes('/check-runs')) return { check_runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] };
       if (route.endsWith('/pulls/5/merge')) { merged = true; Object.assign(files, Object.values(branches).at(-1)); return {}; }
       throw new Error(`unexpected ${method} ${route}`);

@@ -1,28 +1,26 @@
 name: release
-# One tag (or one dispatch), one pipeline, one approval releases engine, skill,
-# CLI, and changelog from beta through stable.
+# One pipeline, one approval releases engine, skill, CLI, and changelog from
+# beta through stable, orchestrated strictly from verified `main`.
 #
 #   gates -> build-engine + build-skill -> loop-fallback-matrix
 #     -> publish (environment `release`: one human approval):
-#        bookkeeping (auto-bump) -> publish-engine -> platform packages -> checksums
-#        -> pro-rules gate -> sign & publish skill-v + npm beta -> beta-pointer
-#        -> beta smoke -> auto-promote (promote PR -> npm latest -> full releases
-#        -> impeccable-site stable pointer + changelog.astro PR)
+#        bookkeeping (auto-bump from main) -> publish-engine -> platform packages
+#        -> checksums -> pro-rules gate -> sign & publish skill-v + npm beta
+#        -> beta-pointer -> beta smoke -> auto-promote (promote PR -> npm latest
+#        -> full releases -> impeccable-site stable pointer + changelog.astro PR)
 #
-# Trust: the tools that hold signing, GitHub App, and npm credentials ALWAYS
-# come from main (`github.sha` verified as `refs/heads/main` on dispatch or as
-# an ancestor of `origin/main` on a `vX.Y.Z` tag push). Every publishing step
-# lives in the one `publish` job behind `environment: release` with verified
-# `required_reviewers`, so nothing publishes without approval whatever secrets
-# the repository holds.
+# Trust: release.yml triggers ONLY via workflow_dispatch from `refs/heads/main`,
+# never from a pushed tag (so an off-main tag can never supply its own workflow
+# YAML). Optional annotated `vX.Y.Z` tag notes on main are read strictly as
+# data. Every publishing step lives in the one `publish` job behind
+# `environment: release` with verified `required_reviewers`, and bookkeeping
+# files are derived & generated directly inside `publish` from verified `main`
+# (never imported from an untrusted pre-approval artifact).
 #
 # Runners come from repository variables, so a sandbox copy without Namespace
 # runners can prove the workflow on GitHub-hosted ones. Third-party actions are
 # pinned to commit SHAs.
 on:
-  push:
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       version:
@@ -30,7 +28,7 @@ on:
         required: true
         type: string
       notes:
-        description: Release notes Markdown (lead sentence + "- **Headline.** Details" bullets; auto-added to impeccable-site changelog on promote)
+        description: Release notes Markdown (lead sentence + "- **Headline.** Details" bullets; if blank and annotated tag vX.Y.Z points at main, reads tag notes as data)
         required: false
         type: string
       branch:
@@ -104,45 +102,28 @@ jobs:
           DRY_IN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "push" ]; then
-            [[ "$REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::error::tag ref must be refs/tags/vX.Y.Z, got ${REF}"; exit 1; }
-            version="${BASH_REMATCH[1]}"
+          [ "$EVENT_NAME" = "workflow_dispatch" ] || { echo "::error::unsupported event ${EVENT_NAME}; dispatch release.yml from main"; exit 1; }
+          version="$VERSION_IN"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
+          [ -z "$TICKET_IN" ] || [[ "$TICKET_IN" =~ ^REN-[0-9]+$ ]] || { echo "::error::ticket must match REN-<number>"; exit 1; }
+          if [ -n "$BRANCH_IN" ]; then
+            branch="$BRANCH_IN"
+            [[ "$branch" =~ ^release/[A-Za-z0-9._-]+$ ]] || { echo "::error::branch must be a release/… branch"; exit 1; }
+            auto_bump="false"
+          else
             branch="release/skill-${version}"
             auto_bump="true"
-            notify="true"
-            beta_only="false"
-            allow_prelaunch="false"
-            dry="false"
-            if [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
-              echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: tag push releases run only on pbakaus/impeccable."
-              exit 1
-            fi
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            version="$VERSION_IN"
-            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be X.Y.Z"; exit 1; }
-            [ -z "$TICKET_IN" ] || [[ "$TICKET_IN" =~ ^REN-[0-9]+$ ]] || { echo "::error::ticket must match REN-<number>"; exit 1; }
-            if [ -n "$BRANCH_IN" ]; then
-              branch="$BRANCH_IN"
-              [[ "$branch" =~ ^release/[A-Za-z0-9._-]+$ ]] || { echo "::error::branch must be a release/… branch"; exit 1; }
-              auto_bump="false"
-            else
-              branch="release/skill-${version}"
-              auto_bump="true"
-            fi
-            notify="${NOTIFY_IN:-true}"
-            beta_only="${BETA_ONLY_IN:-false}"
-            allow_prelaunch="${ALLOW_PRELAUNCH_IN:-false}"
-            dry="${DRY_IN:-true}"
-            if [ "$dry" != "true" ] && [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
-              echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: only dry_run is allowed here."
-              exit 1
-            fi
-            if [ "$dry" != "true" ] && [ "$REF" != "refs/heads/main" ]; then
-              echo "::error::real releases must be dispatched from main, not ${REF}"
-              exit 1
-            fi
-          else
-            echo "::error::unsupported event ${EVENT_NAME}"
+          fi
+          notify="${NOTIFY_IN:-true}"
+          beta_only="${BETA_ONLY_IN:-false}"
+          allow_prelaunch="${ALLOW_PRELAUNCH_IN:-false}"
+          dry="${DRY_IN:-true}"
+          if [ "$dry" != "true" ] && [ "$GITHUB_REPOSITORY" != "pbakaus/impeccable" ]; then
+            echo "::error::${GITHUB_REPOSITORY} is not pbakaus/impeccable: only dry_run is allowed here."
+            exit 1
+          fi
+          if [ "$dry" != "true" ] && [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::real releases must be dispatched from main, not ${REF}"
             exit 1
           fi
           {
@@ -155,21 +136,11 @@ jobs:
             echo "dry_run=${dry}"
           } >> "$GITHUB_OUTPUT"
 
-      # Trusted tools checkout (main on dispatch, tagged commit verified on main on tag push).
+      # Trusted tools checkout (always main on real releases).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Verify tag commit is on main
-        if: github.event_name == 'push'
-        run: |
-          set -euo pipefail
-          git fetch -q origin main
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::tag ${GITHUB_REF} (${GITHUB_SHA}) is not on origin/main; refusing to release off-main tag"
-            exit 1
-          fi
 
       # Target source checkout: pre-cut release branch when supplied, otherwise the main commit at github.sha.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -190,22 +161,21 @@ jobs:
       - name: Extract release notes and optional ticket
         id: notes
         env:
-          EVENT_NAME: ${{ github.event_name }}
           VERSION: ${{ steps.inputs.outputs.version }}
           NOTES_IN: ${{ inputs.notes }}
           TICKET_IN: ${{ inputs.ticket }}
         run: |
           set -euo pipefail
           mkdir -p release-notes
-          if [ "$EVENT_NAME" = "push" ]; then
-            tag_type="$(git cat-file -t "refs/tags/v${VERSION}" 2>/dev/null || echo missing)"
-            if [ "$tag_type" != "tag" ]; then
-              echo "::error::v${VERSION} must be an annotated tag containing release notes (git tag -a v${VERSION} -F notes.md); got object type '${tag_type}'"
+          if [ -n "$NOTES_IN" ]; then
+            printf '%s\n' "$NOTES_IN" > release-notes/notes.md
+          elif git rev-parse -q --verify "refs/tags/v${VERSION}^{tag}" > /dev/null 2>&1; then
+            tag_target="$(git rev-parse "refs/tags/v${VERSION}^{commit}")"
+            if [ "$tag_target" != "$GITHUB_SHA" ]; then
+              echo "::error::annotated tag v${VERSION} points at ${tag_target}, not dispatched main commit ${GITHUB_SHA}"
               exit 1
             fi
             git tag -l --format='%(contents)' "v${VERSION}" > release-notes/notes.md
-          elif [ -n "$NOTES_IN" ]; then
-            printf '%s\n' "$NOTES_IN" > release-notes/notes.md
           else
             rm -f release-notes/notes.md
           fi
@@ -302,6 +272,10 @@ jobs:
           - { os: windows, target: x86_64-pc-windows-msvc, short: windows-x64 }
     runs-on: ${{ matrix.os == 'linux' && (vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable') || matrix.os == 'windows' && (vars.RELEASE_RUNNER_WINDOWS || 'namespace-profile-impeccable-windows') || matrix.os }}
     steps:
+      - name: Keep LF line endings on Windows checkout
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gates.outputs.sha }}
@@ -347,6 +321,10 @@ jobs:
     needs: gates
     runs-on: ${{ vars.RELEASE_RUNNER_LINUX || 'namespace-profile-impeccable' }}
     steps:
+      - name: Keep LF line endings on Windows checkout
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gates.outputs.sha }}
@@ -355,10 +333,7 @@ jobs:
         with:
           node-version: 24
       - uses: ./.github/actions/setup-bun
-      - name: Install the pinned toolchain for Cargo.lock bump
-        if: needs.gates.outputs.auto_bump == 'true'
-        run: rustup show
-      - name: Apply single-version release bump
+      - name: Apply single-version release bump (pure deterministic, offline)
         if: needs.gates.outputs.auto_bump == 'true'
         env:
           VERSION: ${{ needs.gates.outputs.version }}
@@ -368,8 +343,8 @@ jobs:
         # until publish runs, so bun install --frozen-lockfile fails unless
         # those optional pins temporarily match bun.lock. Verify every other
         # dependency range matches bun.lock, run real --frozen-lockfile with
-        # --omit=optional so every transitive stays locked, then restore
-        # package.json byte-for-byte.
+        # --omit=optional --ignore-scripts so every transitive stays locked,
+        # then restore package.json byte-for-byte.
         run: |
           set -euo pipefail
           cp package.json package.json.release-bak
@@ -398,7 +373,7 @@ jobs:
             pkg.optionalDependencies = lock.optionalDependencies;
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
-          bun install --frozen-lockfile --omit=optional
+          bun install --frozen-lockfile --omit=optional --ignore-scripts
       - name: Build the release output
         run: bun run build:release
       - name: Pack the npm shim
@@ -410,17 +385,6 @@ jobs:
           path: |
             dist/universal.zip
             dist/impeccable-*.tgz
-          if-no-files-found: error
-      - name: Export verified bookkeeping diff (auto-bump mode)
-        if: needs.gates.outputs.auto_bump == 'true'
-        env:
-          VERSION: ${{ needs.gates.outputs.version }}
-        run: node scripts/release-bump.mjs export-bookkeeping --version "$VERSION" --out dist/bookkeeping.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: needs.gates.outputs.auto_bump == 'true'
-        with:
-          name: release-bookkeeping
-          path: dist/bookkeeping.json
           if-no-files-found: error
       - name: The committed copies match the build (pre-cut release branch)
         if: needs.gates.outputs.auto_bump != 'true'
@@ -468,7 +432,7 @@ jobs:
   # printed. It runs no publishing code and is the only path a dry run takes.
   publish-plan:
     needs: [gates, build-engine, build-skill, loop-fallback-matrix]
-    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && !(github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.gates.outputs.version }}
@@ -523,7 +487,7 @@ jobs:
   # versions, tags, commits, and PRs are reused safely).
   publish:
     needs: [gates, build-engine, build-skill, loop-fallback-matrix]
-    if: ${{ ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main')) && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' && needs.loop-fallback-matrix.result == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.ref == 'refs/heads/main' && needs.gates.result == 'success' && needs.build-engine.result == 'success' && needs.build-skill.result == 'success' && needs.loop-fallback-matrix.result == 'success' }}
     runs-on: windows-latest
     environment: release
     permissions:
@@ -551,17 +515,12 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          git config --global core.autocrlf false
           [ "$GITHUB_REPOSITORY" = "pbakaus/impeccable" ] || { echo "::error::${GITHUB_REPOSITORY} cannot publish"; exit 1; }
           [ "$PROTECTED" = "required-reviewers" ] || { echo "::error::the release environment is not set up (RELEASE_ENVIRONMENT_PROTECTED is not 'required-reviewers'), so it may have no required reviewer"; exit 1; }
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::publish runs its tools from main only, not ${GITHUB_REF}"; exit 1; }
-          elif [ "$EVENT_NAME" = "push" ]; then
-            [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected push ref ${GITHUB_REF}"; exit 1; }
-          else
-            echo "::error::unsupported event ${EVENT_NAME}"
-            exit 1
-          fi
-          # Verify real GitHub required_reviewers AND (on tag push) that GITHUB_SHA is on main before checkout/OIDC/secrets.
+          [ "$EVENT_NAME" = "workflow_dispatch" ] || { echo "::error::publish runs only on workflow_dispatch, not ${EVENT_NAME}"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::publish runs its tools from main only, not ${GITHUB_REF}"; exit 1; }
+          # Verify real GitHub required_reviewers via API before checkout/OIDC/secrets.
           node -e '
             (async () => {
               const repo = process.env.GITHUB_REPOSITORY;
@@ -583,18 +542,6 @@ jobs:
                 console.error(`::error::environment release on ${repo} has no required_reviewers protection rule configured; refusing to publish without reviewer approval`);
                 process.exit(1);
               }
-              if (process.env.EVENT_NAME === "push") {
-                const cmp = await fetch(`https://api.github.com/repos/${repo}/compare/main...${process.env.GITHUB_SHA}`, { headers });
-                if (!cmp.ok) {
-                  console.error(`::error::GitHub API returned HTTP ${cmp.status} verifying tag ancestry against main`);
-                  process.exit(1);
-                }
-                const diff = await cmp.json();
-                if (!["identical", "behind"].includes(diff.status)) {
-                  console.error(`::error::tag commit ${process.env.GITHUB_SHA} is not on main (status=${diff.status}); refusing to publish`);
-                  process.exit(1);
-                }
-              }
             })().catch((err) => { console.error(`::error::${err.message}`); process.exit(1); });
           '
 
@@ -609,6 +556,9 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
+      - if: needs.gates.outputs.auto_bump == 'true'
+        uses: ./.github/actions/setup-bun
+
       - name: npm supports trusted publishing
         run: |
           v="$(npm --version)"
@@ -621,13 +571,7 @@ jobs:
           name: release-notes
           path: release-notes
 
-      - if: needs.gates.outputs.auto_bump == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-bookkeeping
-          path: bookkeeping
-
-      - name: Commit verified release bookkeeping to release branch
+      - name: Generate and commit verified release bookkeeping from main
         id: bump
         env:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
@@ -635,6 +579,44 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$AUTO_BUMP" = "true" ]; then
+            rm -rf bookkeeping-work bookkeeping
+            mkdir -p bookkeeping
+            git clone --no-hardlinks --quiet . bookkeeping-work
+            git -C bookkeeping-work checkout -q --detach "$SHA"
+            node scripts/release-bump.mjs bump --version "$VERSION" --cargo-lock --root bookkeeping-work
+            cp bookkeeping-work/package.json bookkeeping-work/package.json.release-bak
+            (
+              cd bookkeeping-work
+              bun -e '
+                const fs = require("fs");
+                const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+                const lock = Bun.JSONC.parse(fs.readFileSync("bun.lock", "utf8")).workspaces?.[""] ?? {};
+                const norm = (o) => JSON.stringify(Object.entries(o ?? {}).sort(([a], [b]) => a.localeCompare(b)));
+                for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
+                  if (norm(pkg[field]) !== norm(lock[field])) {
+                    console.error(`::error::package.json ${field} drifted from bun.lock`);
+                    process.exit(1);
+                  }
+                }
+                const optNames = new Set([
+                  ...Object.keys(pkg.optionalDependencies ?? {}),
+                  ...Object.keys(lock.optionalDependencies ?? {}),
+                ]);
+                for (const name of optNames) {
+                  if (!name.startsWith("@impeccable/cli-") && pkg.optionalDependencies?.[name] !== lock.optionalDependencies?.[name]) {
+                    console.error(`::error::optionalDependency ${name} drifted from bun.lock`);
+                    process.exit(1);
+                  }
+                }
+                pkg.optionalDependencies = lock.optionalDependencies;
+                fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+              '
+              bun install --frozen-lockfile --omit=optional --ignore-scripts
+              mv -f package.json.release-bak package.json
+              bun run scripts/build.js
+            )
+            node scripts/release-bump.mjs export-bookkeeping --version "$VERSION" --root bookkeeping-work --out bookkeeping/bookkeeping.json
+            rm -rf bookkeeping-work
             node scripts/release-finish.mjs bookkeeping --branch "$BRANCH" --base "$SHA" --version "$VERSION" --manifest bookkeeping/bookkeeping.json
           else
             echo "bump_sha=${SHA}" >> "$GITHUB_OUTPUT"
@@ -651,9 +633,16 @@ jobs:
       - name: Does engine-v${{ env.VERSION }} already exist?
         id: existing
         run: |
-          if gh release view "engine-v${VERSION}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          set -euo pipefail
+          if info="$(gh release view "engine-v${VERSION}" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null)"; then
+            is_draft="$(printf '%s' "$info" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); process.stdout.write(String(Boolean(d.isDraft)));')"
+            asset_count="$(printf '%s' "$info" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); process.stdout.write(String((d.assets||[]).length));')"
+            if [ "$is_draft" = "true" ] || [ "$asset_count" -lt 10 ]; then
+              echo "::error::engine-v${VERSION} exists in an incomplete state (isDraft=${is_draft}, assets=${asset_count}/10); inspect or delete the incomplete release before rerunning."
+              exit 1
+            fi
             echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::engine-v${VERSION} exists: reusing its published assets"
+            echo "::notice::engine-v${VERSION} exists with ${asset_count} assets: reusing its published assets"
           else
             echo "release=false" >> "$GITHUB_OUTPUT"
           fi
@@ -753,6 +742,7 @@ jobs:
         with:
           name: engine-checksums
           path: release-src/skill/scripts/engine-checksums.txt
+          overwrite: true
           if-no-files-found: error
 
       # publish-skill: patch checksums into the Linux-built bundle and npm tarball,
@@ -862,6 +852,7 @@ jobs:
         with:
           name: universal-zip-to-sign
           path: skill-dist/universal.zip
+          overwrite: true
           if-no-files-found: error
 
       - name: Stop for local signing
@@ -948,7 +939,7 @@ jobs:
       - name: Automated beta smoke check
         run: |
           set -euo pipefail
-          smoke_args=(smoke --version "$VERSION")
+          smoke_args=(smoke --version "$VERSION" --root release-src)
           [ "$BETA_ONLY" = "true" ] || smoke_args+=(--allow-latest)
           node scripts/release-publish-skill.mjs "${smoke_args[@]}"
 

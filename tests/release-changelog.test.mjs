@@ -16,7 +16,7 @@ Unified release pipeline and sharper alignment checks.
 - **One-step releases.** Cuts release overhead with \`release.yml\` and a [guide](https://impeccable.style/docs/).
 - **Cleaner captures.** Settles lazy images without mutating \`loading\` attributes (#2252).
 
-Ticket: REN-5054
+Ticket: REN-2897
 `;
 
 const SAMPLE_ASTRO = `---
@@ -40,7 +40,7 @@ import Changelog from '../components/changelog/Changelog.astro';
 describe('release-changelog', () => {
   it('parses heading, lead, bullets, inline code/links, and optional Ticket trailer', () => {
     const parsed = parseReleaseNotes(SAMPLE_MD);
-    assert.equal(parsed.ticket, 'REN-5054');
+    assert.equal(parsed.ticket, 'REN-2897');
     assert.equal(parsed.lead, 'Unified release pipeline and sharper alignment checks.');
     assert.equal(parsed.items.length, 2);
     assert.deepEqual(parsed.items[0], {
@@ -64,12 +64,18 @@ describe('release-changelog', () => {
     assert.throws(() => parseReleaseNotes('Lead.\n\n- Plain bullet without bold.'), /must start with/);
     assert.throws(() => parseReleaseNotes('Lead with <script>alert(1)</script>.\n\n- **A.** B.'), /raw HTML/);
     assert.throws(() => parseReleaseNotes('Lead.\n\n- **A.** Contains <b>html</b>.'), /raw HTML/);
-    assert.throws(() => parseReleaseNotes('Fixes REN-5054.\n\n- **A.** B.'), /REN-\*/);
+    assert.throws(() => parseReleaseNotes('Fixes REN-1234.\n\n- **A.** B.'), /REN-\*/);
     assert.throws(() => parseReleaseNotes('Lead.\n\n- **A.** See REN-1234.'), /REN-\*/);
-    // Angle brackets inside inline code spans are allowed and escaped on render.
-    const withCodeAngle = parseReleaseNotes('Lead.\n\n- **Tags.** Escapes `<article>` in code.');
+    assert.throws(() => parseReleaseNotes('Lead.\n\n- **A.** Fix &#82;EN-1234.'), /REN-\*/);
+    assert.throws(() => parseReleaseNotes('Lead.\n\n- **A.** Fix &#x52;EN-1234.'), /REN-\*/);
+    assert.throws(() => parseReleaseNotes('Lead.\n\n- **A.** [link](https://example.com/REN-1234).'), /REN-\*/);
+    // Angle brackets and Astro expression braces are escaped on render (including inside code spans).
+    const withCodeAngle = parseReleaseNotes('Lead {6 * 7}.\n\n- **Tags.** Escapes `<article>` and `{JSON.stringify(process.env)}` in code.');
     const html = renderChangelogArticle({ version: '4.14.0', date: 'December 26, 2026', ...withCodeAngle });
     assert.match(html, /<code>&lt;article&gt;<\/code>/);
+    assert.match(html, /<code>&#123;JSON\.stringify\(process\.env\)&#125;<\/code>/);
+    assert.match(html, /data-title="Lead &#123;6 \* 7&#125;\."/);
+    assert.doesNotMatch(html, /[{}]/);
   });
 
   it('escapes HTML entities and allows only https:// links', () => {
@@ -92,7 +98,7 @@ describe('release-changelog', () => {
     assert.ok(first.text.indexOf('<article id="v4.14.0"') < first.text.indexOf('<article id="v4.13.21"'));
     assert.doesNotMatch(first.text, /cf-entry--current|cf-current-badge/);
     assert.match(first.text, /<span class="cf-date">December 26, 2026<\/span>/);
-    assert.doesNotMatch(first.text, /REN-5054/);
+    assert.doesNotMatch(first.text, /REN-2897/);
 
     const second = insertChangelogEntry(first.text, {
       version: '4.14.0',
@@ -110,6 +116,6 @@ describe('release-changelog', () => {
     const ghNotes = renderGitHubReleaseNotes(parsed, { version: '4.14.0', beta: false });
     assert.match(ghNotes, /Unified release pipeline/);
     assert.match(ghNotes, /- \*\*One-step releases\.\*\*/);
-    assert.doesNotMatch(ghNotes, /REN-5054/);
+    assert.doesNotMatch(ghNotes, /REN-2897/);
   });
 });
