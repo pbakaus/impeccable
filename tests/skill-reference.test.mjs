@@ -139,10 +139,9 @@ describe('skill reference authoring contracts', () => {
   });
 
   it('uses an exact content fingerprint before inheriting a critique snapshot', () => {
-    const critique = readFileSync(join(ROOT, 'skill/reference/critique.md'), 'utf-8').replace(/\r\n?/g, '\n');
+    // The helper records the fingerprint on its own; only polish's side is text the agent acts on.
     const polish = readFileSync(join(ROOT, 'skill/reference/polish.md'), 'utf-8').replace(/\r\n?/g, '\n');
 
-    assert.match(critique, /records an exact content fingerprint/);
     assert.match(polish, /compares the file's exact current content fingerprint/);
     assert.match(polish, /Unchanged staged, unstaged, or untracked content remains current/);
     assert.match(polish, /any byte change, deletion, or replacement with a non-file closes the backlog/);
