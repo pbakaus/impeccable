@@ -669,14 +669,13 @@ async function releaseEngine() {
 
   runLoopFallbackMatrixGate(cfg.label, version);
 
-  step(`Creating annotated tag ${tag}`);
-  runMutating(`git tag -a ${tag} -m "Engine ${version}"`);
-  runMutating(`git push origin ${tag}`);
+  if (!dryRun) {
+    fail(`Standalone engine releases are retired; dispatch the unified release workflow instead: gh workflow run release.yml --ref main -f version=${version}`);
+  }
 
-  console.log(`\n✓ Engine ${version} tagged as ${tag}`);
-  console.log(`\n→ Next step: watch the release-engine workflow (${REPO_URL}/actions/workflows/release-engine.yml).`);
-  console.log(`  It publishes the five binaries + .sha256 as ${REPO_URL}/releases/tag/${tag}.`);
-  console.log('  Then publish the five @impeccable/cli-<os>-<arch> npm platform packages with `bun run release:platform-packages`, then release the CLI/skill.');
+  console.log(`\n✓ Engine ${version} preflight passed (${tag} is free)`);
+  console.log(`\n→ Next step: dispatch the unified release workflow (${REPO_URL}/actions/workflows/release.yml):`);
+  console.log(`  gh workflow run release.yml --ref main -f version=${version}`);
 }
 
 function runLoopFallbackMatrixGate(label, version) {
