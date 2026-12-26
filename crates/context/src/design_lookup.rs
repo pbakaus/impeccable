@@ -153,9 +153,9 @@ fn without_comments(css: &str) -> String {
     out
 }
 
-/// Where a declaration's value ends: the first `;` or `}` outside a quoted string and outside brackets, so
+/// Where a declaration's value ends: the first of `ends` (`;` or `}` in CSS) outside a quoted string and outside brackets, so
 /// `url("data:image/svg+xml;base64,…")` stays whole.
-fn value_end(rest: &str) -> usize {
+pub(crate) fn value_end(rest: &str, ends: &[char]) -> usize {
     let (mut quote, mut depth, mut escaped) = (None::<char>, 0i32, false);
     for (i, c) in rest.char_indices() {
         if let Some(q) = quote {
@@ -170,9 +170,9 @@ fn value_end(rest: &str) -> usize {
         }
         match c {
             '"' | '\'' => quote = Some(c),
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            ';' | '}' if depth <= 0 => return i,
+            _ if depth <= 0 && ends.contains(&c) => return i,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
             _ => {}
         }
     }
@@ -189,7 +189,7 @@ fn custom_properties(css: &str, rel: &str, out: &mut Vec<Entry>) {
     for c in DECL.captures_iter(&css) {
         let (name, whole) = (c.get(1).unwrap(), c.get(0).unwrap());
         let rest = &css[whole.end()..];
-        let value = &rest[..value_end(rest)];
+        let value = &rest[..value_end(rest, &[';', '}'])];
         let line = css[..name.start()].matches('\n').count() + 1;
         out.push(Entry { name: format!("--{}", name.as_str()), text: value.split_whitespace().collect::<Vec<_>>().join(" "), at: format!("{rel}:{line}") });
     }
