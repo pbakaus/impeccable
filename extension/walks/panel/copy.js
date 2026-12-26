@@ -490,6 +490,7 @@ export const COPY = {
     signInSub: 'Sign in on this page, then click I’ve signed in',
     yours: 'Your turn',
     step: (n) => (n > 0 ? `Step ${n}` : 'Starting'),
+    inPanel: 'Read in panel',
     stop: 'Stop',
   },
 

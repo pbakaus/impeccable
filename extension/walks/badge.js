@@ -37,7 +37,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     .pill[data-signin="yes"] { gap: 12px; padding: 10px 12px 10px 16px; border: 2px solid oklch(84% 0.19 80.46); border-radius: 14px; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; white-space: normal;
       background: oklch(13% 0 0); color: oklch(99.5% 0 0); font-size: 13.5px; line-height: 1.3;
       box-shadow: 0 10px 30px oklch(13% 0 0 / 0.28), 0 0 0 4px oklch(84% 0.19 80.46 / 0.22); }
-    /* One line, at a size of its own whatever its host's: a long question ends in an ellipsis, and no button moves. The panel has it whole. */
+    /* One line, at a size of its own whatever its host's: words that don't fit end in an ellipsis, and no button moves. */
     .pill:not([data-signin="yes"]) { box-sizing: border-box; flex: none; width: max-content; height: max-content; overflow: hidden; }
     .pill:not([data-signin="yes"]) > * { flex: none; }
     .pill:not([data-signin="yes"]) > :is(.title, .sub) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
@@ -131,7 +131,37 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     const [x, y] = event.detail > 0 ? [event.clientX, event.clientY] : [at.left + at.width / 2, at.top + at.height / 2];
     return document.elementFromPoint(x, y) === host;
   };
-  resume.addEventListener('click', (event) => { if (event.isTrusted && (go !== 'yes' || seen(event, resume))) globalThis[binding](go); });
+  // Nobody says yes to a question they can't read whole: one too long for the pill is the side panel's to ask. `room` is
+  // the widest the pill may be; `short`, that it sent the person there.
+  let said = null;
+  let room = 0;
+  let short = false;
+  const cut = () => {
+    pill.style.maxWidth = 'none';
+    const wide = pill.getBoundingClientRect().width > room;
+    pill.style.maxWidth = `${room}px`;
+    return wide;
+  };
+  const offer = () => {
+    const was = short;
+    title.hidden = false;
+    title.textContent = said.title;
+    sub.textContent = said.sub;
+    no.hidden = !said.no;
+    resume.hidden = !said.resume;
+    short = go === 'yes' && cut();
+    // Back in full: read afresh before it is answered.
+    if (was && !short) askedAt = performance.now();
+    if (!short) return;
+    title.hidden = no.hidden = resume.hidden = true;
+    sub.textContent = said.inPanel;
+  };
+  resume.addEventListener('click', (event) => {
+    if (!event.isTrusted) return;
+    // Measured again at the press: a font that came in since can have cut it.
+    if (go === 'yes' && (short || cut())) place();
+    else if (go !== 'yes' || seen(event, resume)) globalThis[binding](go);
+  });
   no.addEventListener('click', (event) => { if (event.isTrusted) globalThis[binding]('no'); });
   stop.addEventListener('click', (event) => { if (event.isTrusted) globalThis[binding]('stop'); });
 
@@ -147,7 +177,9 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     const vw = Math.min(fit.w, innerWidth);
     const vh = Math.min(fit.h, innerHeight);
     // Never wider than what is on screen: a question that ran past the edge took No, Yes and Stop with it.
-    pill.style.maxWidth = pill.dataset.signin === 'yes' ? '' : `${Math.min(vw - 32, 720)}px`;
+    room = vw - 32;
+    pill.style.maxWidth = pill.dataset.signin === 'yes' ? '' : `${room}px`;
+    offer();
     const box = pill.getBoundingClientRect();
     spot = pill.dataset.signin === 'yes'
       ? { left: Math.max(8, Math.round((vw - box.width) / 2)), top: 18 }
@@ -168,19 +200,16 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   const api = {
     set(state) {
       if (gone) return;
-      title.textContent = state.title;
-      sub.textContent = state.sub;
+      said = state;
       stop.textContent = state.stop;
       stop.hidden = !state.stop;
       resume.textContent = state.resume;
-      resume.hidden = !state.resume;
       go = state.go ?? 'resume';
       // A new question is read before it is answered: its moment starts now.
       const question = go === 'yes' ? state.sub : '';
       if (question && question !== asked) askedAt = performance.now();
       asked = question;
       no.textContent = state.no ?? '';
-      no.hidden = !state.no;
       pill.dataset.state = state.state;
       pill.dataset.step = String(state.step);
       const signInMode = state.signIn === true ? 'yes' : 'no';
@@ -192,6 +221,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
       expires = Date.now() + lifeMs;
       glowing = state.glow ? Date.now() + glowLifeMs : 0;
       showGlow();
+      offer();
       if (document.documentElement) mount(); else addEventListener('DOMContentLoaded', mount, { once: true });
       place();
     },
@@ -210,7 +240,7 @@ export function badgeState(view) {
   if (view.ask?.kind === 'site') return { state: 'asking', step, title: COPY.ask.site(name, view.ask.what), sub: '', resume: '', no: COPY.ask.notNow, stop: COPY.badge.stop, glow: true };
   if (view.ask) {
     const what = view.ask.kind === 'go' ? COPY.ask.go(name, view.ask.what) : view.ask.what;
-    return { state: 'asking', step, title: COPY.ask.title, sub: what, resume: COPY.ask.yes, go: 'yes', no: COPY.ask.no, stop: COPY.badge.stop, glow: true };
+    return { state: 'asking', step, title: COPY.ask.title, sub: what, inPanel: COPY.badge.inPanel, resume: COPY.ask.yes, go: 'yes', no: COPY.ask.no, stop: COPY.badge.stop, glow: true };
   }
   const isSignIn = view.state === 'paused' && view.held === 'sign-in';
   const title = isSignIn ? COPY.badge.signIn(name) : view.state === 'paused' ? COPY.badge.paused(name) : view.state === 'takeover' ? COPY.badge.yours : COPY.badge.here(name);

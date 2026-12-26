@@ -6103,6 +6103,7 @@ describe('walk glow', () => {
     ['a new question, pressed at once', ({ api }) => api.set({ ...asking, sub: 'Pay $12' }), []],
     ['covered or faded, as Chrome sees it', ({ see }) => see(false), []],
     ['faded by the page’s own styles', ({ host }) => { host().css = { opacity: '0.01' }; }, []],
+    ['whose question no longer fits', ({ host }) => { host().shadow.children[0].getBoundingClientRect = () => ({ left: 0, top: 0, width: 2000, height: 30 }); }, []],
     ['moved from where it was put', ({ host }) => { host().getBoundingClientRect = () => ({ left: 20, top: 20, width: 100, height: 30 }); }, []],
     ['under something else at the press', ({ at }) => { at.cover = {}; }, []],
     ['in a Chrome with no visibility check', () => {}, [], { observer: false }],
@@ -6143,48 +6144,78 @@ describe('walk glow', () => {
   });
 });
 
-// Catches a question that runs off a narrow page and takes No, Yes and Stop with it: only a real Chrome lays it out.
+// Only a real Chrome lays the badge out. Catches a question that runs off a narrow page and takes No, Yes and Stop with it, and
+// a Yes taken for a question the person could not read whole.
 describe('walk badge on a narrow page', () => {
-  it('keeps No, Yes and Stop on screen and pressable, however long the question', async () => {
+  it('asks a question it can show whole, and leaves a longer one to the panel', async () => {
     const { badgeInPage, badgeState } = await import('../extension/walks/badge.js');
     const { default: puppeteer } = await import('puppeteer');
     const browser = await puppeteer.launch({ headless: true, pipe: true, args: ['--host-resolver-rules=MAP * ~NOTFOUND'] });
     try {
-      let first = null;
-      for (const what of ['Delete the to-do “Buy oat milk and bread”', 'Place the order '.repeat(12), 'x'.repeat(200)]) {
+      const open = async (what, w = 390) => {
         const page = await browser.newPage();
-        const fit = { w: 390, h: 844 };
-        await page.setViewport({ width: fit.w, height: fit.h });
-        await page.evaluate((source, state) => {
+        await page.setViewport({ width: w, height: 844 });
+        await page.evaluate((source) => {
           const attach = Element.prototype.attachShadow;
           const roots = [];
           globalThis.pressed = [];
           globalThis.bind = (word) => { globalThis.pressed.push(word); };
           Element.prototype.attachShadow = function (init) { const root = attach.call(this, init); roots.push(root); return root; };
           (0, eval)(`(${source})`)('bind', 60_000, 60_000);
-          globalThis.__impeccableWalkBadge.set(state);
-          globalThis.where = () => roots.flatMap((root) => [...root.querySelectorAll('button')]).map((button) => {
+          const pill = () => roots.map((root) => root.querySelector('.pill')).find(Boolean);
+          globalThis.says = () => pill().innerText;
+          globalThis.where = () => [...pill().querySelectorAll('button')].filter((button) => !button.hidden).map((button) => {
             const { left, right, top, bottom } = button.getBoundingClientRect();
-            const pill = button.closest('.pill').getBoundingClientRect();
-            const inside = left >= pill.left && top >= pill.top && right <= pill.right && bottom <= pill.bottom;
-            return { left, right, top, bottom, on: inside && left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight };
+            const box = pill().getBoundingClientRect();
+            const inside = left >= box.left && top >= box.top && right <= box.right && bottom <= box.bottom;
+            return { says: button.textContent, left, right, top, bottom, on: inside && left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight };
           });
-        }, String(badgeInPage), { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what } }), fit });
-        const at = await page.evaluate(() => globalThis.where());
-        assert.deepEqual(at.map(({ on }) => on), [true, true, true], what);
-        assert.deepEqual(at, first ??= at, 'the buttons sit in the same place, however long the question');
+          globalThis.pillBox = () => { const { left, right, top, bottom } = pill().getBoundingClientRect(); return { left, right, top, bottom }; };
+        }, String(badgeInPage));
+        const ask = (width) => page.evaluate((state) => globalThis.__impeccableWalkBadge.set(state),
+          { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what } }), fit: { w: width, h: 844 } });
+        await ask(w);
+        const where = () => page.evaluate(() => globalThis.where());
         const press = async (box) => { await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2); return page.evaluate(() => globalThis.pressed); };
-        await press(at[0]);
         // A Yes counts only once the badge has been in plain sight for a moment: pressed until it does.
-        for (const end = Date.now() + 10_000; !(await press(at[1])).includes('yes') && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 100); });
-        assert.deepEqual(await press(at[2]), ['no', 'yes', 'stop'], what);
-        // The page can style the badge's host: its size moves no button, nor leaves one outside the pill, whatever its layout.
-        for (const [display, width, height] of ['block', 'flex', 'grid'].flatMap((one) => [[one, '900px', ''], [one, '300px', ''], [one, '40px', ''], [one, '', '20px'], [one, '', '400px']])) {
-          await page.evaluate((to) => { Object.assign(document.querySelector('impeccable-walk').style, to); }, { display, width, height });
-          assert.deepEqual(await page.evaluate(() => globalThis.where()), at, what);
-        }
-        await page.close();
+        const pressYes = async () => { const yes = (await where()).at(-2); for (const end = Date.now() + 10_000; !(await press(yes)).includes('yes') && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 100); }); return page.evaluate(() => globalThis.pressed); };
+        return { page, ask, where, press, pressYes, says: () => page.evaluate(() => globalThis.says()) };
+      };
+
+      const whole = await open('Pay $12');
+      const at = await whole.where();
+      assert.equal(at.length, 3);
+      assert.ok(at.every(({ on }) => on));
+      // The page can style the badge's host: its size moves no button, nor leaves one outside the pill, whatever its layout.
+      for (const [display, width, height] of ['block', 'flex', 'grid'].flatMap((one) => [[one, '900px', ''], [one, '300px', ''], [one, '40px', ''], [one, '', '20px'], [one, '', '400px']])) {
+        await whole.page.evaluate((to) => { Object.assign(document.querySelector('impeccable-walk').style, to); }, { display, width, height });
+        assert.deepEqual(await whole.where(), at);
       }
+      await whole.press(at[0]);
+      await whole.pressYes();
+      assert.deepEqual(await whole.press(at[2]), ['no', 'yes', 'stop']);
+      await whole.page.close();
+
+      for (const what of ['Delete the to-do “Buy oat milk and bread”', 'Place the order '.repeat(12), 'x'.repeat(200)]) {
+        const long = await open(what);
+        const [stop, ...others] = await long.where();
+        assert.deepEqual([stop.on, others], [true, []], `only Stop is offered: ${what}`);
+        assert.ok(!(await long.says()).includes(what.slice(0, 6)), 'no part of a question it cannot show whole');
+        await new Promise((resolve) => { setTimeout(resolve, 800); });
+        const box = await long.page.evaluate(() => globalThis.pillBox());
+        for (let x = box.left + 4; x < stop.left; x += 12) await long.press({ left: x, right: x, top: box.top, bottom: box.bottom });
+        for (const key of ['Tab', 'Enter', 'Space']) await long.page.keyboard.press(key);
+        assert.ok(!(await long.page.evaluate(() => globalThis.pressed)).some((word) => word !== 'stop'), 'nothing on it is a Yes');
+        await long.page.close();
+      }
+
+      // Room for it again: it asks in full, and a Yes counts.
+      const grown = await open('Delete the to-do “Buy oat milk and bread”');
+      await grown.page.setViewport({ width: 900, height: 844 });
+      await grown.ask(900);
+      assert.equal((await grown.where()).length, 3);
+      assert.ok((await grown.says()).includes('Buy oat milk and bread'));
+      assert.deepEqual(await grown.pressYes(), ['yes']);
     } finally {
       await browser.close();
     }
