@@ -6054,7 +6054,7 @@ describe('walk glow', () => {
     const see = (visible) => { for (const watcher of watchers) watcher.report([{ isVisible: visible, intersectionRatio: 1 }]); };
     // A person's press on the badge's No, Yes (or Continue) or Stop, at a point on it.
     const press = (button) => {
-      const [no, yes, stop] = host().shadow.children[0].children[3].children;
+      const [no, yes, stop] = host().shadow.children[0].children.slice(3);
       ({ no, yes, stop })[button].listeners.click({ isTrusted: true, detail: 1, clientX: 700, clientY: 560 });
     };
     return { api: context.__impeccableWalkBadge, clock, tick: () => ticks.forEach((fn) => fn()), shows, see, press, pressed, host, at };
@@ -6150,6 +6150,7 @@ describe('walk badge on a narrow page', () => {
     const { default: puppeteer } = await import('puppeteer');
     const browser = await puppeteer.launch({ headless: true, pipe: true, args: ['--host-resolver-rules=MAP * ~NOTFOUND'] });
     try {
+      let first = null;
       for (const what of ['Delete the to-do “Buy oat milk and bread”', 'Place the order '.repeat(12), 'x'.repeat(200)]) {
         const page = await browser.newPage();
         const fit = { w: 390, h: 844 };
@@ -6171,13 +6172,14 @@ describe('walk badge on a narrow page', () => {
         }, String(badgeInPage), { ...badgeState({ state: 'walking', who: { name: 'Ines' }, steps: [], ask: { kind: 'delete', what } }), fit });
         const at = await page.evaluate(() => globalThis.where());
         assert.deepEqual(at.map(({ on }) => on), [true, true, true], what);
+        assert.deepEqual(at, first ??= at, 'the buttons sit in the same place, however long the question');
         const press = async (box) => { await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2); return page.evaluate(() => globalThis.pressed); };
         await press(at[0]);
         // A Yes counts only once the badge has been in plain sight for a moment: pressed until it does.
         for (const end = Date.now() + 10_000; !(await press(at[1])).includes('yes') && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 100); });
         assert.deepEqual(await press(at[2]), ['no', 'yes', 'stop'], what);
         // The page can style the badge's host: its size moves no button, nor leaves one outside the pill, whatever its layout.
-        for (const [display, width, height] of ['block', 'flex', 'grid'].flatMap((one) => [[one, '900px', ''], [one, '300px', ''], [one, '40px', ''], [one, '', '40px'], [one, '', '400px']])) {
+        for (const [display, width, height] of ['block', 'flex', 'grid'].flatMap((one) => [[one, '900px', ''], [one, '300px', ''], [one, '40px', ''], [one, '', '20px'], [one, '', '400px']])) {
           await page.evaluate((to) => { Object.assign(document.querySelector('impeccable-walk').style, to); }, { display, width, height });
           assert.deepEqual(await page.evaluate(() => globalThis.where()), at, what);
         }

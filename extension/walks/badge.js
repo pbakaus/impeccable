@@ -31,15 +31,18 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   const CSS = `
     :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; }
     :host([data-signin="yes"]) { top: 18px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%); }
-    .pill { all: initial; visibility: inherit; direction: ltr; box-sizing: border-box; flex: none; width: max-content; height: max-content; break-inside: avoid; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 19px;
+    .pill { all: initial; visibility: inherit; direction: ltr; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid oklch(13% 0 0 / 0.45); border-radius: 999px;
       background: oklch(99.5% 0 0); color: oklch(13% 0 0); box-shadow: 0 1px 1px oklch(13% 0 0 / 0.05), 0 2px 3px oklch(13% 0 0 / 0.04), 0 6px 12px oklch(13% 0 0 / 0.08);
-      font: 500 12px/1.35 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
-    .pill[data-signin="yes"] { gap: 12px; padding: 10px 12px 10px 16px; border: 2px solid oklch(84% 0.19 80.46); border-radius: 14px; justify-content: center;
+      font: 500 12px/1 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; white-space: nowrap; -webkit-font-smoothing: antialiased; }
+    .pill[data-signin="yes"] { gap: 12px; padding: 10px 12px 10px 16px; border: 2px solid oklch(84% 0.19 80.46); border-radius: 14px; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; white-space: normal;
       background: oklch(13% 0 0); color: oklch(99.5% 0 0); font-size: 13.5px; line-height: 1.3;
       box-shadow: 0 10px 30px oklch(13% 0 0 / 0.28), 0 0 0 4px oklch(84% 0.19 80.46 / 0.22); }
-    .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-left: auto; white-space: nowrap; }
-    .pill[data-signin="yes"] .acts { gap: 12px; margin-left: 0; }
-    .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px oklch(84% 0.19 80 / 0.6); }
+    /* One line, at a size of its own whatever its host's: a long question ends in an ellipsis, and no button moves. The panel has it whole. */
+    .pill:not([data-signin="yes"]) { box-sizing: border-box; flex: none; width: max-content; height: max-content; overflow: hidden; }
+    .pill:not([data-signin="yes"]) > * { flex: none; }
+    .pill:not([data-signin="yes"]) > :is(.title, .sub) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
+    .pill:not([data-signin="yes"]) > .sub { flex-shrink: 1000000; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12), 0 0 4px oklch(84% 0.19 80 / 0.6); }
     .pill[data-state="paused"] .dot, .pill[data-state="takeover"] .dot { background: oklch(70% 0.12 188); box-shadow: 0 0 0 1px oklch(13% 0 0 / 0.12); }
     .pill[data-signin="yes"] .dot { width: 9px; height: 9px; background: oklch(84% 0.19 80.46); box-shadow: 0 0 0 2px oklch(84% 0.19 80.46 / 0.3); }
     .title { font-weight: 600; }
@@ -91,10 +94,7 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
   no.type = 'button';
   const stop = el('button', 'stop');
   stop.type = 'button';
-  // The buttons wrap as one, so a question that takes a line or more never parts No from Yes, or either from Stop.
-  const acts = el('span', 'acts');
-  acts.append(no, resume, stop);
-  pill.append(el('span', 'dot'), title, sub, acts);
+  pill.append(el('span', 'dot'), title, sub, no, resume, stop);
   root.append(pill);
   // Only a press a person or the walk really made: a click the page's script made up is not one. While the walk asks,
   // it makes none: every op waits on the answer.
@@ -146,9 +146,8 @@ export function badgeInPage(binding, lifeMs, glowLifeMs) {
     if (!fit || !host.isConnected) return;
     const vw = Math.min(fit.w, innerWidth);
     const vh = Math.min(fit.h, innerHeight);
-    // Never wider than what is on screen: a question that ran past the edge took No, Yes and Stop with it. Its width is
-    // its own (`max-content`), whatever its host's, so it is the same before and after it is put in its place.
-    pill.style.maxWidth = `${Math.min(vw - 32, 720)}px`;
+    // Never wider than what is on screen: a question that ran past the edge took No, Yes and Stop with it.
+    pill.style.maxWidth = pill.dataset.signin === 'yes' ? '' : `${Math.min(vw - 32, 720)}px`;
     const box = pill.getBoundingClientRect();
     spot = pill.dataset.signin === 'yes'
       ? { left: Math.max(8, Math.round((vw - box.width) / 2)), top: 18 }
