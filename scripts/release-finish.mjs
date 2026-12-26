@@ -462,7 +462,7 @@ export async function movePointer(api, {
         });
       }
     }
-    const open = await api('GET', `/repos/${SITE}/pulls?state=open&head=${encodeURIComponent(`renaissance-geek-inc:${branch}`)}`);
+    const open = await api('GET', `/repos/${SITE}/pulls?state=open&base=main&head=${encodeURIComponent(`renaissance-geek-inc:${branch}`)}`);
     const what = channel === 'beta'
       ? 'after the release and its Pro build'
       : `at promotion${quiet ? ', without an update notice (engines that know the quiet field skip UPDATE_AVAILABLE for this version)' : ''}`;
@@ -473,13 +473,25 @@ export async function movePointer(api, {
       base: 'main',
       body: `${ticket ? `${ticket}: ` : ''}Moves the ${channel} pointer to ${version} (universal.zip sha256 ${sha256})${changelogNeedsUpdate ? ` and adds the v${version} changelog entry` : ''}. Opened by impeccable's release workflow ${what}; the site build re-verifies the signed bundle. Merged by the workflow when the diff is only ${expectedList} and every check passed.`,
     });
-    // Capture the PR's immutable head SHA FIRST, validate the exact diff and
-    // file contents at that SHA (never a mutable /pulls/{n}/files list), wait
-    // for checks on that SHA, and confirm the PR still names it before merging.
+    // Capture the PR's immutable head SHA and independently verify main's SHA
+    // and base/head repo identity BEFORE comparing or merging, preventing both
+    // head races and base-retargeting attacks.
+    const assertSitePrTarget = (candidate, phase) => {
+      if (candidate.base?.ref !== 'main') {
+        throw new NeedsPerson(`impeccable-site#${pr.number} targets ${candidate.base?.ref ?? '(missing)'}, not main (${phase})`);
+      }
+      if (candidate.base?.repo?.full_name !== SITE) {
+        throw new NeedsPerson(`impeccable-site#${pr.number} base repo is ${candidate.base?.repo?.full_name ?? '(missing)'}, not ${SITE} (${phase})`);
+      }
+      if (candidate.head?.repo?.full_name !== SITE) {
+        throw new NeedsPerson(`impeccable-site#${pr.number} head repo is ${candidate.head?.repo?.full_name ?? '(missing)'}, not ${SITE} (${phase})`);
+      }
+    };
     let current = await api('GET', `/repos/${SITE}/pulls/${pr.number}`);
+    assertSitePrTarget(current, 'before diff check');
     let head = current.head.sha;
-    const baseSha = current.base?.sha || object.sha;
-    const diff = await api('GET', `/repos/${SITE}/compare/${baseSha}...${head}`);
+    const { object: mainRef } = await api('GET', `/repos/${SITE}/git/ref/heads/main`);
+    const diff = await api('GET', `/repos/${SITE}/compare/${mainRef.sha}...${head}`);
     const files = Array.isArray(diff?.files) ? diff.files : null;
     const allowedDiff = Boolean(files)
       && files.length === expectedFiles.size
@@ -528,6 +540,7 @@ export async function movePointer(api, {
     }, opts(45));
     if (state !== 'success') throw new NeedsPerson(`impeccable-site#${pr.number}: ${state}`);
     const beforeMerge = await api('GET', `/repos/${SITE}/pulls/${pr.number}`);
+    assertSitePrTarget(beforeMerge, 'before merge');
     if (beforeMerge.head.sha !== head) {
       throw new NeedsPerson(`impeccable-site#${pr.number} moved from ${head.slice(0, 7)} to ${beforeMerge.head.sha.slice(0, 7)} after diff validation`);
     }

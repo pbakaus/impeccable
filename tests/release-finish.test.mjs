@@ -39,7 +39,13 @@ function fakeGit({ files: start = {}, extraFile = null, checks = 'success' } = {
     }
     if (method === 'GET' && route.includes('/pulls?')) return repo.prs.filter((p) => !p.merged);
     if (method === 'POST' && route.endsWith('/pulls')) {
-      const pr = { number: 7, node_id: 'PR_7', base: { sha: 'main-sha' }, head: { sha: 'head-sha', ref: body.head }, body: body.body };
+      const pr = {
+        number: 7,
+        node_id: 'PR_7',
+        base: { sha: 'main-sha', ref: body.base, repo: { full_name: SITE } },
+        head: { sha: 'head-sha', ref: body.head, repo: { full_name: SITE } },
+        body: body.body,
+      };
       repo.prs.push(pr);
       return pr;
     }
@@ -550,6 +556,56 @@ describe('release finish steps', () => {
       }),
       /package\.json differs from deterministic version-only bump/,
     );
+
+    // Rejects a PR whose base is not main or gets retargeted before merge.
+    for (const scenario of ['wrong-base-initially', 'retargeted-before-merge']) {
+      let pullReads = 0;
+      const compareCalls = [];
+      const baseApi = async (method, route, body) => {
+        if (method === 'GET' && route.endsWith('/git/ref/heads/main')) return { object: { sha: 'real-main-sha' } };
+        if (method === 'GET' && route.includes('/contents/published-skill.json')) return { content: enc(pointerJson('4.13.1', 'a'.repeat(64))), sha: 'old' };
+        if (method === 'GET' && route.includes('/contents/published-skill-beta.json?ref=head-sha')) return { content: enc(pointerJson('4.14.0', SUM)), sha: 'new' };
+        if (method === 'GET' && route.includes('/contents/published-skill-beta.json')) throw notFound();
+        if (method === 'PUT' && route.includes('/contents/published-skill-beta.json')) return {};
+        if (method === 'POST' && route.endsWith('/git/refs')) return {};
+        if (method === 'GET' && route.includes('/pulls?')) {
+          assert.match(route, /base=main/);
+          return [{
+            number: 9,
+            node_id: 'PR_9',
+            base: { sha: 'attacker-base', ref: scenario === 'wrong-base-initially' ? 'attacker' : 'main', repo: { full_name: SITE } },
+            head: { sha: 'head-sha', ref: 'release/beta-4.14.0', repo: { full_name: SITE } },
+          }];
+        }
+        if (method === 'GET' && route.endsWith('/pulls/9')) {
+          pullReads += 1;
+          const badBase = scenario === 'wrong-base-initially' || pullReads > 1;
+          return {
+            number: 9,
+            node_id: 'PR_9',
+            base: { sha: 'attacker-base', ref: badBase ? 'attacker' : 'main', repo: { full_name: SITE } },
+            head: { sha: 'head-sha', ref: 'release/beta-4.14.0', repo: { full_name: SITE } },
+            state: 'open',
+            merged: false,
+          };
+        }
+        if (method === 'GET' && route.includes('/compare/')) {
+          compareCalls.push(route);
+          assert.match(route, /\/compare\/real-main-sha\.\.\.head-sha$/, 'must compare against independently fetched main SHA');
+          return { files: [{ filename: POINTER }] };
+        }
+        if (method === 'GET' && route.includes('/check-runs')) {
+          return { check_runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] };
+        }
+        if (method === 'PUT' && route.endsWith('/merge')) throw new Error('must never merge retargeted PR');
+        throw new Error(`unexpected ${method} ${route}`);
+      };
+      await assert.rejects(
+        movePointer(baseApi, { channel: 'beta', version: '4.14.0', sha256: SUM, served: async () => ({ beta: '4.14.0' }), ...quick }),
+        (e) => e instanceof NeedsPerson && /targets attacker, not main/.test(e.message),
+      );
+      if (scenario === 'retargeted-before-merge') assert.equal(compareCalls.length, 1);
+    }
 
     // Disallowed path fails closed before any API call.
     await assert.rejects(

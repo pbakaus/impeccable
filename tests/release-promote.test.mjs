@@ -9,7 +9,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { gates, getJson, promotePr, runPromotion, npmTags, fullReleases, packageDiffOk, bunLockDiffOk, withoutPublishConfig, bookkeeping, generatedPaths } from '../scripts/release-promote.mjs';
 import { NeedsPerson } from '../scripts/release-pro.mjs';
 import { signBundle, publicKeyHex } from '../scripts/sign-bundle.mjs';
-import { movePointer, pointerJson } from '../scripts/release-finish.mjs';
+import { movePointer, pointerJson, SITE } from '../scripts/release-finish.mjs';
 
 const V = '4.14.0';
 const TAG_SHA = 't'.repeat(40);
@@ -369,9 +369,9 @@ describe('stable pointer', () => {
       if (route.endsWith('/git/ref/heads/main')) return { object: { sha: 'm' } };
       if (route.endsWith('/git/refs')) { branches[body.ref.replace('refs/heads/', '')] = {}; return {}; }
       if (route.includes('/pulls?')) return [];
-      if (method === 'POST' && route.endsWith('/pulls')) return { number: 5, base: { sha: 'm' }, head: { sha: 'p' }, branch: body.head, title: body.title };
+      if (method === 'POST' && route.endsWith('/pulls')) return { number: 5, base: { sha: 'm', ref: 'main', repo: { full_name: SITE } }, head: { sha: 'p', repo: { full_name: SITE } }, branch: body.head, title: body.title };
       if (route.includes('/compare/')) return { files: [{ filename: 'published-skill.json' }] };
-      if (route.endsWith('/pulls/5')) return { number: 5, node_id: 'S5', base: { sha: 'm' }, head: { sha: 'p' }, state: merged ? 'closed' : 'open', merged };
+      if (route.endsWith('/pulls/5')) return { number: 5, node_id: 'S5', base: { sha: 'm', ref: 'main', repo: { full_name: SITE } }, head: { sha: 'p', repo: { full_name: SITE } }, state: merged ? 'closed' : 'open', merged };
       if (route.includes('/check-runs')) return { check_runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] };
       if (route.endsWith('/pulls/5/merge')) { merged = true; Object.assign(files, Object.values(branches).at(-1)); return {}; }
       throw new Error(`unexpected ${method} ${route}`);

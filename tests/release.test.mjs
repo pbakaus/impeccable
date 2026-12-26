@@ -191,15 +191,31 @@ describe('release.mjs guards', () => {
     }
   });
 
-  it('dry-runs a clean engine release: tags only, CI publishes', () => {
+  it('dry-runs a clean engine preflight and refuses non-dry-run standalone tagging', () => {
     const { code, stdout } = runRelease(workDir, 'engine');
     assert.equal(code, 0, stdout);
     assert.match(stdout, /Engine 0\.1\.0/);
     assert.match(stdout, /2 platform package pins agree/);
-    assert.match(stdout, /\[dry-run\] git tag -a engine-v0\.1\.0/);
-    assert.match(stdout, /\[dry-run\] git push origin engine-v0\.1\.0/);
+    assert.doesNotMatch(stdout, /git tag -a engine-v0\.1\.0/);
+    assert.doesNotMatch(stdout, /git push origin engine-v0\.1\.0/);
     assert.doesNotMatch(stdout, /gh release create/);
-    assert.match(stdout, /release-engine workflow/);
+    assert.match(stdout, /gh workflow run release\.yml --ref main -f version=0\.1\.0/);
+
+    let realCode = 0;
+    let realStderr = '';
+    try {
+      execFileSync(process.execPath, ['scripts/release.mjs', 'engine'], {
+        cwd: workDir,
+        encoding: 'utf-8',
+        env: { ...process.env, ...ENGINE_GUARDS_OFF, ...ACCOUNT_OFF, IMPECCABLE_PRO_RULES_URL: proRulesUrl },
+      });
+    } catch (err) {
+      realCode = err.status ?? 1;
+      realStderr = err.stderr ?? '';
+    }
+    assert.notEqual(realCode, 0);
+    assert.match(realStderr, /Standalone engine releases are retired.*release\.yml/);
+    assert.equal(git(workDir, 'tag', '-l', 'engine-v0.1.0').trim(), '');
   });
 
   it('engine: refuses when package.json platform pins disagree with ENGINE_VERSION', () => {

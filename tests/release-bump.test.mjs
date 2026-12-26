@@ -155,4 +155,25 @@ describe('release-bump', () => {
     assert.equal(isAllowedBookkeepingPath('.claude/../scripts/evil.mjs', gen), false);
     assert.equal(isAllowedBookkeepingPath('/etc/passwd', gen), false);
   });
+
+  it('exportBookkeeping normalizes *.cmd working-tree CRLF to canonical LF Git blobs per .gitattributes', () => {
+    const dir = fs.mkdtempSync(path.join(tmp, 'cmd-eol-'));
+    git(dir, 'init', '-q');
+    git(dir, 'config', 'user.email', 'test@example.com');
+    git(dir, 'config', 'user.name', 'Test');
+    fs.mkdirSync(path.join(dir, '.github/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.github/workflows/sync-generated-output.yml'), 'GENERATED_PATHS=(\n  .claude\n)\n');
+    fs.writeFileSync(path.join(dir, '.gitattributes'), '*.cmd text eol=crlf\n');
+    fs.mkdirSync(path.join(dir, '.claude/skills/impeccable/scripts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.claude/skills/impeccable/scripts/impeccable.cmd'), '@echo off\r\necho old\r\n');
+    git(dir, 'add', '.github/workflows/sync-generated-output.yml', '.gitattributes', '.claude/skills/impeccable/scripts/impeccable.cmd');
+    git(dir, 'commit', '-q', '-m', 'add cmd');
+    // Update with CRLF on disk, as scripts/build.js emits for cmd.exe.
+    fs.writeFileSync(path.join(dir, '.claude/skills/impeccable/scripts/impeccable.cmd'), '@echo off\r\necho new\r\n');
+    const manifest = exportBookkeeping(dir, { version: '4.14.0', generated: ['.claude'] });
+    const cmdEntry = manifest.entries.find((e) => e.path.endsWith('impeccable.cmd'));
+    assert.ok(cmdEntry);
+    const blob = Buffer.from(cmdEntry.contentBase64, 'base64').toString('utf8');
+    assert.equal(blob, '@echo off\necho new\n', 'Git blob must be LF-normalized per .gitattributes');
+  });
 });

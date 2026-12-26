@@ -13,6 +13,7 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -195,8 +196,13 @@ export function bumpVersions(root, version, { cargoLock = false } = {}) {
   return updated;
 }
 
-function git(root, args) {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+function git(root, args, { env, encoding = 'utf8' } = {}) {
+  return execFileSync('git', args, {
+    cwd: root,
+    encoding,
+    env: env ? { ...process.env, ...env } : process.env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 }
 
 /** Collect `100755` paths and executable `skill/scripts/*` basenames from git HEAD. */
@@ -245,26 +251,55 @@ export function exportBookkeeping(root, { version, generated = readGeneratedPath
   }
 
   const entries = [];
+  if (sorted.length === 0) {
+    return { schema: 1, version, baseSha, entries };
+  }
+  // Reject symlinks or non-regular files up front before staging.
   for (const file of sorted) {
     const abs = path.join(root, file);
-    if (!fs.existsSync(abs)) {
-      entries.push({ path: file, deleted: true });
-      continue;
-    }
+    if (!fs.existsSync(abs)) continue;
     const stat = fs.lstatSync(abs);
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(`refusing non-regular file in bookkeeping manifest: ${file}`);
     }
-    const isExecHint = execPaths.has(file) || [...execScriptNames].some((name) => file.endsWith(`/scripts/${name}`));
-    const mode = process.platform === 'win32'
-      ? (isExecHint ? '100755' : '100644')
-      : ((stat.mode & 0o111) !== 0 ? '100755' : '100644');
-    entries.push({
-      path: file,
-      mode,
-      contentBase64: fs.readFileSync(abs).toString('base64'),
-    });
   }
+  // Stage allowed paths into an isolated temporary Git index so Git applies
+  // .gitattributes clean filters (e.g. normalizing *.cmd CRLF working-tree
+  // files to canonical LF blobs in Git) and omits no-op working-tree noise.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-bookkeeping-idx-'));
+  const indexFile = path.join(tmpDir, 'index');
+  const idxEnv = { GIT_INDEX_FILE: indexFile };
+  try {
+    git(root, ['read-tree', 'HEAD'], { env: idxEnv });
+    git(root, ['add', '-A', '--', ...sorted], { env: idxEnv });
+    const diffOut = git(root, ['diff-index', '--cached', '--raw', '-z', '--no-renames', 'HEAD'], { env: idxEnv });
+    const parts = diffOut.split('\0').filter((s) => s.length > 0);
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const meta = parts[i].replace(/^:/, '').split(' ');
+      const file = parts[i + 1].replace(/\\/g, '/');
+      const [, newMode, , newOid, status] = meta;
+      if (!isAllowedBookkeepingPath(file, generated)) {
+        throw new Error(`refusing to export non-bookkeeping changes: ${file}`);
+      }
+      if (status === 'D') {
+        entries.push({ path: file, deleted: true });
+        continue;
+      }
+      const isExecHint = execPaths.has(file) || [...execScriptNames].some((name) => file.endsWith(`/scripts/${name}`));
+      const mode = process.platform === 'win32'
+        ? (isExecHint ? '100755' : '100644')
+        : (newMode === '100755' ? '100755' : '100644');
+      const blob = git(root, ['cat-file', 'blob', newOid], { env: idxEnv, encoding: null });
+      entries.push({
+        path: file,
+        mode,
+        contentBase64: blob.toString('base64'),
+      });
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  entries.sort((a, b) => a.path.localeCompare(b.path));
   return { schema: 1, version, baseSha, entries };
 }
 

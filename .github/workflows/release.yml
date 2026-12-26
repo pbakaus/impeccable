@@ -556,9 +556,6 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      - if: needs.gates.outputs.auto_bump == 'true'
-        uses: ./.github/actions/setup-bun
-
       - name: npm supports trusted publishing
         run: |
           v="$(npm --version)"
@@ -571,7 +568,22 @@ jobs:
           name: release-notes
           path: release-notes
 
-      - name: Generate and commit verified release bookkeeping from main
+      # Pure Node stdlib bookkeeping generation: zero npm/bun install, zero third-party
+      # dependencies, and zero release App credentials in env.
+      - name: Generate release bookkeeping from main
+        if: needs.gates.outputs.auto_bump == 'true'
+        run: |
+          set -euo pipefail
+          rm -rf bookkeeping-work bookkeeping
+          mkdir -p bookkeeping
+          git clone --no-hardlinks --quiet . bookkeeping-work
+          git -C bookkeeping-work checkout -q --detach "$SHA"
+          node scripts/release-bump.mjs bump --version "$VERSION" --cargo-lock --root bookkeeping-work
+          node bookkeeping-work/scripts/build.js --no-zips
+          node scripts/release-bump.mjs export-bookkeeping --version "$VERSION" --root bookkeeping-work --out bookkeeping/bookkeeping.json
+          rm -rf bookkeeping-work
+
+      - name: Commit verified release bookkeeping to release branch
         id: bump
         env:
           RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
@@ -579,44 +591,6 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$AUTO_BUMP" = "true" ]; then
-            rm -rf bookkeeping-work bookkeeping
-            mkdir -p bookkeeping
-            git clone --no-hardlinks --quiet . bookkeeping-work
-            git -C bookkeeping-work checkout -q --detach "$SHA"
-            node scripts/release-bump.mjs bump --version "$VERSION" --cargo-lock --root bookkeeping-work
-            cp bookkeeping-work/package.json bookkeeping-work/package.json.release-bak
-            (
-              cd bookkeeping-work
-              bun -e '
-                const fs = require("fs");
-                const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-                const lock = Bun.JSONC.parse(fs.readFileSync("bun.lock", "utf8")).workspaces?.[""] ?? {};
-                const norm = (o) => JSON.stringify(Object.entries(o ?? {}).sort(([a], [b]) => a.localeCompare(b)));
-                for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
-                  if (norm(pkg[field]) !== norm(lock[field])) {
-                    console.error(`::error::package.json ${field} drifted from bun.lock`);
-                    process.exit(1);
-                  }
-                }
-                const optNames = new Set([
-                  ...Object.keys(pkg.optionalDependencies ?? {}),
-                  ...Object.keys(lock.optionalDependencies ?? {}),
-                ]);
-                for (const name of optNames) {
-                  if (!name.startsWith("@impeccable/cli-") && pkg.optionalDependencies?.[name] !== lock.optionalDependencies?.[name]) {
-                    console.error(`::error::optionalDependency ${name} drifted from bun.lock`);
-                    process.exit(1);
-                  }
-                }
-                pkg.optionalDependencies = lock.optionalDependencies;
-                fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
-              '
-              bun install --frozen-lockfile --omit=optional --ignore-scripts
-              mv -f package.json.release-bak package.json
-              bun run scripts/build.js
-            )
-            node scripts/release-bump.mjs export-bookkeeping --version "$VERSION" --root bookkeeping-work --out bookkeeping/bookkeeping.json
-            rm -rf bookkeeping-work
             node scripts/release-finish.mjs bookkeeping --branch "$BRANCH" --base "$SHA" --version "$VERSION" --manifest bookkeeping/bookkeeping.json
           else
             echo "bump_sha=${SHA}" >> "$GITHUB_OUTPUT"

@@ -229,6 +229,14 @@ describe('workflow execution boundaries', () => {
     expect(publish.steps[promoteIdx]?.run).toContain('release-promote.mjs');
     expect(publish.steps[promoteIdx]?.run).toContain('--sha "$TAG_SHA"');
 
+    // publish must never install or execute third-party npm/bun packages (pure Node stdlib bookkeeping).
+    const publishText = JSON.stringify(publish);
+    expect(publishText).not.toContain('setup-bun');
+    expect(publishText).not.toContain('bun install');
+    const genBookkeepingStep = publish.steps.find((st) => st.name === 'Generate release bookkeeping from main');
+    expect(genBookkeepingStep?.run).toContain('--no-zips');
+    expect(genBookkeepingStep?.env?.RELEASE_APP_PRIVATE_KEY).toBeUndefined();
+
     // Artifact downloads stay on the same-run runtime-token path (never github-token / run-id).
     for (const [jobName, job] of Object.entries(release.jobs)) {
       for (const st of job.steps ?? []) {
