@@ -4422,6 +4422,11 @@ describe('walk worker', () => {
       const longDelete = { action: 'click', x: 30, y: 1, item: long, ...marked('delete') };
       assert.deepEqual(await yesAfter('mouse', longDelete, () => undefined), DONE, 'the same long name');
       assert.deepEqual(await yesAfter('mouse', longDelete, () => { at[30].innerText = at[30].textContent = 'Delete all the finished to-dos from the list you share with work'; }), HELD, 'another long name');
+      // So is one whose short label stays while its long text changes: `said` alone can't tell.
+      at[35].innerText = at[35].textContent = long;
+      const shortLabel = { action: 'click', x: 35, y: 1, item: long };
+      assert.deepEqual(await yesAfter('mouse', shortLabel, () => undefined), DONE, 'the same long text under a short label');
+      assert.deepEqual(await yesAfter('mouse', shortLabel, () => { at[35].innerText = at[35].textContent = 'Delete all the finished to-dos from the list you share with work'; }), HELD, 'another long text under the same short label');
       // A row whose relative times and counts move by themselves is the same row on the same node; another node whose row
       // differs only there is another item, and so is the same node whose clock time, duration or bare number changed.
       const fern = (when) => node('li', `Fern\nwatered ${when}\n5 likes\nEdit Delete`, {}, null, false);

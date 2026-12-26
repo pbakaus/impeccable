@@ -275,11 +275,11 @@ const steady = (row) => String(row ?? '').replace(TICKS, ' ').replace(/\s+/g, ' 
  * Whether a press read right before a Yes presses it (`pressedNow`) is the one asked about: the same control in the same
  * row. A row that can't be told is held to the very node asked about, as two like buttons in one box swap unseen. A row
  * whose times or counts moved by themselves is the same row only on that very node: another row that differs only
- * there is another item. A button `said` has no name for is held to its whole one.
+ * there is another item. A button is held to its whole name too, as a short label can stay while its text changes.
  */
 function samePress(asked, now) {
   if (now?.said !== asked.said) return false;
-  if (asked.said === null && steady(now.name) !== steady(asked.name)) return false;
+  if (steady(now.name) !== steady(asked.name)) return false;
   if (now.row === asked.row) return asked.row !== '' || now.node === asked.node;
   return asked.row !== '' && now.node !== undefined && now.node === asked.node && steady(now.row) === steady(asked.row);
 }
