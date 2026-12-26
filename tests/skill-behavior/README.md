@@ -672,7 +672,7 @@ guard, not a routing check. A critique that prints its report and then stops,
 asking nothing and printing no `Questions skipped: <reason>` line, is an
 incomplete run: the close is half the deliverable, and `polish` downstream has
 no priorities to inherit without it. The fixture page is deliberately broken
-enough to put the report past the three-Priority-Issue threshold, so the run
+enough to put the report past the three-finding threshold, so the run
 cannot reach the skip branch on merit. The assertion is deliberately loose about
 *how* the run closes, because either close is valid; what it forbids is neither.
 

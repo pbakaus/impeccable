@@ -224,7 +224,7 @@ describe('skill reference authoring contracts', () => {
   it('reads project personas from PRODUCT.md, not the retired Design Context section (#985)', () => {
     const critique = readFileSync(join(ROOT, 'skill/reference/critique.md'), 'utf-8');
     assert.doesNotMatch(critique, /Design Context/);
-    assert.match(critique, /PRODUCT\.md has a `## Users` section/);
+    assert.match(critique, /personas from PRODUCT\.md's `## Users`/);
   });
 
   it('scales onboard empty states by type and lists permissive tour libraries (#985)', () => {
