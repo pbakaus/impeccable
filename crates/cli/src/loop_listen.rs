@@ -1363,16 +1363,16 @@ fn claim_listener(account: &Account) -> Result<Option<std::fs::File>, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&path).map_err(|e| format!("loop listen: cannot open {}: {e}", path.display()))?;
+    let file = options.open(&path).map_err(|e| format!("loop listen: cannot open {}: {e}", path.display()))?;
+    // The process id goes beside the lock: Windows keeps a locked file's bytes from other handles.
+    let pid_path = dir.join("listen.pid");
     match file.try_lock() {
         Ok(()) => {
-            let _ = file.set_len(0);
-            let _ = file.write_all(std::process::id().to_string().as_bytes());
-            let _ = file.flush();
+            let _ = std::fs::write(&pid_path, std::process::id().to_string());
             Ok(Some(file))
         }
         Err(std::fs::TryLockError::WouldBlock) => {
-            let pid = std::fs::read_to_string(&path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+            let pid = std::fs::read_to_string(&pid_path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
             let who = pid.map(|p| format!(" (process {p})")).unwrap_or_default();
             Err(format!(
                 "Another `impeccable loop listen`{who} is already listening for this sign-in on this machine. One listener wakes every session; stop it before starting another."

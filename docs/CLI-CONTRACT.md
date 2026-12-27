@@ -3569,7 +3569,8 @@ they print the sign-in line; `loop listen` when signed out, expired or refused
 (401); and journeys.
 
 `loop listen` is one per sign-in per machine: while one runs it holds
-`listen.lock` in the account's folder (it writes its process id there), and a
+`listen.lock` in the account's folder (its process id goes in `listen.pid`
+beside it), and a
 second one for the same sign-in, other than `--once`, prints ``Another `impeccable
 loop listen` (process <pid>) is already listening for this sign-in on this
 machine. One listener wakes every session; stop it before starting another.``
