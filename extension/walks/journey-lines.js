@@ -122,6 +122,7 @@ export default {
     "bad-url": {
       "cli": "A journey can't open {url}. It opens public websites, your previews and localhost. Check the address, then run this again.",
       "cli-pr": "Impeccable can't open the preview of pull request #{pr} for a journey. Give --url with an address to start on instead.",
+      "cli-cloud": "A cloud journey can't open {url}. It opens your previews only. For a public website or localhost, leave out --cloud so it runs in your Chrome.",
       "panel": "A journey can’t open this page. It opens public sites and localhost, not private network addresses or Impeccable’s own pages.",
       "mcp": "A journey can't open {url|that address}. It opens public websites, previews Impeccable knows, and localhost. Ask the person for an address like that."
     },
