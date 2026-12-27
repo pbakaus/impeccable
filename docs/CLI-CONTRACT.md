@@ -3719,7 +3719,7 @@ Within a single 30-second budget it loads the page once at desktop 1440×900
 and once at phone 390×844, hides consent banners and overlays as the URL scan
 does, scrolls through it a window at a time (2.5 s at most) so what loads on
 scroll is there, and takes a full-page JPEG at quality 80, at most 20000 px
-tall. A capture over 300,000 bytes is re-encoded at 60, then 40, then cut
+tall. A capture over 1,000,000 bytes is re-encoded at 60, then 40, then cut
 from the bottom (to seven tenths at a time, never below the viewport height)
 until it fits; the height sent is the height kept. When the full-page capture
 fails or never fits, the first screen is taken instead, as a viewport JPEG
