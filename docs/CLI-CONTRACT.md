@@ -3568,6 +3568,19 @@ missing the scope; `status` signed out, in text and `--json`; `taste` and `taste
 they print the sign-in line; `loop listen` when signed out, expired or refused
 (401); and journeys.
 
+`loop listen` is one per sign-in per machine: while one runs it holds
+`listen.lock` in the account's folder (it writes its process id there), and a
+second one for the same sign-in, other than `--once`, prints ``Another `impeccable
+loop listen` (process <pid>) is already listening for this sign-in on this
+machine. One listener wakes every session; stop it before starting another.``
+and exits 1 before it asks the service for anything. Every events connect spends
+from the person's connect budget, which their Loop app shares. Between connects
+it waits 1 s, doubling to at most 300 s, each wait drawn from the upper half of
+its step; a connection that stayed up 15 s starts the steps over. A refused
+connect (429) waits at least its `Retry-After` in seconds (30 when it gives
+none, at most 3600) plus up to a fifth more, and prints `loop listen: the service
+asked this sign-in to slow down; connecting again in <n>s`.
+
 ## DESIGN.md sync
 
 There is no `impeccable health` verb and no `impeccable uploads` verb any more:

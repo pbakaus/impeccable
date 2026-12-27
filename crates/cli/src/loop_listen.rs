@@ -55,6 +55,13 @@ const EXIT_TIMEOUT: i32 = 124;
 const MAX_FRAME_BYTES: usize = 65_536;
 const MAX_DRAIN_PAGES: usize = 1_000;
 const SEEN_CAP: usize = 4_096;
+/// The first pause before reconnecting; each failed connect doubles it up to [`BACKOFF_CAP`].
+const BACKOFF_START: Duration = Duration::from_secs(1);
+/// The longest pause between connects. The service refills a person's connects one every 30 s
+/// (10 at most), so a listener that retried every 30 s forever would keep that bucket empty.
+const BACKOFF_CAP: Duration = Duration::from_secs(300);
+/// The longest `Retry-After` honoured; a longer one is read as this.
+const RETRY_AFTER_CAP: Duration = Duration::from_secs(3_600);
 const WORKER_COUNT: usize = 4;
 const DISPATCH_QUEUE_CAP: usize = 128;
 
@@ -599,6 +606,13 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
             }
         };
     }
+    let _listener = match claim_listener(&account) {
+        Ok(f) => f,
+        Err(e) => {
+            io.err(&format!("{e}\n"));
+            return 1;
+        }
+    };
     match listen_loop(&account, &opts, io, None, RETRY_INTERVAL) {
         Ok(ListenOutcome::Done) => 0,
         Ok(ListenOutcome::TimedOut) => {
@@ -1282,6 +1296,92 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     out
 }
 
+/// Pauses between connects: exponential from [`BACKOFF_START`] to [`BACKOFF_CAP`], each one
+/// drawn from the upper half of its step so listeners refused together do not retry together,
+/// and never shorter than a refusal's `Retry-After`.
+#[derive(Debug)]
+struct Backoff {
+    step: Duration,
+}
+
+impl Backoff {
+    fn new() -> Self {
+        Self { step: BACKOFF_START }
+    }
+
+    fn reset(&mut self) {
+        self.step = BACKOFF_START;
+    }
+
+    /// The next pause, with `roll` the jitter (any u64; tests pass fixed ones).
+    fn pause(&mut self, retry_after: Option<Duration>, roll: u64) -> Duration {
+        let step = self.step;
+        self.step = (self.step * 2).min(BACKOFF_CAP);
+        let frac = (roll % 1_000_000) as f64 / 1_000_000.0;
+        let jittered = step / 2 + (step / 2).mul_f64(frac);
+        match retry_after {
+            Some(asked) => {
+                let asked = asked.min(RETRY_AFTER_CAP);
+                // Up to a fifth past what was asked, so refused listeners spread out.
+                (asked + asked.mul_f64(0.2 * frac)).max(jittered)
+            }
+            None => jittered,
+        }
+    }
+}
+
+fn jitter_roll() -> u64 {
+    u64::from_le_bytes(random_bytes::<8>())
+}
+
+/// Seconds from a `Retry-After` header (the delay form; a date is ignored).
+fn parse_retry_after(header_text: &str) -> Option<Duration> {
+    header_text.split("\r\n").skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if !k.trim().eq_ignore_ascii_case("retry-after") {
+            return None;
+        }
+        v.trim().parse::<u64>().ok().map(Duration::from_secs)
+    })
+}
+
+/// Holds this machine's one listener for a sign-in: `listen.lock` in the account's folder,
+/// locked for as long as the process runs. A second `loop listen` for the same sign-in finds it
+/// held and stops before it asks the service for anything, since every connect spends from a
+/// budget the person's Loop app shares.
+/// `None` when the folder is missing: nobody is signed in, and the listener says so itself.
+fn claim_listener(account: &Account) -> Result<Option<std::fs::File>, String> {
+    let dir = account.dir();
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let path = dir.join("listen.lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|e| format!("loop listen: cannot open {}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.set_len(0);
+            let _ = file.write_all(std::process::id().to_string().as_bytes());
+            let _ = file.flush();
+            Ok(Some(file))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let pid = std::fs::read_to_string(&path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+            let who = pid.map(|p| format!(" (process {p})")).unwrap_or_default();
+            Err(format!(
+                "Another `impeccable loop listen`{who} is already listening for this sign-in on this machine. One listener wakes every session; stop it before starting another."
+            ))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("loop listen: cannot lock {}: {e}", path.display())),
+    }
+}
+
 fn listen_loop(
     account: &Account,
     opts: &Options,
@@ -1306,7 +1406,7 @@ fn listen_loop(
     } else {
         None
     };
-    let mut backoff = Duration::from_secs(1);
+    let mut backoff = Backoff::new();
     let mut sessions = 0usize;
     let mut seeded = opts.replay;
 
@@ -1340,16 +1440,16 @@ fn listen_loop(
                     return Err(msg);
                 }
                 io.err(&format!("{msg}\n"));
-                let Ok(wait) = remaining_budget(deadline, backoff) else {
+                let Ok(wait) = remaining_budget(deadline, backoff.pause(None, jitter_roll())) else {
                     return Ok(ListenOutcome::TimedOut);
                 };
                 std::thread::sleep(wait);
-                backoff = (backoff * 2).min(Duration::from_secs(30));
                 continue;
             }
         };
 
         let started = Instant::now();
+        let mut retry_after = None;
         match WsClient::connect(&ws_url, &token, deadline) {
             Ok(mut ws) => {
                 if !seeded {
@@ -1399,11 +1499,10 @@ fn listen_loop(
                                     return Err(e);
                                 }
                             }
-                            let Ok(wait) = remaining_budget(deadline, backoff) else {
+                            let Ok(wait) = remaining_budget(deadline, backoff.pause(None, jitter_roll())) else {
                                 return Ok(ListenOutcome::TimedOut);
                             };
                             std::thread::sleep(wait);
-                            backoff = (backoff * 2).min(Duration::from_secs(30));
                             continue;
                         }
                     }
@@ -1531,7 +1630,7 @@ fn listen_loop(
                     }
                 }
                 if started.elapsed() >= Duration::from_secs(15) {
-                    backoff = Duration::from_secs(1);
+                    backoff.reset();
                 }
             }
             Err(WsConnectError::TimedOut) => {
@@ -1554,6 +1653,13 @@ fn listen_loop(
                         return Err(msg);
                     }
                 }
+            }
+            Err(WsConnectError::RateLimited(asked)) => {
+                if deadline_expired(deadline) {
+                    return Ok(ListenOutcome::TimedOut);
+                }
+                // Refused before anything was read: the person's connect budget is spent.
+                retry_after = Some(asked.unwrap_or(Duration::from_secs(30)));
             }
             Err(WsConnectError::HttpStatus(403)) => {
                 return Err("This account does not have access to Loop deliveries.".into());
@@ -1581,11 +1687,17 @@ fn listen_loop(
                 return Ok(ListenOutcome::Done);
             }
         }
-        let Ok(wait) = remaining_budget(deadline, backoff) else {
+        let pause = backoff.pause(retry_after, jitter_roll());
+        if retry_after.is_some() {
+            io.err(&format!(
+                "loop listen: the service asked this sign-in to slow down; connecting again in {}s\n",
+                pause.as_secs().max(1)
+            ));
+        }
+        let Ok(wait) = remaining_budget(deadline, pause) else {
             return Ok(ListenOutcome::TimedOut);
         };
         std::thread::sleep(wait);
-        backoff = (backoff * 2).min(Duration::from_secs(30));
     }
 }
 
@@ -1597,6 +1709,8 @@ enum WsConnectError {
     Io(String),
     Tls(String),
     HttpStatus(u16),
+    /// A 429, with its `Retry-After` when it gave one in seconds.
+    RateLimited(Option<Duration>),
     BadHandshake(String),
     TimedOut,
 }
@@ -1608,6 +1722,7 @@ impl std::fmt::Display for WsConnectError {
             Self::Io(e) => write!(f, "network error: {e}"),
             Self::Tls(e) => write!(f, "TLS error: {e}"),
             Self::HttpStatus(code) => write!(f, "HTTP {code}"),
+            Self::RateLimited(_) => write!(f, "HTTP 429"),
             Self::BadHandshake(e) => write!(f, "WebSocket handshake failed: {e}"),
             Self::TimedOut => write!(f, "timed out"),
         }
@@ -2021,6 +2136,9 @@ impl WsClient {
             .nth(1)
             .and_then(|s| s.parse::<u16>().ok())
             .ok_or_else(|| WsConnectError::BadHandshake(format!("bad status line: {status_line}")))?;
+        if status_code == 429 {
+            return Err(WsConnectError::RateLimited(parse_retry_after(&header_text)));
+        }
         if status_code != 101 {
             return Err(WsConnectError::HttpStatus(status_code));
         }
@@ -3416,6 +3534,141 @@ mod tests {
         assert_eq!(lines.len(), 1);
         let v: Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(v["itemId"], "card-fast");
+    }
+
+    /// The service's per-person connect budget (`connects`: 10 at most, one back every 30 s),
+    /// with its `Retry-After` of the seconds until the next one.
+    struct ConnectBudget {
+        tokens: f64,
+        at: f64,
+    }
+
+    impl ConnectBudget {
+        fn spend(&mut self, now: f64) -> Result<(), Duration> {
+            self.tokens = (self.tokens + (now - self.at) / 30.0).min(10.0);
+            self.at = now;
+            if self.tokens < 1.0 {
+                return Err(Duration::from_secs(((1.0 - self.tokens) * 30.0).ceil() as u64));
+            }
+            self.tokens -= 1.0;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn backoff_against_the_services_connect_budget_never_keeps_it_empty() {
+        // Worst case: every connect that gets in is dropped at once, so the backoff never resets.
+        let mut budget = ConnectBudget { tokens: 10.0, at: 0.0 };
+        let mut backoff = Backoff::new();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let (mut now, mut attempts, mut refused_late) = (0.0f64, 0usize, 0usize);
+        let mut last_refused = false;
+        while now < 3_600.0 {
+            attempts += 1;
+            let asked = budget.spend(now).err();
+            if asked.is_some() {
+                assert!(!last_refused, "refused twice running at {now}s: the wait was shorter than Retry-After");
+                if now > 1_800.0 {
+                    refused_late += 1;
+                }
+            }
+            last_refused = asked.is_some();
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let pause = backoff.pause(asked, seed >> 11);
+            if let Some(a) = asked {
+                assert!(pause >= a, "paused {pause:?}, asked {a:?}");
+            }
+            assert!(pause <= BACKOFF_CAP.max(RETRY_AFTER_CAP));
+            now += pause.as_secs_f64();
+        }
+        assert!(attempts <= 40, "{attempts} connects in an hour");
+        assert_eq!(refused_late, 0, "the budget stayed empty past the first half hour");
+        assert!(budget.spend(now).is_ok(), "the budget had not refilled after an hour");
+    }
+
+    #[test]
+    fn backoff_jitters_within_the_upper_half_and_resets() {
+        let mut b = Backoff::new();
+        assert_eq!(b.pause(None, 0), Duration::from_millis(500));
+        assert!(b.pause(None, 999_999) < Duration::from_secs(2));
+        for _ in 0..20 {
+            b.pause(None, 0);
+        }
+        assert_eq!(b.pause(None, 0), BACKOFF_CAP / 2);
+        assert_eq!(b.pause(Some(Duration::from_secs(7_200)), 0), RETRY_AFTER_CAP);
+        b.reset();
+        assert_eq!(b.pause(Some(Duration::from_secs(10)), 500_000), Duration::from_secs(11));
+    }
+
+    #[test]
+    fn retry_after_is_read_in_seconds_and_a_date_is_ignored() {
+        assert_eq!(
+            parse_retry_after("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 17\r\nContent-Length: 0"),
+            Some(Duration::from_secs(17))
+        );
+        assert_eq!(parse_retry_after("HTTP/1.1 429 x\r\nretry-after: Wed, 21 Oct 2026 07:28:00 GMT"), None);
+        assert_eq!(parse_retry_after("HTTP/1.1 429 x\r\nContent-Length: 0"), None);
+    }
+
+    #[test]
+    fn a_second_listener_for_the_same_sign_in_stops_before_any_request() {
+        let tmp = std::env::temp_dir().join(format!("loop-listen-one-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Nothing listens on this port: a request would fail, not hang, and the test checks none is made.
+        let account = seed_signed_in_account(&tmp, "http://127.0.0.1:9");
+        let first = claim_listener(&account).expect("first listener");
+        let err = claim_listener(&account).expect_err("second listener");
+        assert!(err.contains("already listening for this sign-in"), "{err}");
+        assert!(err.contains(&format!("process {}", std::process::id())), "{err}");
+        drop(first);
+        assert!(claim_listener(&account).is_ok(), "the lock outlived its listener");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_refused_connect_waits_out_retry_after() {
+        let api_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        api_listener.set_nonblocking(true).unwrap();
+        let connects = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        let connects_srv = connects.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let api_thread = std::thread::spawn(move || {
+            while !stop_srv.load(std::sync::atomic::Ordering::SeqCst) {
+                let Ok((mut s, _)) = api_listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                let _ = s.set_nonblocking(false);
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                if req.starts_with("GET /cli/v1/needs-you/events") {
+                    connects_srv.lock().unwrap().push(Instant::now());
+                    let _ = s.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n");
+                }
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("loop-listen-429-{}", random_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let account = seed_signed_in_account(&tmp, &format!("http://{api_addr}"));
+        let opts = Options { timeout: Some(Duration::from_millis(4_500)), ..Options::default() };
+        let (mut io, captured) = Io::captured("", tmp.clone(), std::collections::HashMap::new());
+        let outcome = listen_loop(&account, &opts, &mut io, None, RETRY_INTERVAL).unwrap();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        api_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(outcome, ListenOutcome::TimedOut);
+        let at = connects.lock().unwrap().clone();
+        // At most 0 s, about 2 s and about 4 s: never sooner than the 2 s each refusal asked for.
+        assert!((1..=3).contains(&at.len()), "{} connects", at.len());
+        for w in at.windows(2) {
+            assert!(w[1] - w[0] >= Duration::from_secs(2), "reconnected after {:?}", w[1] - w[0]);
+        }
+        assert!(String::from_utf8_lossy(&captured.stderr.borrow()).contains("asked this sign-in to slow down"));
     }
 
     #[test]
