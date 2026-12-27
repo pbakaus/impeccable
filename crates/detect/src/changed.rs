@@ -68,16 +68,6 @@ fn git(cwd: &str, args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-/// `rev` peels to a commit. Used so `--changed <ref>` is not mistaken for a target.
-pub fn resolves_to_commit(cwd: &str, rev: &str) -> bool {
-    let spec = format!("{rev}^{{commit}}");
-    git(
-        cwd,
-        &["rev-parse", "--verify", "--quiet", "--end-of-options", &spec],
-    )
-    .is_some()
-}
-
 /// cwd's path inside the work tree (`""` at the top, `"apps/web/"` below it).
 /// `None` outside a work tree and inside `.git`.
 fn work_tree_prefix(cwd: &str) -> Option<String> {

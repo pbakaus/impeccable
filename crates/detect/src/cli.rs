@@ -50,10 +50,9 @@ Options:
   --changed[=<ref>]   Scan the UI files git reports as changed under the
                       current directory: modified or staged tracked files
                       and untracked files git does not ignore. With a ref
-                      (--changed=origin/main, or --changed origin/main),
-                      scan files changed since that ref's merge base with
-                      HEAD, including commits on this branch. Takes no
-                      targets
+                      (--changed=origin/main), scan files changed since
+                      that ref's merge base with HEAD, including commits
+                      on this branch. Takes no targets
   --quiet             In text mode, only print the final findings count
   --github            Write GitHub Actions annotations for each
                       finding. Not with --json, --sarif, --gitlab or --list-rules
@@ -138,7 +137,8 @@ Exit status:
 
 Fix mode:
   --fix rewrites only findings detect itself reports, on the same paths and
-  with the same config, scope, and inline ignores. Default rules:
+  with the same config, scope, and inline ignores. It accepts --changed
+  and --changed=<ref> to limit fixes to changed files. Default rules:
   codex-grid-background, dark-glow, extreme-negative-tracking, gradient-text,
   radial-halo, radial-spotlight-glow.
 
@@ -215,15 +215,14 @@ fn take_value_flag(args: &mut Vec<String>, name: &str) -> Option<Option<String>>
     found
 }
 
-/// `--changed` / `--changed=<ref>` / `--changed <ref>`. `None` when the flag
-/// is absent, `Some(None)` for a bare `--changed`, `Some(Some(ref))` when a
-/// base was given. The flag and its ref are removed so a ref is never a
-/// target. A following argument is a ref only when it does not start with
-/// `--` and resolves to a commit, so `--changed src` still treats `src` as
-/// a target. An empty ref (`--changed=` or `--changed ""`, an unset
-/// `$BASE_REF`) is kept as `Some(Some(""))` so the caller can reject it
-/// instead of quietly scanning only the work tree. The last occurrence wins.
-fn take_changed_flag(args: &mut Vec<String>, cwd: &str) -> Option<Option<String>> {
+/// `--changed` / `--changed=<ref>`. `None` when the flag is absent,
+/// `Some(None)` for a bare `--changed`, `Some(Some(ref))` when a base was
+/// given. Only `--changed=<ref>` takes a ref; a bare `--changed` leaves
+/// any following positional argument as a target. An empty ref
+/// (`--changed=`, an unset `$BASE_REF`) is kept as `Some(Some(""))` so
+/// the caller can reject it instead of quietly scanning only the work
+/// tree. The last occurrence wins.
+fn take_changed_flag(args: &mut Vec<String>) -> Option<Option<String>> {
     let mut found: Option<Option<String>> = None;
     let mut i = 0;
     while i < args.len() {
@@ -237,15 +236,7 @@ fn take_changed_flag(args: &mut Vec<String>, cwd: &str) -> Option<Option<String>
             continue;
         }
         args.remove(i);
-        match args.get(i).map(String::as_str) {
-            Some(v)
-                if v.is_empty()
-                    || (!v.starts_with("--") && crate::changed::resolves_to_commit(cwd, v)) =>
-            {
-                found = Some(Some(args.remove(i)));
-            }
-            _ => found = Some(None),
-        }
+        found = Some(None);
     }
     found
 }
@@ -999,9 +990,7 @@ fn detect_cli(
             std::rc::Rc::new(move |path: &str| should_ignore_detection_file(path, &cwd, &config))
         }),
     };
-    // Stripped before targets are read, so `--changed origin/main` does not
-    // treat the ref as a file argument.
-    let changed_flag = take_changed_flag(&mut args, &cwd);
+    let changed_flag = take_changed_flag(&mut args);
     let changed_mode = changed_flag.is_some();
     let targets: Vec<String> = expand_joined_url_targets(
         args.iter()
