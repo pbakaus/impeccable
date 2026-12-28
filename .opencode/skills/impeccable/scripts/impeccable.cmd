@@ -125,18 +125,26 @@ goto run
 
 set "version="
 if exist "%~dp0VERSION" set /p version=<"%~dp0VERSION"
-set "bin=%~dp0bin\windows-%arch%\impeccable.exe"
-if not exist "%bin%" goto no_sibling
+set "sibling_arch=%arch%"
+:try_sibling
+set "bin=%~dp0bin\windows-%sibling_arch%\impeccable.exe"
+set "probe_version="
+if not exist "%bin%" goto next_sibling
 if defined IMPECCABLE_LAUNCHER_PROBE goto sibling_ok
 if not defined version goto sibling_ok
 call :probe "%bin%"
 if "%probe_version%"=="%version%" goto sibling_ok
 if not defined probe_version set "probe_version=unknown"
 echo impeccable: skipping "%bin%": it reports engine %probe_version% but this skill pins %version%; delete it to stop this warning 1>&2
-goto no_sibling
+goto next_sibling
 :sibling_ok
 set "run=%bin%"
 goto run
+:next_sibling
+rem Windows on ARM runs x64 binaries, and offline bundles ship only that one.
+if not "%sibling_arch%"=="arm64" goto no_sibling
+set "sibling_arch=x64"
+goto try_sibling
 :no_sibling
 
 set "home_bin=%USERPROFILE%\.impeccable\bin\impeccable.exe"
