@@ -1261,11 +1261,12 @@ fn apply_server_sharing(
                     }
                 }
             } else if let Some(ref at) = incoming_updated_at {
-                match meta.server_updated_at.as_deref() {
-                    Some(prev) if at.as_str() < prev => return Ok(None),
-                    Some(prev) => at.as_str() == prev,
-                    None => false,
+                // A timestamp is not a revision: two Settings states can share one, so an equal
+                // `updatedAt` stays ignored, as an older one is. Only a numeric `rev` fills.
+                if meta.server_updated_at.as_deref().is_some_and(|prev| at.as_str() <= prev) {
+                    return Ok(None);
                 }
+                false
             } else {
                 false
             };
@@ -1787,6 +1788,33 @@ mod tests {
         .unwrap();
         assert!(on(&account).contains(&Kind::Screenshots));
         assert_eq!(read_raw(&account).unwrap().held_off, vec![Kind::Design], "a newer rev clears only the kinds it names");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_equal_timestamp_without_a_rev_never_fills_a_kind() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 5);
+        let at = "2026-12-29T10:00:00Z";
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "updatedAt": at, "sharing": { "critiques": true } }),
+        )
+        .unwrap();
+        assert_eq!(on(&account), vec![Kind::Critiques]);
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "updatedAt": at, "sharing": { "screenshots": true } }),
+        )
+        .unwrap();
+        assert!(is_undecided(&account, Kind::Screenshots));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

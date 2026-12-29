@@ -3581,7 +3581,8 @@ account Settings, synced via `/cli/v1/sharing`). Non-terminal (agent), `--quiet`
 their own; before uploading (outside CI and telemetry opt-outs), the CLI pulls
 the person's own authenticated Settings from `GET /cli/v1/sharing` so turning a
 kind on or off in Settings takes effect on the next run. A reply older than the
-revision this machine holds is ignored; one at that same revision applies only
+revision this machine holds is ignored; one at that same numeric `rev` (a reply
+carrying only an equal `updatedAt` is ignored too) applies only
 the kinds this machine has never recorded a choice for (a file written by a
 build that predates a kind), so a kind on in Settings is never stuck off. A
 kind kept off by a fail-closed rule (screenshots an older build turned on by
