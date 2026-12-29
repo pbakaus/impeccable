@@ -143,6 +143,7 @@ struct Stored {
     server_rev: Option<u64>,
     server_updated_at: Option<String>,
     pending_push: Vec<Kind>,
+    held_off: Vec<Kind>,
 }
 
 fn read_raw(account: &Account) -> Option<Stored> {
@@ -179,6 +180,7 @@ fn read_raw(account: &Account) -> Option<Stored> {
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let pending_push = read_kinds("pendingPush");
+    let held_off = read_kinds("heldOff");
     Some(Stored {
         subject,
         on,
@@ -189,6 +191,7 @@ fn read_raw(account: &Account) -> Option<Stored> {
         server_rev,
         server_updated_at,
         pending_push,
+        held_off,
     })
 }
 
@@ -384,6 +387,11 @@ struct StoredMeta {
     server_rev: Option<u64>,
     server_updated_at: Option<String>,
     pending_push: Vec<Kind>,
+    /// Kinds a fail-closed rule (`screenshotsMigrated`, a legacy `health.json` opt-out) keeps off,
+    /// including ones an earlier write already carried over as `heldOff`. They stay undecided, but
+    /// a reply at the same rev never counts them as never recorded. Saved as `heldOff` until the
+    /// edit turns them on or declines them.
+    vetoed: Vec<Kind>,
 }
 
 /// Persist `uploads.json` stamped exclusively with the caller-supplied, already-verified `subject`.
@@ -434,6 +442,14 @@ fn save_with_meta(
     }
     if !pending_ids.is_empty() {
         doc["pendingPush"] = json!(pending_ids);
+    }
+    let held_ids: Vec<&str> = Kind::ALL
+        .into_iter()
+        .filter(|k| meta.vetoed.contains(k) && !kinds.contains(k) && !declined.contains(k))
+        .map(Kind::id)
+        .collect();
+    if !held_ids.is_empty() {
+        doc["heldOff"] = json!(held_ids);
     }
     crate::store::write_private(&path(account), doc.to_string().as_bytes())
 }
@@ -687,8 +703,24 @@ fn change_within_for_subject(
                 server_rev: stored.server_rev,
                 server_updated_at: stored.server_updated_at.clone(),
                 pending_push: stored.pending_push.clone(),
+                vetoed: Vec::new(),
             };
-            (effective_on(account, stored), declined, meta)
+            let raw_on = stored.on.clone();
+            let held_off = stored.held_off.clone();
+            let legacy_design_off =
+                !stored.health_migrated && legacy_health_design_off(&account.home);
+            let now = effective_on(account, stored);
+            let mut vetoed: Vec<Kind> = raw_on.into_iter().filter(|k| !now.contains(k)).collect();
+            if legacy_design_off && !vetoed.contains(&Kind::Design) {
+                vetoed.push(Kind::Design);
+            }
+            for k in held_off {
+                if !vetoed.contains(&k) {
+                    vetoed.push(k);
+                }
+            }
+            let meta = StoredMeta { vetoed, ..meta };
+            (now, declined, meta)
         }
         None => (Vec::new(), Vec::new(), StoredMeta::default()),
     };
@@ -1136,6 +1168,7 @@ pub fn sync_from_server_for_upload(
                     server_rev: stored.server_rev,
                     server_updated_at: stored.server_updated_at,
                     pending_push: Vec::new(),
+                    held_off: Vec::new(),
                 });
                 for kind in stored.pending_push {
                     push_kind_with_token(
@@ -1212,24 +1245,47 @@ fn apply_server_sharing(
             {
                 return Ok(None);
             }
-            if let Some(rev) = incoming_rev {
-                if meta.server_rev.is_some_and(|prev| rev <= prev) {
-                    return Ok(None);
-                }
-                if meta.pending_push.is_empty() {
-                    meta.server_rev = Some(rev);
+            // A reply at the very rev this file already holds can still name a kind the file has
+            // no choice for at all, written by a build that predates the kind. Settings changes
+            // only by moving the rev, so that kind's value is the person's current choice: apply
+            // it, and leave every kind the file already decided alone. Older replies stay ignored.
+            let same = if let Some(rev) = incoming_rev {
+                match meta.server_rev {
+                    Some(prev) if rev < prev => return Ok(None),
+                    Some(prev) if rev == prev => true,
+                    _ => {
+                        if meta.pending_push.is_empty() {
+                            meta.server_rev = Some(rev);
+                        }
+                        false
+                    }
                 }
             } else if let Some(ref at) = incoming_updated_at {
+                // A timestamp is not a revision: two Settings states can share one, so an equal
+                // `updatedAt` stays ignored, as an older one is. Only a numeric `rev` fills.
                 if meta.server_updated_at.as_deref().is_some_and(|prev| at.as_str() <= prev) {
                     return Ok(None);
                 }
-            }
-            if meta.pending_push.is_empty() {
+                false
+            } else {
+                false
+            };
+            if !same && meta.pending_push.is_empty() {
                 if let Some(at) = incoming_updated_at.clone() {
                     meta.server_updated_at = Some(at);
                 }
             }
-            for &(kind, enabled) in &updates {
+            // A kind a fail-closed rule keeps off was recorded, even though it is not on now:
+            // only a fresh choice or a newer rev may turn it on.
+            let unknown = |kind: Kind| {
+                !now.contains(&kind) && !declined.contains(&kind) && !meta.vetoed.contains(&kind)
+            };
+            let apply: Vec<(Kind, bool)> =
+                updates.iter().copied().filter(|&(kind, _)| !same || unknown(kind)).collect();
+            if apply.is_empty() {
+                return Ok(None);
+            }
+            for &(kind, enabled) in &apply {
                 if meta.pending_push.contains(&kind) {
                     continue;
                 }
@@ -1605,6 +1661,160 @@ mod tests {
         )
         .unwrap();
         assert!(!on(&account).contains(&Kind::Screenshots));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_revision_fills_only_kinds_the_file_never_recorded() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 5);
+
+        // A build that did not know `screenshots` recorded rev 5 with critiques on and design off.
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "rev": 5, "sharing": { "critiques": true, "design": false } }),
+        )
+        .unwrap();
+        assert_eq!(on(&account), vec![Kind::Critiques]);
+        assert!(is_undecided(&account, Kind::Screenshots));
+
+        // The same rev 5 also names screenshots on: Settings could only have it at rev 5 already,
+        // so it applies, while the kinds the file decided stay as they are.
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({
+                "version": 1,
+                "rev": 5,
+                "sharing": { "critiques": false, "design": true, "screenshots": true }
+            }),
+        )
+        .unwrap();
+        assert!(on(&account).contains(&Kind::Screenshots));
+        assert!(on(&account).contains(&Kind::Critiques), "a decided kind is not rewritten at the same rev");
+        assert!(is_declined(&account, Kind::Design));
+        assert_eq!(read_raw(&account).unwrap().server_rev, Some(5));
+
+        // An older rev still changes nothing, even for a kind the file never recorded.
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "rev": 4, "sharing": { "prototypes": true } }),
+        )
+        .unwrap();
+        assert!(is_undecided(&account, Kind::Prototypes));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_revision_never_turns_on_a_kind_a_fail_closed_rule_keeps_off() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 5);
+        let imp_home = dir.join(".impeccable");
+        std::fs::create_dir_all(&imp_home).unwrap();
+        std::fs::write(imp_home.join("health.json"), br#"{"design":false}"#).unwrap();
+
+        // An older build turned screenshots on by itself and marked it migrated; a legacy
+        // health.json turned design off. Neither is on now, and a reply at the same rev must not
+        // turn them on, whether or not the file lists design.
+        for listed in [r#""critiques","screenshots","design""#, r#""critiques","screenshots""#] {
+            let file = format!(
+                r#"{{"subject":"user-1","on":[{listed}],"screenshotsMigrated":true,"serverRev":5}}"#
+            );
+            crate::store::write_private(&path(&account), file.as_bytes()).unwrap();
+            assert_eq!(on(&account), vec![Kind::Critiques]);
+            apply_server_sharing(
+                &account,
+                &id(5, "user-1"),
+                0,
+                None,
+                &json!({
+                    "version": 1,
+                    "rev": 5,
+                    "sharing": { "critiques": true, "screenshots": true, "design": true }
+                }),
+            )
+            .unwrap();
+            assert_eq!(on(&account), vec![Kind::Critiques], "files listed {listed}");
+        }
+
+        // The hold outlives the next write: a local choice on another kind, then a same-rev
+        // reply, still leaves screenshots and design off (and screenshots still undecided).
+        for listed in [r#""critiques","screenshots","design""#, r#""critiques","screenshots""#] {
+            let file = format!(
+                r#"{{"subject":"user-1","on":[{listed}],"screenshotsMigrated":true,"serverRev":5}}"#
+            );
+            crate::store::write_private(&path(&account), file.as_bytes()).unwrap();
+            set_choice(&account, Kind::Prototypes, true).unwrap();
+            let saved = std::fs::read_to_string(path(&account)).unwrap();
+            assert!(!saved.contains("screenshotsMigrated"), "{saved}");
+            for _ in 0..2 {
+                apply_server_sharing(
+                    &account,
+                    &id(5, "user-1"),
+                    read_raw(&account).unwrap().local_rev,
+                    None,
+                    &json!({
+                        "version": 1,
+                        "rev": 5,
+                        "sharing": { "screenshots": true, "design": true, "critiques": true }
+                    }),
+                )
+                .unwrap();
+            }
+            let now = on(&account);
+            assert!(!now.contains(&Kind::Screenshots), "files listed {listed}: {now:?}");
+            assert!(!now.contains(&Kind::Design), "files listed {listed}: {now:?}");
+            assert!(is_undecided(&account, Kind::Screenshots));
+        }
+
+        // A newer rev is a fresh server-side choice and still applies.
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            read_raw(&account).unwrap().local_rev,
+            None,
+            &json!({ "version": 1, "rev": 6, "sharing": { "screenshots": true } }),
+        )
+        .unwrap();
+        assert!(on(&account).contains(&Kind::Screenshots));
+        assert_eq!(read_raw(&account).unwrap().held_off, vec![Kind::Design], "a newer rev clears only the kinds it names");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_equal_timestamp_without_a_rev_never_fills_a_kind() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 5);
+        let at = "2026-12-29T10:00:00Z";
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "updatedAt": at, "sharing": { "critiques": true } }),
+        )
+        .unwrap();
+        assert_eq!(on(&account), vec![Kind::Critiques]);
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "updatedAt": at, "sharing": { "screenshots": true } }),
+        )
+        .unwrap();
+        assert!(is_undecided(&account, Kind::Screenshots));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

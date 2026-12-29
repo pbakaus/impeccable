@@ -3594,7 +3594,15 @@ account Settings, synced via `/cli/v1/sharing`). Non-terminal (agent), `--quiet`
 `--json`, `--github`, hook, and CI runs never prompt and never choose consent on
 their own; before uploading (outside CI and telemetry opt-outs), the CLI pulls
 the person's own authenticated Settings from `GET /cli/v1/sharing` so turning a
-kind on or off in Settings takes effect on the next run.
+kind on or off in Settings takes effect on the next run. A reply older than the
+revision this machine holds is ignored; one at that same numeric `rev` (a reply
+carrying only an equal `updatedAt` is ignored too) applies only
+the kinds this machine has never recorded a choice for (a file written by a
+build that predates a kind), so a kind on in Settings is never stuck off. A
+kind kept off by a fail-closed rule (screenshots an older build turned on by
+itself, or design turned off in a legacy `health.json`) counts as recorded: only
+a newer revision or a fresh choice turns it on. The file keeps such kinds in
+`heldOff` until then, so the hold survives later writes; they stay undecided.
 
 After a full `detect` of a git work tree's top, this sync requires the `design`
 kind on (or undecided at an interactive non-quiet scan of a repo containing
