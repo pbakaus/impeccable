@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
-/// The service's cap on one frame (300,000 bytes until it takes a megabyte; it will say when).
-const LIMIT: usize = 300_000;
+/// The service's cap on one frame.
+const LIMIT: usize = 1_000_000;
 /// The tallest capture taken, as `shot` and the first-screen check cut theirs (the service takes
 /// up to 32768).
 const MAX_HEIGHT: f64 = 20000.0;
