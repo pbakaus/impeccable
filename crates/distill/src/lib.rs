@@ -427,9 +427,9 @@ impl DetectContext {
         }
     }
 
-    fn ignores_file(&mut self, path: &str) -> bool {
+    fn config_for_file(&mut self, path: &str) -> (String, &DetectionConfig) {
         let Some(configs) = &mut self.file_configs else {
-            return false;
+            return (self.cwd.clone(), &self.config);
         };
         let root = find_config_root(path, &self.cwd, &self.home);
         let config = if root == self.cwd {
@@ -437,6 +437,11 @@ impl DetectContext {
         } else {
             configs.entry(root.clone()).or_insert_with(|| read_detection_config(&root))
         };
+        (root, config)
+    }
+
+    fn ignores_file(&mut self, path: &str) -> bool {
+        let (root, config) = self.config_for_file(path);
         should_ignore_detection_file(path, &root, config)
     }
 }
@@ -475,11 +480,12 @@ fn detect_reported_rule_counts(
             impeccable_detect::detect_text::run_text_content_analyzers(html, fp, None)
         };
         let ds_hook = ds.as_deref().map(|d| DetectDesignSystemHook { design_system: d });
-        let cwd_ref = ctx.cwd.as_str();
-        let cfg_ref = &ctx.config;
-        let ignored_sheet = |p: &str| should_ignore_detection_file(p, cwd_ref, cfg_ref);
+        // Like detect, check page-level findings against the linking page's exclusions.
+        let inline_ignores_disabled = !ctx.inline_ignores_enabled;
+        let (root, config) = ctx.config_for_file(path_str);
+        let ignored_sheet = |p: &str| should_ignore_detection_file(p, &root, config);
         let opts = impeccable_html::DetectHtmlOptions {
-            inline_ignores_disabled: !ctx.inline_ignores_enabled,
+            inline_ignores_disabled,
             design_system: ds_hook.as_ref().map(|h| h as &dyn DesignSystemHook),
             text_content_analyzers: Some(&text_analyzers),
             ignored_linked_stylesheet: Some(&ignored_sheet),
@@ -2743,6 +2749,52 @@ body { background: #0a0a16; color: #fff; }
 </body></html>"#;
         let (out_u, _) = process_source(unicode_html, "unicode-class.html", "html", Some(&all_allowed_rules()));
         assert!(out_u.contains("标题"), "unicode class edit must not panic and preserve unicode class: {out_u}");
+    }
+
+    #[test]
+    fn detect_fix_checks_linked_css_against_the_page_config() {
+        let dir = std::env::temp_dir().join(format!("distill-linked-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = dir.join("app");
+        std::fs::create_dir_all(dir.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(app.join(".impeccable")).unwrap();
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::write(
+            dir.join(".impeccable/config.json"),
+            r#"{"detector":{"ignoreFiles":["app/src/site.css"]}}"#,
+        )
+        .unwrap();
+        let app_config = app.join(".impeccable/config.json");
+        std::fs::write(&app_config, r#"{"detector":{}}"#).unwrap();
+        // Only the page-level gradient check fires for a hidden heading.
+        std::fs::write(
+            app.join("index.html"),
+            r#"<!doctype html><html lang="en"><head><title>Example</title>
+<link rel="stylesheet" href="src/site.css"></head>
+<body><h2 class="title" hidden>Details</h2></body></html>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("src/site.css"),
+            ".title { background-image: linear-gradient(90deg, #f00, #00f); -webkit-background-clip: text; background-clip: text; color: transparent; }",
+        )
+        .unwrap();
+
+        let scan = |cwd: &Path| execute(&DistillOptions {
+            cwd: Some(cwd.to_path_buf()),
+            paths: vec![cwd.to_path_buf()],
+            ..Default::default()
+        }).unwrap();
+        let local = scan(&app);
+        assert_eq!(local.summary.files_changed, 1, "{local:?}");
+        let root = scan(&dir);
+        assert_eq!(root.summary.files_scanned, 2);
+        assert_eq!(root.summary.total_edits, local.summary.total_edits, "{root:?}");
+        std::fs::write(&app_config, r#"{"detector":{"ignoreFiles":["src/site.css"]}}"#).unwrap();
+        let excluded = scan(&dir);
+        assert_eq!(excluded.summary.files_scanned, 1);
+        assert_eq!(excluded.summary.total_edits, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
