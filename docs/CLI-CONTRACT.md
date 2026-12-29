@@ -3603,6 +3603,12 @@ kind kept off by a fail-closed rule (screenshots an older build turned on by
 itself, or design turned off in a legacy `health.json`) counts as recorded: only
 a newer revision or a fresh choice turns it on. The file keeps such kinds in
 `heldOff` until then, so the hold survives later writes; they stay undecided.
+A machine that holds only an `updatedAt` (no `rev` yet) takes a reply with a
+`rev` only when its `updatedAt` is strictly newer too. A choice made on this
+machine stays pending (`pendingPush`), and no Settings reply overwrites it,
+until `POST /cli/v1/sharing` answers with `version` 1 and a numeric `rev` no
+older than the one held; any other success reply (a proxy's `{}`, an error
+page) leaves it pending.
 
 After a full `detect` of a git work tree's top, this sync requires the `design`
 kind on (or undecided at an interactive non-quiet scan of a repo containing

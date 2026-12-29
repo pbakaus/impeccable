@@ -1046,7 +1046,15 @@ fn mark_pushed(
     deadline: Option<Instant>,
     reply: &Value,
 ) -> Result<(), String> {
-    let reply_rev = reply.get("rev").and_then(Value::as_u64);
+    // Only the service's own confirmation clears a pending choice: version 1 with a numeric
+    // `rev`, which every reply to `POST /cli/v1/sharing` carries. A proxy's `200 {}` or an error
+    // page keeps the choice pending, so a delayed older GET still cannot overwrite it.
+    if reply["version"] != 1 {
+        return Ok(());
+    }
+    let Some(reply_rev) = reply.get("rev").and_then(Value::as_u64) else {
+        return Ok(());
+    };
     let reply_updated_at = reply
         .get("updatedAt")
         .and_then(Value::as_str)
@@ -1066,12 +1074,14 @@ fn mark_pushed(
             if !meta.pending_push.contains(&kind) {
                 return Ok(None);
             }
+            // A confirmation older than the rev this file holds is not this write's.
+            if meta.server_rev.is_some_and(|prev| reply_rev < prev) {
+                return Ok(None);
+            }
             meta.pending_push.retain(|k| *k != kind);
             if meta.pending_push.is_empty() {
-                if let Some(rev) = reply_rev {
-                    if meta.server_rev.is_none_or(|prev| rev > prev) {
-                        meta.server_rev = Some(rev);
-                    }
+                if meta.server_rev.is_none_or(|prev| reply_rev > prev) {
+                    meta.server_rev = Some(reply_rev);
                 }
                 if let Some(ref at) = reply_updated_at {
                     if meta.server_updated_at.as_deref().is_none_or(|prev| at.as_str() > prev) {
@@ -1253,6 +1263,14 @@ fn apply_server_sharing(
                 match meta.server_rev {
                     Some(prev) if rev < prev => return Ok(None),
                     Some(prev) if rev == prev => true,
+                    // A file ordered only by `updatedAt` (no `rev` yet) cannot place a numeric rev
+                    // against what it holds, so the reply must also be strictly newer by time.
+                    None if meta.server_updated_at.as_deref().is_some_and(|prev| {
+                        incoming_updated_at.as_deref().is_none_or(|at| at <= prev)
+                    }) =>
+                    {
+                        return Ok(None)
+                    }
                     _ => {
                         if meta.pending_push.is_empty() {
                             meta.server_rev = Some(rev);
@@ -1819,6 +1837,51 @@ mod tests {
     }
 
     #[test]
+    fn a_rev_reply_to_a_file_ordered_only_by_time_must_be_newer_by_time() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 5);
+        // A file an earlier exchange ordered only by `updatedAt`, with screenshots turned off.
+        crate::store::write_private(
+            &path(&account),
+            br#"{"subject":"user-1","on":["critiques"],"declined":["screenshots"],"healthMigrated":true,"serverUpdatedAt":"2026-12-29T12:00:00Z"}"#,
+        )
+        .unwrap();
+        let stale = |reply: Value| {
+            apply_server_sharing(&account, &id(5, "user-1"), 0, None, &reply).unwrap();
+            assert!(is_declined(&account, Kind::Screenshots), "{reply} must not apply");
+            assert_eq!(read_raw(&account).unwrap().server_rev, None);
+        };
+        stale(json!({ "version": 1, "rev": 1, "sharing": { "screenshots": true } }));
+        stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T11:00:00Z", "sharing": { "screenshots": true } }));
+        stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T12:00:00Z", "sharing": { "screenshots": true } }));
+
+        // Newer by time as well: it applies, and from then on the file is ordered by rev.
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "rev": 4, "updatedAt": "2026-12-29T13:00:00Z", "sharing": { "screenshots": true } }),
+        )
+        .unwrap();
+        assert!(on(&account).contains(&Kind::Screenshots));
+        assert_eq!(read_raw(&account).unwrap().server_rev, Some(4));
+
+        // A confirmation older than the rev the file now holds is not this write's: still pending.
+        let pushed = set_choice_for_identity(&account, &id(5, "user-1"), Kind::Screenshots, false).unwrap();
+        let ack = |rev: u64| {
+            mark_pushed(&account, &id(5, "user-1"), Kind::Screenshots, pushed, None, &json!({ "version": 1, "rev": rev }))
+                .unwrap();
+            read_raw(&account).unwrap().pending_push.contains(&Kind::Screenshots)
+        };
+        assert!(ack(3), "an older rev must not clear pendingPush");
+        assert!(!ack(5));
+        assert_eq!(read_raw(&account).unwrap().server_rev, Some(5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn unsent_offline_choice_survives_server_sync_until_confirmed() {
         let (dir, env) = home();
         let account = Account::from_env(&env).unwrap();
@@ -1843,8 +1906,31 @@ mod tests {
         assert!(on(&account).contains(&Kind::Design), "non-pending server toggle still applies");
         assert!(read_raw(&account).unwrap().pending_push.contains(&Kind::Critiques));
 
+        // A reply that is not the service's confirmation (a proxy's `{}`, no version, or no rev)
+        // keeps the choice pending.
+        for reply in [
+            json!({}),
+            json!({ "rev": 2 }),
+            json!({ "version": 1 }),
+            json!({ "version": 1, "updatedAt": "2026-12-29T10:00:00Z" }),
+        ] {
+            mark_pushed(&account, &id(7, "user-1"), Kind::Critiques, pushed_rev, None, &reply).unwrap();
+            assert!(
+                read_raw(&account).unwrap().pending_push.contains(&Kind::Critiques),
+                "{reply} must not clear pendingPush"
+            );
+        }
+
         // Once the POST confirms (rev 2), pendingPush clears and a later Settings opt-out (rev 3) applies.
-        mark_pushed(&account, &id(7, "user-1"), Kind::Critiques, pushed_rev, None, &json!({ "rev": 2 })).unwrap();
+        mark_pushed(
+            &account,
+            &id(7, "user-1"),
+            Kind::Critiques,
+            pushed_rev,
+            None,
+            &json!({ "version": 1, "rev": 2 }),
+        )
+        .unwrap();
         assert!(read_raw(&account).unwrap().pending_push.is_empty());
         apply_server_sharing(
             &account,
