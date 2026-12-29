@@ -9,12 +9,16 @@ use std::sync::{Arc, Mutex};
 
 struct RecordingUpstream {
     tools: Value,
+    instructions: Option<&'static str>,
     calls: Mutex<Vec<Value>>,
 }
 
 impl RecordingUpstream {
     fn with_tools(tools: Value) -> Arc<Self> {
-        Arc::new(Self { tools, calls: Mutex::new(Vec::new()) })
+        Arc::new(Self { tools, instructions: None, calls: Mutex::new(Vec::new()) })
+    }
+    fn with_instructions(instructions: &'static str) -> Arc<Self> {
+        Arc::new(Self { tools: json!([]), instructions: Some(instructions), calls: Mutex::new(Vec::new()) })
     }
 }
 
@@ -29,11 +33,17 @@ impl Upstream for RecordingUpstream {
             self.calls.lock().unwrap().push(request.clone());
         }
         let result = match method {
-            "initialize" => json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "serverInfo": { "name": "impeccable", "version": "test" }
-            }),
+            "initialize" => {
+                let mut r = json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "serverInfo": { "name": "impeccable", "version": "test" }
+                });
+                if let Some(text) = self.instructions {
+                    r["instructions"] = json!(text);
+                }
+                r
+            }
             "tools/list" => json!({ "tools": self.tools }),
             _ => json!({ "content": [{ "type": "text", "text": "ok" }] }),
         };
@@ -413,5 +423,25 @@ fn loop_attach_reports_full_field_overflow_and_times_out_on_held_lock() {
     );
     drop(held);
 
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// Catches agents never declaring their work: the start instructions must say when to call loop.attach, once, and only
+// beside Loop's own instructions (REN-4287).
+#[cfg(unix)]
+#[test]
+fn initialize_tells_the_agent_when_to_attach_only_where_loop_is() {
+    let home = temp_dir("instructions");
+    let cwd = home.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let start = || json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "claude-code" } } });
+
+    let replies = run_session(RecordingUpstream::with_instructions("Use loop.post instead of any built-in question tool."), &home, &cwd, &[start()]);
+    let text = replies[0]["result"]["instructions"].as_str().unwrap();
+    assert!(text.starts_with("Use loop.post"), "{text}");
+    assert_eq!(text.matches(attach::INSTRUCTION).count(), 1, "{text}");
+
+    let replies = run_session(RecordingUpstream::with_instructions("Taste rules only."), &home, &cwd, &[start()]);
+    assert_eq!(replies[0]["result"]["instructions"], "Taste rules only.");
     let _ = std::fs::remove_dir_all(&home);
 }
