@@ -3606,7 +3606,10 @@ a newer revision or a fresh choice turns it on. The file keeps such kinds in
 A machine that holds only an `updatedAt` (no `rev` yet) takes a reply with a
 `rev` only when its `updatedAt` is strictly newer too, both compared as
 canonical UTC instants (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, as the service
-writes them); any other form never counts as newer. A choice made on this
+writes them); any other form never counts as newer. Every `updatedAt` ordering
+(a reply carrying only `updatedAt`, and the one a confirmation records) uses the
+same comparison, so a reply with a non-canonical `updatedAt` and no `rev` is
+ignored. A choice made on this
 machine stays pending (`pendingPush`), and no Settings reply overwrites it,
 until `POST /cli/v1/sharing` answers with `version` 1 and a numeric `rev` no
 older than the one held; any other success reply (a proxy's `{}`, an error

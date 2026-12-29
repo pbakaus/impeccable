@@ -1084,7 +1084,9 @@ fn mark_pushed(
                     meta.server_rev = Some(reply_rev);
                 }
                 if let Some(ref at) = reply_updated_at {
-                    if meta.server_updated_at.as_deref().is_none_or(|prev| at.as_str() > prev) {
+                    if utc_key(at).is_some()
+                        && meta.server_updated_at.as_deref().is_none_or(|prev| strictly_later(Some(at), prev))
+                    {
                         meta.server_updated_at = Some(at.clone());
                     }
                 }
@@ -1226,6 +1228,15 @@ fn utc_key(s: &str) -> Option<(&str, u32)> {
     if !shape || b[b.len() - 1] != b'Z' {
         return None;
     }
+    let num = |r: std::ops::Range<usize>| s[r].parse::<u32>().unwrap_or(u32::MAX);
+    let in_range = (1..=12).contains(&num(5..7))
+        && (1..=31).contains(&num(8..10))
+        && num(11..13) < 24
+        && num(14..16) < 60
+        && num(17..19) < 61;
+    if !in_range {
+        return None;
+    }
     let frac = &s[19..s.len() - 1];
     let nanos = match frac.strip_prefix('.') {
         None if frac.is_empty() => 0,
@@ -1321,8 +1332,13 @@ fn apply_server_sharing(
                 }
             } else if let Some(ref at) = incoming_updated_at {
                 // A timestamp is not a revision: two Settings states can share one, so an equal
-                // `updatedAt` stays ignored, as an older one is. Only a numeric `rev` fills.
-                if meta.server_updated_at.as_deref().is_some_and(|prev| at.as_str() <= prev) {
+                // `updatedAt` stays ignored, as an older one is. Only a numeric `rev` fills. A
+                // timestamp that is not canonical UTC cannot be ordered, so it is ignored too.
+                let newer = match meta.server_updated_at.as_deref() {
+                    Some(prev) => strictly_later(Some(at), prev),
+                    None => utc_key(at).is_some(),
+                };
+                if !newer {
                     return Ok(None);
                 }
                 false
@@ -1851,6 +1867,40 @@ mod tests {
     }
 
     #[test]
+    fn a_timestamp_only_reply_is_ordered_as_a_utc_instant() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 5);
+        crate::store::write_private(
+            &path(&account),
+            br#"{"subject":"user-1","on":["critiques"],"declined":["screenshots"],"healthMigrated":true,"serverUpdatedAt":"2026-12-29T12:00:00Z"}"#,
+        )
+        .unwrap();
+        // 12:30+01:00 is 11:30 UTC, older than the file: it sorts later as text but must not apply.
+        for at in ["2026-12-29T12:30:00+01:00", "2026-12-29T12:00:00.000Z", "garbage"] {
+            apply_server_sharing(
+                &account,
+                &id(5, "user-1"),
+                0,
+                None,
+                &json!({ "version": 1, "updatedAt": at, "sharing": { "screenshots": true } }),
+            )
+            .unwrap();
+            assert!(is_declined(&account, Kind::Screenshots), "{at} must not apply");
+        }
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "updatedAt": "2026-12-29T12:00:00.001Z", "sharing": { "screenshots": true } }),
+        )
+        .unwrap();
+        assert!(on(&account).contains(&Kind::Screenshots));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_equal_timestamp_without_a_rev_never_fills_a_kind() {
         let (dir, env) = home();
         let account = Account::from_env(&env).unwrap();
@@ -1887,6 +1937,8 @@ mod tests {
         assert!(!at("2026-12-29T13:00:00+01:00", "2026-12-29T11:00:00Z"));
         assert!(!at("2026-12-29T13:00:00Z", "2026-12-29 11:00:00"));
         assert!(!at("2026-12-29T13:00:00.Z", "2026-12-29T11:00:00Z"));
+        assert!(!at("2026-99-99T99:99:99Z", "2026-12-29T11:00:00Z"));
+        assert!(!at("2026-12-29T24:00:00Z", "2026-12-29T11:00:00Z"));
         assert!(!strictly_later(None, "2026-12-29T11:00:00Z"));
     }
 
