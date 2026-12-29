@@ -1205,6 +1205,47 @@ pub fn sync_from_server_for_upload(
     let _ = apply_server_sharing(account, &expected, start_local_rev, Some(deadline), &v);
 }
 
+/// A canonical UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, as the service's
+/// `toISOString()` writes) as a comparable key: the date and time, then the fraction padded to
+/// nanoseconds. Anything else (an offset, a missing `Z`, stray text) is None.
+fn utc_key(s: &str) -> Option<(&str, u32)> {
+    let b = s.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b.get(r.clone()).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
+    let shape = b.len() >= 20
+        && digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10)
+        && b[10] == b'T'
+        && digits(11..13)
+        && b[13] == b':'
+        && digits(14..16)
+        && b[16] == b':'
+        && digits(17..19);
+    if !shape || b[b.len() - 1] != b'Z' {
+        return None;
+    }
+    let frac = &s[19..s.len() - 1];
+    let nanos = match frac.strip_prefix('.') {
+        None if frac.is_empty() => 0,
+        Some(d) if (1..=9).contains(&d.len()) && d.bytes().all(|c| c.is_ascii_digit()) => {
+            format!("{d:0<9}").parse().ok()?
+        }
+        _ => return None,
+    };
+    Some((&s[..19], nanos))
+}
+
+/// Whether `at` is a canonical UTC timestamp strictly later than `prev`. Fails closed: a missing
+/// or non-canonical `at`, or a `prev` that is not canonical, is never later.
+fn strictly_later(at: Option<&str>, prev: &str) -> bool {
+    match (at.and_then(utc_key), utc_key(prev)) {
+        (Some(a), Some(p)) => a > p,
+        _ => false,
+    }
+}
+
 fn apply_server_sharing(
     account: &Account,
     expected: &SubjectIdentity,
@@ -1266,7 +1307,7 @@ fn apply_server_sharing(
                     // A file ordered only by `updatedAt` (no `rev` yet) cannot place a numeric rev
                     // against what it holds, so the reply must also be strictly newer by time.
                     None if meta.server_updated_at.as_deref().is_some_and(|prev| {
-                        incoming_updated_at.as_deref().is_none_or(|at| at <= prev)
+                        !strictly_later(incoming_updated_at.as_deref(), prev)
                     }) =>
                     {
                         return Ok(None)
@@ -1837,6 +1878,19 @@ mod tests {
     }
 
     #[test]
+    fn utc_timestamps_compare_by_instant_and_anything_else_is_never_later() {
+        let at = |a: &str, p: &str| strictly_later(Some(a), p);
+        assert!(at("2026-12-29T12:00:00.500Z", "2026-12-29T12:00:00Z"));
+        assert!(!at("2026-12-29T12:00:00Z", "2026-12-29T12:00:00.500Z"));
+        assert!(at("2026-12-29T12:00:00.1Z", "2026-12-29T12:00:00.099Z"));
+        assert!(!at("2026-12-29T12:00:00.000Z", "2026-12-29T12:00:00Z"));
+        assert!(!at("2026-12-29T13:00:00+01:00", "2026-12-29T11:00:00Z"));
+        assert!(!at("2026-12-29T13:00:00Z", "2026-12-29 11:00:00"));
+        assert!(!at("2026-12-29T13:00:00.Z", "2026-12-29T11:00:00Z"));
+        assert!(!strictly_later(None, "2026-12-29T11:00:00Z"));
+    }
+
+    #[test]
     fn a_rev_reply_to_a_file_ordered_only_by_time_must_be_newer_by_time() {
         let (dir, env) = home();
         let account = Account::from_env(&env).unwrap();
@@ -1855,6 +1909,10 @@ mod tests {
         stale(json!({ "version": 1, "rev": 1, "sharing": { "screenshots": true } }));
         stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T11:00:00Z", "sharing": { "screenshots": true } }));
         stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T12:00:00Z", "sharing": { "screenshots": true } }));
+        // Later in fact but not canonical UTC: fails closed rather than trusting string order.
+        stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T05:00:01-07:00", "sharing": { "screenshots": true } }));
+        // Same instant with a fraction is not later.
+        stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T12:00:00.000Z", "sharing": { "screenshots": true } }));
 
         // Newer by time as well: it applies, and from then on the file is ordered by rev.
         apply_server_sharing(
