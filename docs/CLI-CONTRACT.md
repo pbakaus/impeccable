@@ -3604,9 +3604,10 @@ itself, or design turned off in a legacy `health.json`) counts as recorded: only
 a newer revision or a fresh choice turns it on. The file keeps such kinds in
 `heldOff` until then, so the hold survives later writes; they stay undecided.
 A machine that holds only an `updatedAt` (no `rev` yet) takes a reply with a
-`rev` only when its `updatedAt` is strictly newer too, both compared as
+`rev` only when its `updatedAt` is not older (an equal time is taken, and from
+then on the file orders by `rev`), both compared as
 canonical UTC instants (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, as the service
-writes them); any other form never counts as newer. Every `updatedAt` ordering
+writes them); any other form never counts as newer or equal. Every `updatedAt` ordering
 (a reply carrying only `updatedAt`, and the one a confirmation records) uses the
 same comparison, so a reply with a non-canonical `updatedAt` and no `rev` is
 ignored. A choice made on this

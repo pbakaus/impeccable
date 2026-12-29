@@ -1257,6 +1257,15 @@ fn strictly_later(at: Option<&str>, prev: &str) -> bool {
     }
 }
 
+/// Whether `at` is a canonical UTC timestamp no earlier than `prev`. Fails closed like
+/// [`strictly_later`].
+fn not_earlier(at: Option<&str>, prev: &str) -> bool {
+    match (at.and_then(utc_key), utc_key(prev)) {
+        (Some(a), Some(p)) => a >= p,
+        _ => false,
+    }
+}
+
 fn apply_server_sharing(
     account: &Account,
     expected: &SubjectIdentity,
@@ -1316,9 +1325,10 @@ fn apply_server_sharing(
                     Some(prev) if rev < prev => return Ok(None),
                     Some(prev) if rev == prev => true,
                     // A file ordered only by `updatedAt` (no `rev` yet) cannot place a numeric rev
-                    // against what it holds, so the reply must also be strictly newer by time.
+                    // against what it holds, so the reply must not be older by time. An equal time
+                    // is taken: the file then holds the rev, and every later reply orders by it.
                     None if meta.server_updated_at.as_deref().is_some_and(|prev| {
-                        !strictly_later(incoming_updated_at.as_deref(), prev)
+                        !not_earlier(incoming_updated_at.as_deref(), prev)
                     }) =>
                     {
                         return Ok(None)
@@ -1943,7 +1953,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rev_reply_to_a_file_ordered_only_by_time_must_be_newer_by_time() {
+    fn a_rev_reply_to_a_file_ordered_only_by_time_must_not_be_older_by_time() {
         let (dir, env) = home();
         let account = Account::from_env(&env).unwrap();
         seed_signed_in(&account, 5);
@@ -1960,19 +1970,18 @@ mod tests {
         };
         stale(json!({ "version": 1, "rev": 1, "sharing": { "screenshots": true } }));
         stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T11:00:00Z", "sharing": { "screenshots": true } }));
-        stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T12:00:00Z", "sharing": { "screenshots": true } }));
+        stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T11:59:59.999Z", "sharing": { "screenshots": true } }));
         // Later in fact but not canonical UTC: fails closed rather than trusting string order.
         stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T05:00:01-07:00", "sharing": { "screenshots": true } }));
-        // Same instant with a fraction is not later.
-        stale(json!({ "version": 1, "rev": 1, "updatedAt": "2026-12-29T12:00:00.000Z", "sharing": { "screenshots": true } }));
 
-        // Newer by time as well: it applies, and from then on the file is ordered by rev.
+        // Not older by time (here the same instant, as a second write within one millisecond
+        // would give): it applies, and from then on the file is ordered by rev.
         apply_server_sharing(
             &account,
             &id(5, "user-1"),
             0,
             None,
-            &json!({ "version": 1, "rev": 4, "updatedAt": "2026-12-29T13:00:00Z", "sharing": { "screenshots": true } }),
+            &json!({ "version": 1, "rev": 4, "updatedAt": "2026-12-29T12:00:00.000Z", "sharing": { "screenshots": true } }),
         )
         .unwrap();
         assert!(on(&account).contains(&Kind::Screenshots));
