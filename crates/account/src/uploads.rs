@@ -384,6 +384,9 @@ struct StoredMeta {
     server_rev: Option<u64>,
     server_updated_at: Option<String>,
     pending_push: Vec<Kind>,
+    /// Kinds the file lists as on that a fail-closed rule (`screenshotsMigrated`, a legacy
+    /// `health.json` opt-out) keeps off. Read-only context for edits; never written back.
+    vetoed: Vec<Kind>,
 }
 
 /// Persist `uploads.json` stamped exclusively with the caller-supplied, already-verified `subject`.
@@ -687,8 +690,18 @@ fn change_within_for_subject(
                 server_rev: stored.server_rev,
                 server_updated_at: stored.server_updated_at.clone(),
                 pending_push: stored.pending_push.clone(),
+                vetoed: Vec::new(),
             };
-            (effective_on(account, stored), declined, meta)
+            let raw_on = stored.on.clone();
+            let legacy_design_off =
+                !stored.health_migrated && legacy_health_design_off(&account.home);
+            let now = effective_on(account, stored);
+            let mut vetoed: Vec<Kind> = raw_on.into_iter().filter(|k| !now.contains(k)).collect();
+            if legacy_design_off && !vetoed.contains(&Kind::Design) {
+                vetoed.push(Kind::Design);
+            }
+            let meta = StoredMeta { vetoed, ..meta };
+            (now, declined, meta)
         }
         None => (Vec::new(), Vec::new(), StoredMeta::default()),
     };
@@ -1241,7 +1254,11 @@ fn apply_server_sharing(
                     meta.server_updated_at = Some(at);
                 }
             }
-            let unknown = |kind: Kind| !now.contains(&kind) && !declined.contains(&kind);
+            // A kind a fail-closed rule keeps off was recorded, even though it is not on now:
+            // only a fresh choice or a newer rev may turn it on.
+            let unknown = |kind: Kind| {
+                !now.contains(&kind) && !declined.contains(&kind) && !meta.vetoed.contains(&kind)
+            };
             let apply: Vec<(Kind, bool)> =
                 updates.iter().copied().filter(|&(kind, _)| !same || unknown(kind)).collect();
             if apply.is_empty() {
@@ -1673,6 +1690,52 @@ mod tests {
         )
         .unwrap();
         assert!(is_undecided(&account, Kind::Prototypes));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_revision_never_turns_on_a_kind_a_fail_closed_rule_keeps_off() {
+        let (dir, env) = home();
+        let account = Account::from_env(&env).unwrap();
+        seed_signed_in(&account, 5);
+        let imp_home = dir.join(".impeccable");
+        std::fs::create_dir_all(&imp_home).unwrap();
+        std::fs::write(imp_home.join("health.json"), br#"{"design":false}"#).unwrap();
+
+        // An older build turned screenshots on by itself and marked it migrated; a legacy
+        // health.json turned design off. Neither is on now, and a reply at the same rev must not
+        // turn them on, whether or not the file lists design.
+        for listed in [r#""critiques","screenshots","design""#, r#""critiques","screenshots""#] {
+            let file = format!(
+                r#"{{"subject":"user-1","on":[{listed}],"screenshotsMigrated":true,"serverRev":5}}"#
+            );
+            crate::store::write_private(&path(&account), file.as_bytes()).unwrap();
+            assert_eq!(on(&account), vec![Kind::Critiques]);
+            apply_server_sharing(
+                &account,
+                &id(5, "user-1"),
+                0,
+                None,
+                &json!({
+                    "version": 1,
+                    "rev": 5,
+                    "sharing": { "critiques": true, "screenshots": true, "design": true }
+                }),
+            )
+            .unwrap();
+            assert_eq!(on(&account), vec![Kind::Critiques], "files listed {listed}");
+        }
+
+        // A newer rev is a fresh server-side choice and still applies.
+        apply_server_sharing(
+            &account,
+            &id(5, "user-1"),
+            0,
+            None,
+            &json!({ "version": 1, "rev": 6, "sharing": { "screenshots": true } }),
+        )
+        .unwrap();
+        assert!(on(&account).contains(&Kind::Screenshots));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
