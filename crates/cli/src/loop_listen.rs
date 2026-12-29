@@ -3621,7 +3621,15 @@ mod tests {
         assert!(err.contains("already listening for this sign-in"), "{err}");
         assert!(err.contains(&format!("process {}", std::process::id())), "{err}");
         drop(first);
-        assert!(claim_listener(&account).is_ok(), "the lock outlived its listener");
+        // Another test in this process may fork a child at this moment; until that child execs, it
+        // holds a copy of the lock, so give the release a moment before calling it held.
+        let start = std::time::Instant::now();
+        let mut reclaimed = claim_listener(&account);
+        while reclaimed.is_err() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(20));
+            reclaimed = claim_listener(&account);
+        }
+        assert!(reclaimed.is_ok(), "the lock outlived its listener");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
