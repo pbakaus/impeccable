@@ -16,10 +16,20 @@ const COMSPEC = process.env.ComSpec || process.env.COMSPEC || 'C:\\Windows\\Syst
 const PAYLOAD = WINDOWS ? fs.readFileSync(COMSPEC) : Buffer.from('#!/bin/sh\necho verified-engine\n');
 const HASH = createHash('sha256').update(PAYLOAD).digest('hex');
 const BIN = WINDOWS ? 'impeccable.exe' : 'impeccable';
+// REN-5503: the cmd launcher pasted curl's effective URL into command lines,
+// so a redirect target could run commands. Each of these would leave MARKER
+// in the working directory if any part of it ran.
+const MARKER = 'pwned.txt';
+const INJECT = `&echo,pwned>${MARKER}&rem,`;
+// A redirect target curl follows as written: a quote that closes the string
+// the URL was pasted into, then the other characters cmd acts on. Userinfo is
+// the part of the authority where curl accepts them.
+const HOSTILE_USER = `u${INJECT}"^!comspec!%comspec%`;
+const HOSTILE_PATH = `")do,echo,pwned>${MARKER}${INJECT}("%comspec%!comspec!^;=`;
 // The release asset this host's launcher asks for (the cmd tests pin AMD64).
 const ASSET = `impeccable-${WINDOWS ? 'windows' : process.platform === 'darwin' ? 'darwin' : 'linux'}-${!WINDOWS && process.arch === 'arm64' ? 'arm64' : 'x64'}${WINDOWS ? '.exe' : ''}`;
 
-async function exercise(t, scenario, planted = []) {
+async function exercise(t, scenario, planted = [], reported = '') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const scripts = path.join(root, 'skill scripts');
@@ -160,6 +170,21 @@ async function exercise(t, scenario, planted = []) {
     fs.writeFileSync(launcher, source.replace(/^curl\.exe [^\r\n]*\r?\n/gm,
       '>"%staging%\\http.txt" echo 504 https://release-assets.githubusercontent.com/asset\r\ncmd /c exit 22\r\n'));
   }
+  if (scenario.startsWith('reported')) {
+    // What curl reports (status, effective URL, message) is the answering
+    // server's to choose. Hand the launcher that text byte for byte, including
+    // characters curl itself would encode or refuse.
+    const report = path.join(root, 'reported.txt');
+    fs.writeFileSync(report, reported);
+    if (WINDOWS) {
+      const source = fs.readFileSync(launcher, 'utf8');
+      assert.match(source, /^curl\.exe .*$/m);
+      fs.writeFileSync(launcher, source.replace(/^curl\.exe [^\r\n]*\r?\n/gm,
+        () => `copy /y "${report}" "%staging%\\http.txt" >nul\r\ncmd /c exit 22\r\n`));
+    } else {
+      fs.writeFileSync(path.join(tools, 'curl'), `#!/bin/sh\ncat '${report}'\nexit 22\n`, { mode: 0o755 });
+    }
+  }
   if (WINDOWS && scenario === 'cache-write-failure') {
     // The cmd launcher claims a fresh staging directory per run, so no
     // pre-created path can collide with it; fail the claim itself instead.
@@ -198,12 +223,16 @@ async function exercise(t, scenario, planted = []) {
   const interrupt = scenario.startsWith('interrupt-') ? scenario.slice('interrupt-'.length) : null;
   let stalled;
   const stall = new Promise(resolve => { stalled = resolve; });
-  let redirectBase;
-  if (scenario === 'outage-redirect') {
-    const storage = http.createServer((req, res) => { res.writeHead(504); res.end(); });
+  let redirectTo;
+  if (scenario.endsWith('redirect')) {
+    const storage = http.createServer((req, res) => {
+      if (scenario === 'hostile-redirect') { res.end(PAYLOAD); return; }
+      res.writeHead(504); res.end();
+    });
     await new Promise(resolve => storage.listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise(resolve => storage.close(resolve)));
-    redirectBase = `http://localhost:${storage.address().port}`;
+    const hostile = scenario.includes('hostile');
+    redirectTo = `http://${hostile ? `${HOSTILE_USER}@` : ''}localhost:${storage.address().port}/engine${hostile ? HOSTILE_PATH : ''}`;
   }
   const server = http.createServer((req, res) => {
     requests.push(req.url);
@@ -218,9 +247,7 @@ async function exercise(t, scenario, planted = []) {
       return;
     }
     if (scenario === 'outage-503') { res.writeHead(503); res.end(); return; }
-    if (scenario === 'outage-redirect') {
-      res.writeHead(302, { location: `${redirectBase}/engine` }); res.end(); return;
-    }
+    if (redirectTo) { res.writeHead(302, { location: redirectTo }); res.end(); return; }
     if (scenario === 'download-failure') res.writeHead(404);
     res.end(scenario === 'empty-download' ? '' : PAYLOAD);
   });
@@ -237,7 +264,7 @@ async function exercise(t, scenario, planted = []) {
   };
   const run = () => new Promise((resolve, reject) => {
     const child = WINDOWS
-      ? spawn(COMSPEC, ['/d', '/s', '/c', `""${launcher}" /d /c echo verified-engine"`], { env, cwd: root, windowsVerbatimArguments: true, timeout: 20000 })
+      ? spawn(COMSPEC, ['/d', ...(scenario === 'reported-delayed' ? ['/v:on'] : []), '/s', '/c', `""${launcher}" /d /c echo verified-engine"`], { env, cwd: root, windowsVerbatimArguments: true, timeout: 20000 })
       : spawn('/bin/sh', [launcher], { env, cwd: root, timeout: 20000, detached: Boolean(interrupt) });
     // Signal the whole process group, as Ctrl-C or GNU timeout would.
     if (interrupt) stall.then(() => process.kill(-child.pid, interrupt));
@@ -249,6 +276,7 @@ async function exercise(t, scenario, planted = []) {
     child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
   });
   const result = await run();
+  assert.ok(!fs.existsSync(path.join(root, MARKER)), 'text from the download server ran as a command');
   for (const name of planted) {
     assert.ok(!fs.existsSync(path.join(root, `planted-${name}.txt`)), `${name} ran from the working directory`);
   }
@@ -265,7 +293,7 @@ async function exercise(t, scenario, planted = []) {
     assert.equal(requests.length, requestCount, 'subsequent runs use the cached engine without network');
   }
   assert.equal(result.signal, null, JSON.stringify(result));
-  const noDownload = scenario === 'github-outage' || scenario.startsWith('cache-') || scenario.startsWith('no-manifest')
+  const noDownload = ['github-outage', 'reported', 'reported-delayed'].includes(scenario) || scenario.startsWith('cache-') || scenario.startsWith('no-manifest')
     || ['cached-unstamped', 'cached-empty-stamp', 'cached-foreign-stamp', 'cached-digest-only-stamp', 'cached-stamp-trusted'].includes(scenario);
   assert.equal(requests.length, noDownload ? 0 : scenario.startsWith('outage-') ? 3 : 1,
     'cache failures, a missing digest and a verified cache make no request; other scenarios download once');
@@ -758,7 +786,7 @@ for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143]]) {
   });
 }
 
-for (const [scenario, host, status] of [['outage-503', '127.0.0.1', 503], ['outage-redirect', 'localhost', 504]]) {
+for (const [scenario, host, status] of [['outage-503', '127.0.0.1', 503], ['outage-redirect', 'localhost', 504], ['outage-hostile-redirect', 'localhost', 504]]) {
   test(`launcher attributes ${scenario} to the final download host`, async t => {
     const result = await exercise(t, scenario);
     assert.equal(result.status, 127, result.stderr);
@@ -773,6 +801,55 @@ test('launcher attributes GitHub storage outages to GitHub', async t => {
   assert.equal(result.status, 127);
   // cmd echo adds a trailing space before redirection and uses CRLF.
   assert.equal(result.stderr.trimEnd(), "impeccable: could not download engine 0.0.0-test: GitHub's downloads are failing right now (HTTP 504 from release-assets.githubusercontent.com). This is an outage on GitHub's side, not a problem with your setup or the CLI, so updating won't help. Check https://www.githubstatus.com and run the same command again once GitHub has recovered.");
+});
+
+test('launcher verifies and runs a download redirected to a URL made of shell syntax', async t => {
+  const result = await exercise(t, 'hostile-redirect');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /verified-engine/);
+  assert.equal(result.stderr, '');
+});
+
+for (const [what, reported, shown] of [
+  ['an ampersand in the host', `504 https://x${INJECT}/asset`, `x${INJECT} is failing right now (HTTP 504)`],
+  ['a quote in the host', `504 https://x"${INJECT}"/asset`, `x"${INJECT}" is failing right now (HTTP 504)`],
+  ['a closed for set in the host', `504 https://x")do,echo,pwned>${MARKER}&rem,("/asset`, `x")do,echo,pwned>${MARKER}&rem,(" is failing right now (HTTP 504)`],
+  ['every character cmd acts on in the host', '503 https://%comspec%!comspec!^|<>(),;=&/asset', '%comspec%!comspec!^|<>(),;=& is failing right now (HTTP 503)'],
+  // Text between single quotes in a for set is a command to cmd.
+  ['a quoted command in the host', `504 https://x",'echo,pwned>${MARKER}',"y/asset`, `x",'echo,pwned>${MARKER}',"y is failing right now (HTTP 504)`],
+  // Only cmd takes a status by its first digit; sh wants three.
+  ['shell syntax in the status', `5${INJECT} https://example.com/asset`, WINDOWS ? `example.com is failing right now (HTTP 5${INJECT})` : '(curl exit 22: '],
+  ["shell syntax in curl's message", `404 https://example.com/asset "${INJECT}`, `(curl exit 22: "${INJECT})`],
+  ['userinfo and a port', '503 https://user:secret@mirror.example:8443/asset', ': mirror.example is failing right now (HTTP 503)'],
+  ['a bracketed IPv6 host', '503 http://[::1]:8080/asset', ': [::1] is failing right now (HTTP 503)'],
+  ['userinfo before a bracketed IPv6 host', '503 http://user:secret@[::1]:8080/asset', ': [::1] is failing right now (HTTP 503)'],
+]) {
+  test(`launcher prints ${what} as text and runs none of it`, async t => {
+    const result = await exercise(t, 'reported', [], reported);
+    assert.equal(result.status, 127, JSON.stringify(result));
+    assert.ok(result.stderr.includes(shown), result.stderr);
+    assert.doesNotMatch(result.stderr, /secret|not recognized|was unexpected|syntax of the command/);
+    assert.deepEqual(result.files, []);
+  });
+}
+
+test('cmd launcher keeps reported text literal when cmd starts with delayed expansion on', { skip: WINDOWS ? false : 'Windows-only: cmd /v:on' }, async t => {
+  const result = await exercise(t, 'reported-delayed', [], '503 https://%comspec%!comspec!^|<>(),;=&/asset');
+  assert.equal(result.status, 127, JSON.stringify(result));
+  assert.ok(result.stderr.includes('%comspec%!comspec!^|<>(),;=& is failing right now (HTTP 503)'), result.stderr);
+});
+
+test('cmd launcher never pastes what the download server reported into a command line', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'skill/scripts/impeccable.cmd'), 'utf8');
+  // %var% is pasted in before cmd parses the line; for variables and !var! are not.
+  assert.doesNotMatch(source, /%(http_status|download_host|host_text|host_char|curl_error|effective_url)[:%]/);
+  // Nor is it put in a for set, where quoted text is a string or a command.
+  assert.doesNotMatch(source, /\bin \([^)\r\n]*(%%[a-z]|!)/i);
+  // Nothing reads the report before the checksum has decided: only a failed download explains itself.
+  const failed = source.indexOf('\n:download_failed');
+  const reads = [...source.matchAll(/in \("%staging%\\http\.txt"\)/g)];
+  assert.ok(failed > 0 && reads.length > 0);
+  assert.ok(reads.every(read => read.index > failed), 'http.txt is read only in :download_failed');
 });
 
 // #1237: hooks run this launcher on every edit and turn end, and on a loaded
