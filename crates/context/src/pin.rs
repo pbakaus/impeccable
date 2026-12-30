@@ -1,8 +1,9 @@
-//! JS: pin.mjs -> `impeccable pin <pin|unpin> <command>`
+//! `impeccable pin <pin|unpin|list> [command]`
 
 use crate::jsp;
-use crate::util::{exists, is_home_dir, read_json, safe_read};
+use crate::util::{exists, is_home_dir, json_pretty, read_json, safe_read};
 use impeccable_common::Io;
+use serde_json::{json, Value};
 
 /// Bundled copy of `skill/scripts/command-metadata.json` (build-time copy;
 /// keep in sync with the public repo).
@@ -201,6 +202,168 @@ fn is_opencode_skills_dir(skills_dir: &str) -> bool {
     skills_dir.contains(&format!("{sep}.opencode{sep}", sep = jsp::SEP))
 }
 
+fn usage() -> String {
+    format!(
+        "Usage: impeccable pin <pin|unpin|list> [command]\n       impeccable pin --help\n\nAvailable commands: {}\n",
+        VALID_COMMANDS.join(", ")
+    )
+}
+
+fn unknown_command(command: &str, io: &mut Io) -> i32 {
+    io.err(&format!("Unknown command: {}\n", command));
+    io.err(&format!("Available commands: {}\n", VALID_COMMANDS.join(", ")));
+    1
+}
+
+/// Project-relative posix path when `abs` sits under `project_root`; otherwise the path as stored.
+fn display_path(abs: &str, project_root: &str) -> String {
+    let rel = jsp::relative("/", project_root, abs);
+    if !rel.is_empty() && !rel.starts_with("..") && !jsp::is_absolute(&rel) {
+        jsp::to_posix(&rel)
+    } else {
+        jsp::to_posix(abs)
+    }
+}
+
+struct PinLoc {
+    command: String,
+    harness: String,
+    path: String,
+    kind: &'static str,
+}
+
+fn collect_pins(project_root: &str, io: &Io, only: Option<&str>) -> Vec<PinLoc> {
+    let mut out = Vec::new();
+    let wanted = |cmd: &str| only.map(|c| c == cmd).unwrap_or(true);
+    for skills_dir in find_harness_dirs(project_root) {
+        if is_opencode_skills_dir(&skills_dir) {
+            continue;
+        }
+        let harness = jsp::basename(&jsp::dirname(&skills_dir));
+        for command in VALID_COMMANDS {
+            if !wanted(command) {
+                continue;
+            }
+            let skill_dir = jsp::join(&[&skills_dir, command]);
+            let md = jsp::join(&[&skill_dir, "SKILL.md"]);
+            if !exists(&md) {
+                continue;
+            }
+            let content = safe_read(&md).unwrap_or_default();
+            if !content.contains(PIN_MARKER) {
+                continue;
+            }
+            out.push(PinLoc {
+                command: command.to_string(),
+                harness: harness.clone(),
+                path: display_path(&skill_dir, project_root),
+                kind: "skill",
+            });
+        }
+    }
+    for commands_dir in find_opencode_commands_dirs(project_root, io, true) {
+        let harness = jsp::basename(&jsp::dirname(&commands_dir));
+        for command in VALID_COMMANDS {
+            if !wanted(command) {
+                continue;
+            }
+            let command_file = jsp::join(&[&commands_dir, &format!("impeccable-{command}.md")]);
+            if !exists(&command_file) {
+                continue;
+            }
+            let content = safe_read(&command_file).unwrap_or_default();
+            if !content.contains(OPENCODE_PIN_MARKER) {
+                continue;
+            }
+            out.push(PinLoc {
+                command: command.to_string(),
+                harness: harness.clone(),
+                path: display_path(&command_file, project_root),
+                kind: "opencode-command",
+            });
+        }
+    }
+    out
+}
+
+fn grouped<'a>(locs: &'a [PinLoc]) -> Vec<(&'a str, Vec<&'a PinLoc>)> {
+    let mut groups = Vec::new();
+    for command in VALID_COMMANDS {
+        let members: Vec<&PinLoc> = locs.iter().filter(|l| l.command == command).collect();
+        if !members.is_empty() {
+            groups.push((command, members));
+        }
+    }
+    groups
+}
+
+fn print_pins(locs: &[PinLoc], io: &mut Io) {
+    if locs.is_empty() {
+        io.out("No pinned shortcuts found.\n");
+        return;
+    }
+    let groups = grouped(locs);
+    io.out(&format!("Pinned shortcuts ({}):\n\n", groups.len()));
+    for (i, (command, members)) in groups.iter().enumerate() {
+        io.out(&format!("  {}\n", command));
+        for loc in members {
+            io.out(&format!("    {}\n", loc.path));
+        }
+        if i + 1 < groups.len() {
+            io.out("\n");
+        }
+    }
+}
+
+fn pins_json(locs: &[PinLoc]) -> Value {
+    let pins: Vec<Value> = grouped(locs)
+        .into_iter()
+        .map(|(command, members)| {
+            json!({
+                "command": command,
+                "locations": members.iter().map(|l| json!({
+                    "harness": l.harness,
+                    "path": l.path,
+                    "kind": l.kind,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({ "pins": pins })
+}
+
+fn run_list(args: &[String], io: &mut Io) -> i32 {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        io.out(&usage());
+        return 0;
+    }
+    let mut json = false;
+    let mut command: Option<String> = None;
+    for a in args {
+        if a == "--json" {
+            json = true;
+            continue;
+        }
+        if command.is_none() && !a.is_empty() {
+            command = Some(a.clone());
+        }
+    }
+    if let Some(ref c) = command {
+        if !VALID_COMMANDS.contains(&c.as_str()) {
+            return unknown_command(c, io);
+        }
+    }
+    let cwd = io.cwd.to_string_lossy().into_owned();
+    let root = find_project_root(&cwd, &crate::util::homedir(&io.env));
+    let pins = collect_pins(&root, io, command.as_deref());
+    if json {
+        io.out(&format!("{}\n", json_pretty(&pins_json(&pins))));
+    } else {
+        print_pins(&pins, io);
+    }
+    0
+}
+
 fn load_metadata(io: &Io) -> serde_json::Value {
     // Prefer a sibling command-metadata.json in the skill dir when present
     // (an installed skill may be newer than the embedded copy).
@@ -216,21 +379,25 @@ fn load_metadata(io: &Io) -> serde_json::Value {
 }
 
 pub fn run(args: &[String], io: &mut Io) -> i32 {
+    if args.first().is_some_and(|a| a == "--help" || a == "-h") {
+        io.out(&usage());
+        return 0;
+    }
     let action = args.first().cloned();
+    if action.as_deref() == Some("list") {
+        return run_list(&args[1..], io);
+    }
     let command = args.get(1).cloned();
     let (Some(action), Some(command)) = (action.filter(|a| !a.is_empty()), command.filter(|c| !c.is_empty())) else {
-        io.out("Usage: impeccable pin <pin|unpin> <command>\n");
-        io.out(&format!("\nAvailable commands: {}\n", VALID_COMMANDS.join(", ")));
+        io.out(&usage());
         return 1;
     };
     if action != "pin" && action != "unpin" {
-        io.err(&format!("Unknown action: {}. Use 'pin' or 'unpin'.\n", action));
+        io.err(&format!("Unknown action: {}. Use 'pin', 'unpin', or 'list'.\n", action));
         return 1;
     }
     if !VALID_COMMANDS.contains(&command.as_str()) {
-        io.err(&format!("Unknown command: {}\n", command));
-        io.err(&format!("Available commands: {}\n", VALID_COMMANDS.join(", ")));
-        return 1;
+        return unknown_command(&command, io);
     }
     let cwd = io.cwd.to_string_lossy().into_owned();
     let root = find_project_root(&cwd, &crate::util::homedir(&io.env));
@@ -328,6 +495,66 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+
+    fn temp_project(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "impeccable-pin-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("package.json"), "{}\n").unwrap();
+        p
+    }
+
+    fn env_for(dir: &Path) -> HashMap<String, String> {
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        HashMap::from([
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
+        ])
+    }
+
+    fn run_in(dir: &Path, env: HashMap<String, String>, args: &[&str]) -> (i32, String, String) {
+        let (mut io, cap) = Io::captured("", dir.to_path_buf(), env);
+        let argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        let code = run(&argv, &mut io);
+        let stdout = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
+        let stderr = String::from_utf8_lossy(&cap.stderr.borrow()).into_owned();
+        (code, stdout, stderr)
+    }
+
+    fn install_harness(dir: &Path, harness: &str) {
+        let p = dir.join(harness).join("skills").join("impeccable");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("SKILL.md"), "---\nname: impeccable\n---\n").unwrap();
+    }
+
+    fn snapshot_tree(dir: &Path) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for ent in entries.flatten() {
+                let path = ent.path();
+                let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                if path.is_dir() {
+                    walk(base, &path, out);
+                } else {
+                    out.push((rel, std::fs::read_to_string(&path).unwrap_or_default()));
+                }
+            }
+        }
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
+    }
 
     #[test]
     fn a_git_repo_in_home_is_not_the_project_root() {
@@ -351,5 +578,131 @@ mod tests {
         assert_eq!(command_prefix_for("/home/u/.pi/agent/skills"), "/skill:");
         assert_eq!(command_prefix_for("/project/.codex/skills"), "$");
         assert_eq!(command_prefix_for("/project/.claude/skills"), "/");
+    }
+
+    #[test]
+    fn list_empty_project_prints_none_and_exits_zero() {
+        let dir = temp_project("list-empty");
+        let (code, out, err) = run_in(&dir, env_for(&dir), &["list"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out, "No pinned shortcuts found.\n");
+        assert_eq!(err, "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn list_one_skill_pin() {
+        let dir = temp_project("list-one");
+        install_harness(&dir, ".claude");
+        let env = env_for(&dir);
+        let (code, _, err) = run_in(&dir, env.clone(), &["pin", "polish"]);
+        assert_eq!(code, 0, "{err}");
+        let (code, out, err) = run_in(&dir, env, &["list"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            out,
+            "Pinned shortcuts (1):\n\n  polish\n    .claude/skills/polish\n"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn list_opencode_command_pin() {
+        let dir = temp_project("list-opencode");
+        install_harness(&dir, ".opencode");
+        let env = env_for(&dir);
+        let (code, _, err) = run_in(&dir, env.clone(), &["pin", "polish"]);
+        assert_eq!(code, 0, "{err}");
+        let (code, out, err) = run_in(&dir, env, &["list"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            out,
+            "Pinned shortcuts (1):\n\n  polish\n    .opencode/commands/impeccable-polish.md\n"
+        );
+        let (code, json_out, err) = run_in(&dir, env_for(&dir), &["list", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let v: Value = serde_json::from_str(json_out.trim_end()).unwrap();
+        assert_eq!(v["pins"][0]["command"], "polish");
+        assert_eq!(v["pins"][0]["locations"][0]["kind"], "opencode-command");
+        assert_eq!(
+            v["pins"][0]["locations"][0]["path"],
+            ".opencode/commands/impeccable-polish.md"
+        );
+        assert_eq!(v["pins"][0]["locations"][0]["harness"], ".opencode");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn list_filters_to_one_command() {
+        let dir = temp_project("list-filter");
+        install_harness(&dir, ".claude");
+        install_harness(&dir, ".cursor");
+        let env = env_for(&dir);
+        assert_eq!(run_in(&dir, env.clone(), &["pin", "polish"]).0, 0);
+        assert_eq!(run_in(&dir, env.clone(), &["pin", "live"]).0, 0);
+        let (code, out, err) = run_in(&dir, env.clone(), &["list", "polish"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with("Pinned shortcuts (1):\n\n  polish\n"), "{out}");
+        assert!(out.contains(".claude/skills/polish"));
+        assert!(out.contains(".cursor/skills/polish"));
+        assert!(!out.contains("  live\n"), "{out}");
+        let (code, err_out, err) = run_in(&dir, env, &["list", "doctor"]);
+        assert_eq!(code, 1);
+        assert_eq!(err_out, "");
+        assert!(err.starts_with("Unknown command: doctor\n"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn list_json_shape() {
+        let dir = temp_project("list-json");
+        install_harness(&dir, ".claude");
+        let env = env_for(&dir);
+        assert_eq!(run_in(&dir, env.clone(), &["pin", "audit"]).0, 0);
+        let (code, out, err) = run_in(&dir, env.clone(), &["list", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            out,
+            "{\n  \"pins\": [\n    {\n      \"command\": \"audit\",\n      \"locations\": [\n        {\n          \"harness\": \".claude\",\n          \"path\": \".claude/skills/audit\",\n          \"kind\": \"skill\"\n        }\n      ]\n    }\n  ]\n}\n"
+        );
+        let before = snapshot_tree(&dir);
+        let (code, _, _) = run_in(&dir, env, &["list"]);
+        assert_eq!(code, 0);
+        assert_eq!(snapshot_tree(&dir), before);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn help_prints_usage_and_exits_zero() {
+        let dir = temp_project("help");
+        install_harness(&dir, ".claude");
+        let env = env_for(&dir);
+        let before = snapshot_tree(&dir);
+        for flag in ["--help", "-h"] {
+            let (code, out, err) = run_in(&dir, env.clone(), &[flag]);
+            assert_eq!(code, 0, "{flag}: {err}");
+            assert!(out.starts_with("Usage: impeccable pin <pin|unpin|list> [command]\n       impeccable pin --help\n"), "{out}");
+            assert!(out.contains("Available commands:"), "{out}");
+            assert_eq!(err, "");
+        }
+        assert_eq!(snapshot_tree(&dir), before);
+        let (code, out, err) = run_in(&dir, env, &["pin"]);
+        assert_eq!(code, 1);
+        assert_eq!(out, usage());
+        assert_eq!(err, "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn list_skips_foreign_skill_md() {
+        let dir = temp_project("list-foreign");
+        install_harness(&dir, ".claude");
+        let audit = dir.join(".claude/skills/audit");
+        std::fs::create_dir_all(&audit).unwrap();
+        std::fs::write(audit.join("SKILL.md"), "---\nname: audit\n---\nNot pinned.\n").unwrap();
+        let (code, out, err) = run_in(&dir, env_for(&dir), &["list"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out, "No pinned shortcuts found.\n");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -7798,3 +7798,17 @@ The static HTML engine read every `<style>` element first and every local `<link
 ## Recorded 2026-12-22: signed-out `status` exits 4 with and without `--json`
 
 `whoami`, `world`, `taste`, `loop listen` and journeys exit 4 when they need a sign-in, while plain `status` signed out exited 0 and `status --json` exited 4 with nothing on stdout. Plain `status` now exits 4 too, with the same one line on stderr, and `--json` prints `{"signedIn":false}`. Re-recorded `status-signed-out-offered`, `status-signed-out-closed` (exit code only) and `status-signed-out-json` (stdout only).
+
+## Recorded 2026-12-30: `impeccable pin list` and `pin --help`
+
+`pin list` was usage + exit 1 (list looked like a missing command), and `pin --help` was `Unknown action: --help`. List is now a read-only inspect verb: marker-guarded skill shortcuts and OpenCode `commands/impeccable-<cmd>.md` pins, optional command filter, `--json`, exit 0 when empty. `--help`/`-h` as the action print usage and exit 0. Pin/unpin write paths, markers, SKIP rules, OpenCode command files, and the home-is-not-a-project rule are unchanged. Recorded from the binary and reviewed by hand.
+
+- `pin-usage-no-args`, `pin-usage-one-arg`: usage is now `Usage: impeccable pin <pin|unpin|list> [command]` plus `impeccable pin --help`. Exit 1 unchanged.
+- `pin-bad-action`: `Use 'pin' or 'unpin'` is now `Use 'pin', 'unpin', or 'list'.`
+- `pin-help`: new. `--help` prints that usage, exit 0, writes nothing (ctx-pin fixture files unchanged).
+- `pin-list-empty`: new. empty project prints `No pinned shortcuts found.`, exit 0.
+- `pin-list-after-pin`: new. pin polish, then list groups it under `polish` with project-relative `.claude`/`.cursor`/`.agents` skill dirs. The foreign `.claude/skills/audit` SKILL.md is not listed.
+- `pin-list-filter-audit`: new. pin audit and polish, then `list audit` prints only audit.
+- `pin-list-json`: new. `{ "pins": [ { "command": "polish", "locations": [ { "harness", "path", "kind": "skill" } ] } ] }`.
+- `pin-list-opencode-project`: new. lists `.opencode/commands/impeccable-polish.md`.
+- `pin-list-opencode-user-scope`: new. lists the user-config command file (`oc-config/commands/impeccable-polish.md`).

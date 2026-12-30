@@ -825,6 +825,7 @@ const cases = [
   // ======================================================================
   { id: 'pin-usage-no-args', verb: 'pin', workspace: 'ctx-pin', env: env() },
   { id: 'pin-usage-one-arg', verb: 'pin', workspace: 'ctx-pin', args: ['pin'], env: env() },
+  { id: 'pin-help', verb: 'pin', workspace: 'ctx-pin', args: ['--help'], env: env(), files: ['.*/skills/**'] },
   { id: 'pin-bad-action', verb: 'pin', workspace: 'ctx-pin', args: ['toggle', 'audit'], env: env() },
   { id: 'pin-bad-command', verb: 'pin', workspace: 'ctx-pin', args: ['pin', 'doctor'], env: env() },
   { id: 'pin-bad-command-teach', verb: 'pin', workspace: 'ctx-pin', args: ['pin', 'teach'], env: env() },
@@ -877,6 +878,36 @@ const cases = [
     id: 'pin-opencode-unpin-skips-foreign', verb: 'pin', workspace: 'ctx-empty',
     setup: (ws) => write(ws, '.opencode/commands/impeccable-polish.md', '---\ndescription: hand written\n---\n'),
     args: ['unpin', 'polish'], env: env(), files: ['.*/skills/**', '.*/commands/**'],
+  },
+  { id: 'pin-list-empty', verb: 'pin', workspace: 'ctx-empty', args: ['list'], env: env() },
+  {
+    id: 'pin-list-after-pin', verb: 'pin', workspace: 'ctx-pin', env: env(), files: ['.*/skills/**'],
+    steps: [{ args: ['pin', 'polish'] }, { args: ['list'] }],
+  },
+  {
+    id: 'pin-list-filter-audit', verb: 'pin', workspace: 'ctx-empty', env: env(), files: ['.*/skills/**'],
+    setup: (ws) => {
+      write(ws, '.claude/skills/impeccable/SKILL.md', '---\nname: impeccable\n---\n');
+      write(ws, '.cursor/skills/impeccable/SKILL.md', '---\nname: impeccable\n---\n');
+    },
+    steps: [{ args: ['pin', 'audit'] }, { args: ['pin', 'polish'] }, { args: ['list', 'audit'] }],
+  },
+  {
+    id: 'pin-list-json', verb: 'pin', workspace: 'ctx-pin', env: env(), files: ['.*/skills/**'],
+    steps: [{ args: ['pin', 'polish'] }, { args: ['list', '--json'] }],
+  },
+  {
+    id: 'pin-list-opencode-project', verb: 'pin', workspace: 'ctx-empty',
+    setup: (ws) => write(ws, '.opencode/skills/impeccable/SKILL.md', '---\nname: impeccable\n---\n'),
+    env: env(), files: ['.*/skills/**', '.*/commands/**'],
+    steps: [{ args: ['pin', 'polish'] }, { args: ['list'] }],
+  },
+  {
+    id: 'pin-list-opencode-user-scope', verb: 'pin', workspace: 'ctx-empty',
+    env: env({ OPENCODE_CONFIG_DIR: `${WS}/oc-config` }),
+    setup: (ws) => write(ws, 'oc-config/skills/impeccable/SKILL.md', '---\nname: impeccable\n---\n'),
+    files: ['oc-config/**'],
+    steps: [{ args: ['pin', 'polish'] }, { args: ['list'] }],
   },
 
   // ======================================================================
