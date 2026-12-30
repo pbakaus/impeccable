@@ -74,7 +74,11 @@ export async function seenAs(data, format = 'png', quality, size = null) {
   const sight = sightOf(handoff?.sees ?? handoff?.persona?.sees);
   const look = Object.hasOwn(LOOKS, sight) ? LOOKS[sight] : null;
   if (!look) return data;
-  const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0))], { type: `image/${format}` }));
+  // Copy directly: iterating a full frame a character at a time through Uint8Array.from can outlast the cover.
+  const decoded = atob(data);
+  const frame = new Uint8Array(decoded.length);
+  for (let i = 0; i < decoded.length; i++) frame[i] = decoded.charCodeAt(i);
+  const picture = await createImageBitmap(new Blob([frame], { type: `image/${format}` }));
   const { width, height } = size ?? picture;
   const canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
