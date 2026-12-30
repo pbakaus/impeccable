@@ -765,17 +765,51 @@ fn scope_label(scope: Scope) -> &'static str {
     }
 }
 
-fn display_plan_path(sys: &Sys, abs: &str, roots: &[&str]) -> String {
+/// Host separators collapsed to `/`, trailing `/` dropped, so a Windows dest
+/// from `jsp::join` still matches a root that kept a `/` from the caller.
+fn posix_plan_path(p: &str) -> String {
+    p.replace('\\', "/").trim_end_matches('/').to_string()
+}
+
+fn posix_plan_paths_equal(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+fn posix_plan_path_starts_with(path: &str, prefix: &str) -> bool {
+    if cfg!(windows) {
+        path.len() >= prefix.len() && path.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    } else {
+        path.starts_with(prefix)
+    }
+}
+
+/// Project-relative `/` path when `abs` is under one of `roots`. Global dests
+/// under home stay relative to home the same way; dests outside every root
+/// stay for `format_path_for_display`.
+fn relative_plan_path(abs: &str, roots: &[&str]) -> Option<String> {
+    let abs_posix = posix_plan_path(abs);
     for root in roots {
-        if abs == *root {
-            return ".".to_string();
+        let root_posix = posix_plan_path(root);
+        if root_posix.is_empty() {
+            continue;
         }
-        let prefix = format!("{root}/");
-        if let Some(rest) = abs.strip_prefix(&prefix) {
-            return rest.to_string();
+        if posix_plan_paths_equal(&abs_posix, &root_posix) {
+            return Some(".".to_string());
+        }
+        let n = root_posix.len();
+        if abs_posix.len() > n && posix_plan_path_starts_with(&abs_posix, &root_posix) && abs_posix.as_bytes()[n] == b'/' {
+            return Some(abs_posix[n + 1..].to_string());
         }
     }
-    sys.format_path_for_display(abs)
+    None
+}
+
+fn display_plan_path(sys: &Sys, abs: &str, roots: &[&str]) -> String {
+    relative_plan_path(abs, roots).unwrap_or_else(|| sys.format_path_for_display(abs))
 }
 
 fn provider_skill_dest(sys: &Sys, root: &str, provider: &str, scope: Option<Scope>) -> Option<String> {
@@ -1929,5 +1963,65 @@ mod global_copy_tests {
         assert!(!project.join(".grok/skills/impeccable").exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod display_plan_path_tests {
+    use super::relative_plan_path;
+
+    #[test]
+    fn project_dest_is_relative_with_forward_slashes() {
+        assert_eq!(
+            relative_plan_path("/tmp/app/.claude/skills/impeccable", &["/tmp/app"]),
+            Some(".claude/skills/impeccable".into())
+        );
+        assert_eq!(
+            relative_plan_path("/tmp/app/.claude/settings.local.json", &["/tmp/app"]),
+            Some(".claude/settings.local.json".into())
+        );
+        assert_eq!(relative_plan_path("/tmp/app", &["/tmp/app"]), Some(".".into()));
+    }
+
+    #[test]
+    fn windows_dest_under_mixed_separator_root_is_project_relative() {
+        // Windows CI: canonicalize + `{root}/project` keeps a `/`, while
+        // `jsp::join` emits `\project\.claude\...`. A `{root}/` prefix miss
+        // printed the full `C:\...` dest.
+        let root = r"C:\Windows\SystemTemp\impeccable-dry-run-json-1/project";
+        let dest = r"C:\Windows\SystemTemp\impeccable-dry-run-json-1\project\.claude\skills\impeccable";
+        assert_eq!(relative_plan_path(dest, &[root]), Some(".claude/skills/impeccable".into()));
+        let hook = r"C:\Windows\SystemTemp\impeccable-dry-run-json-1\project\.claude\settings.local.json";
+        assert_eq!(relative_plan_path(hook, &[root]), Some(".claude/settings.local.json".into()));
+    }
+
+    #[test]
+    fn windows_backslash_root_and_dest_still_use_forward_slashes() {
+        let root = r"C:\Users\me\app";
+        let dest = r"C:\Users\me\app\.cursor\skills\impeccable";
+        assert_eq!(relative_plan_path(dest, &[root]), Some(".cursor/skills/impeccable".into()));
+    }
+
+    #[test]
+    fn global_home_dest_stays_relative_to_home_not_the_project() {
+        let home = "/Users/me";
+        let project = "/Users/me/code/app";
+        let dest = "/Users/me/.claude/skills/impeccable";
+        assert_eq!(relative_plan_path(dest, &[home, project]), Some(".claude/skills/impeccable".into()));
+        let project_hook = "/Users/me/code/app/.github/hooks/impeccable.json";
+        assert_eq!(
+            relative_plan_path(project_hook, &[home, project]),
+            Some("code/app/.github/hooks/impeccable.json".into())
+        );
+    }
+
+    #[test]
+    fn dest_outside_roots_and_sibling_prefix_are_not_stripped() {
+        assert_eq!(relative_plan_path("/home/me/.claude/skills/impeccable", &["/tmp/project"]), None);
+        assert_eq!(relative_plan_path("/tmp/project-2/.claude/skills/impeccable", &["/tmp/project"]), None);
+        assert_eq!(
+            relative_plan_path(r"C:\Temp\other\.claude\skills\impeccable", &[r"C:\Temp\project"]),
+            None
+        );
     }
 }

@@ -279,3 +279,53 @@ fn dry_run_two_providers_lists_both() {
     assert!(!exists(&format!("{}/.claude", fx.project)));
     assert!(!exists(&format!("{}/.cursor", fx.project)));
 }
+
+fn assert_project_relative_plan_path(path: &str, root: &str) {
+    assert!(!path.contains('\\'), "plan path must use / on every platform, got {path}");
+    let root_posix = root.replace('\\', "/");
+    assert!(
+        !path.replace('\\', "/").contains(&root_posix),
+        "plan path must be relative to the project, not {root}: {path}"
+    );
+}
+
+#[test]
+fn dry_run_project_plan_paths_are_relative_with_forward_slashes() {
+    let fx = fixture("dry-run-relpaths");
+    let (code, stdout, stderr) = run_dry(&fx, &["--json"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect(&stdout);
+    let skill = value["skills"][0]["path"].as_str().expect("skill path");
+    let hook = value["hooks"][0]["path"].as_str().expect("hook path");
+    assert_eq!(skill, ".claude/skills/impeccable");
+    assert_eq!(hook, ".claude/settings.local.json");
+    assert_project_relative_plan_path(skill, &fx.project);
+    assert_project_relative_plan_path(hook, &fx.project);
+    assert!(!exists(&format!("{}/.claude", fx.project)));
+}
+
+#[test]
+fn dry_run_global_scope_lists_home_relative_paths_and_writes_nothing() {
+    let fx = fixture("dry-run-global");
+    let (code, stdout, stderr) = run(
+        &fx,
+        &["install", "--dry-run", "-y", "--providers=claude", "--scope=global", "--no-hooks"],
+    );
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(stdout.contains("Scope:  global"), "{stdout}");
+    assert!(stdout.contains("copy   .claude/skills/impeccable"), "{stdout}");
+    assert!(!stdout.contains(&format!("{}/.claude", fx.project)), "{stdout}");
+    assert!(!exists(&format!("{}/.claude", fx.project)));
+    assert!(!exists(&format!("{}/.claude", fx.home)));
+    let json_out = run(
+        &fx,
+        &["install", "--dry-run", "-y", "--providers=claude", "--scope=global", "--no-hooks", "--json"],
+    )
+    .1;
+    let value: serde_json::Value = serde_json::from_str(json_out.trim()).unwrap();
+    assert_eq!(value["scope"], "global");
+    assert_eq!(value["installRoot"], fx.home);
+    assert_eq!(value["skills"][0]["path"], ".claude/skills/impeccable");
+    assert_project_relative_plan_path(value["skills"][0]["path"].as_str().unwrap(), &fx.home);
+    assert!(!exists(&format!("{}/.claude", fx.home)));
+}
