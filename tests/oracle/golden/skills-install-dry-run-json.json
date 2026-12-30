@@ -1,0 +1,7 @@
+{
+  "stdout": "{\n  \"dryRun\": true,\n  \"scope\": \"project\",\n  \"installRoot\": \"<WS>\",\n  \"providers\": [\n    \"claude\"\n  ],\n  \"skills\": [\n    {\n      \"provider\": \"claude\",\n      \"path\": \".claude/skills/impeccable\",\n      \"action\": \"copy\"\n    }\n  ],\n  \"hooks\": [\n    {\n      \"provider\": \"claude\",\n      \"path\": \".claude/settings.local.json\",\n      \"action\": \"write\"\n    }\n  ],\n  \"hooksEnabled\": true,\n  \"wouldDownload\": true\n}\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}

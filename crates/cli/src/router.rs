@@ -352,16 +352,19 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         "plan-refresh" => impeccable_account::plan_hint::run_refresh(rest, io),
         "skills" => {
             let code = impeccable_skills::run(rest, io);
+            let sub = rest.first().map(String::as_str);
+            let flags = rest.get(1..).unwrap_or(&[]);
+            let dry_run = sub == Some("install") && install_is_dry_run(flags);
             // The launcher finds the newest engine itself, so only install registers it, never update.
-            if code == 0 && rest.first().map(String::as_str) == Some("install") {
-                register_browser_host(&rest[1..], io);
+            if code == 0 && sub == Some("install") && !dry_run {
+                register_browser_host(flags, io);
             }
-            if code == 0 && matches!(rest.first().map(String::as_str), Some("install" | "update")) {
-                crate::hook_trust::after_install(&rest[1..], io, false);
-                crate::engine_cleanup::consolidate_force(io, &rest[1..]);
-                if rest.first().map(String::as_str) == Some("update") {
-                    crate::install_sign_in::migrate_keychain_after_update(&rest[1..], io);
-                    crate::engine_cleanup::warn_stale_path_binaries(&rest[1..], io);
+            if code == 0 && matches!(sub, Some("install" | "update")) && !dry_run {
+                crate::hook_trust::after_install(flags, io, false);
+                crate::engine_cleanup::consolidate_force(io, flags);
+                if sub == Some("update") {
+                    crate::install_sign_in::migrate_keychain_after_update(flags, io);
+                    crate::engine_cleanup::warn_stale_path_binaries(flags, io);
                 }
             }
             code
@@ -385,7 +388,7 @@ fn run_inner(args: &[String], io: &mut Io, pack: InstalledPack) -> i32 {
         },
         "install" => {
             let code = impeccable_skills::run(args, io);
-            if code == 0 {
+            if code == 0 && !install_is_dry_run(rest) {
                 crate::hook_trust::after_install(rest, io, false);
                 register_browser_host(rest, io);
                 crate::engine_cleanup::consolidate_force(io, rest);
@@ -799,6 +802,10 @@ fn on_stderr<T>(io: &mut Io, f: impl FnOnce(&mut Io) -> T) -> T {
     result
 }
 
+fn install_is_dry_run(flags: &[String]) -> bool {
+    flags.iter().any(|a| a == "--dry-run")
+}
+
 fn register_browser_host(args: &[String], io: &mut Io) {
     // CI runs install in throwaway machines: no browser to register with, and no files left behind.
     if io.env.get("CI").is_some_and(|v| !v.is_empty()) || args.iter().any(|a| a == "-h" || a == "--help") {
@@ -1007,6 +1014,46 @@ mod verb_tests {
         run(&["-y"], false);
         assert_eq!(launcher.exists(), cfg!(unix));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// `--dry-run` must not register a browser host, trust hooks, or consolidate
+    /// the engine cache, even on exit 0, through both `install` and `skills install`.
+    #[test]
+    fn install_dry_run_skips_post_install_side_effects() {
+        let root = std::env::temp_dir().join(format!("imp-router-dry-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let bin = home.join(".impeccable/bin/1.0.0/impeccable");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(bin.with_file_name("impeccable.verified"), b"abc 10\n").unwrap();
+
+        let env = || {
+            let mut env: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            env.insert("HOME".into(), home.to_string_lossy().into_owned());
+            env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
+            env
+        };
+        let args = |argv: &[&str]| argv.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let invocations = [
+            args(&["install", "--dry-run", "-y", "--providers=claude", "--scope=project", "--no-hooks", "--channel=beta"]),
+            args(&["skills", "install", "--dry-run", "-y", "--providers=claude", "--scope=project", "--no-hooks"]),
+        ];
+        for argv in invocations {
+            let (mut io, cap) = impeccable_common::Io::captured("", project.clone(), env());
+            let code = super::run(&argv, &mut io, super::InstalledPack::NONE);
+            let stdout = String::from_utf8_lossy(&cap.stdout.borrow()).into_owned();
+            assert_eq!(code, 0, "{argv:?}\n{stdout}");
+            assert!(stdout.contains("Dry run: nothing will be written."), "{argv:?}\n{stdout}");
+            assert!(!project.join(".claude").exists(), "{argv:?} wrote skill files");
+            assert!(!home.join(".impeccable/browser/host").exists(), "{argv:?} registered a browser host");
+            assert!(!home.join(".impeccable/config.json").exists(), "{argv:?} wrote user config");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

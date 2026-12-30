@@ -4,11 +4,11 @@
 //! (`chooseInstallPlan` and friends) and `decideHookInstall`.
 
 use impeccable_common::Io;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::bundle::{self, download};
 use crate::engine_binary::install_engine_binaries;
-use crate::hook_manifest::{self, copy_provider_hooks, hook_installed_for_provider, hook_installed_for_provider_at_scope, HOOK_EXPLAINER};
+use crate::hook_manifest::{self, copy_provider_hooks, hook_installed_for_provider, hook_installed_for_provider_at_scope, planned_hook_dests, HOOK_EXPLAINER};
 use crate::prompt::{CheckboxOption, Prompt, RadioOption};
 use crate::providers::*;
 use crate::util::{self, pad_end, utf16_len, utf16_prefix};
@@ -20,7 +20,7 @@ use crate::{Flow, R};
 const SUBCOMMAND_HELP: &[(&str, &str)] = &[
     (
         "install",
-        "Usage: impeccable install [options]\n\nInstall compiled Impeccable skills into project or user-level harness folders.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to install\n  --scope=<scope>        Install scope: project or global\n  --project              Install into the current project\n  --user, --global       Install at the user level\n  --no-hooks             Install skills without provider hook manifests\n  --trust-hooks          Auto-enable/trust user-level hooks across harnesses\n  --force                Replace an existing installation\n  --channel=<name>       Release channel to follow and save: stable or beta\n  -h, --help             Show this help message",
+        "Usage: impeccable install [options]\n\nInstall compiled Impeccable skills into project or user-level harness folders.\n\nOptions:\n  -y, --yes              Accept detected defaults without prompting\n  --providers=<names>    Comma-separated harnesses to install\n  --scope=<scope>        Install scope: project or global\n  --project              Install into the current project\n  --user, --global       Install at the user level\n  --no-hooks             Install skills without provider hook manifests\n  --trust-hooks          Auto-enable/trust user-level hooks across harnesses\n  --force                Replace an existing installation\n  --dry-run              Print the install plan without writing files\n  --json                 With --dry-run, print the plan as JSON\n  --channel=<name>       Release channel to follow and save: stable or beta\n  -h, --help             Show this help message",
     ),
     (
         "link",
@@ -72,8 +72,9 @@ fn ctx(io: &Io) -> (Sys, Prompt) {
 /// `--channel stable|beta` on install and update: refuses anything else before a
 /// write or a fetch, saves a valid choice in the user config (beside `telemetry`,
 /// under its lock), and makes this run follow it whatever `IMPECCABLE_CHANNEL`
-/// says. No flag changes nothing and prints nothing.
-fn apply_channel_flag(sys: &mut Sys, flags: &[String], io: &mut Io) -> R<()> {
+/// says. No flag changes nothing and prints nothing. `persist` is false on
+/// `install --dry-run`: the value is still checked, the config is not written.
+fn apply_channel_flag(sys: &mut Sys, flags: &[String], io: &mut Io, persist: bool) -> R<()> {
     use impeccable_context::channel::{save, Channel};
     let named = flags.iter().any(|f| f == "--channel" || f.starts_with("--channel="));
     if !named {
@@ -85,6 +86,9 @@ fn apply_channel_flag(sys: &mut Sys, flags: &[String], io: &mut Io) -> R<()> {
         err(io, &format!("Unknown channel: {shown}. Use --channel stable or --channel beta."));
         return Err(Flow::Exit(1));
     };
+    if !persist {
+        return Ok(());
+    }
     if let Err(e) = save(&sys.env, channel) {
         err(io, &format!("Could not save the release channel: {e}"));
         return Err(Flow::Exit(1));
@@ -498,7 +502,9 @@ fn choose_install_plan(sys: &Sys, prompt: &mut Prompt, io: &mut Io, project_root
     // Said before anything is written, -y included: a run from the wrong folder sees it in time (REN-2886).
     let shown = sys.format_path_for_display(&install_root);
     let what = if scope == Scope::User { "for all your projects (global)" } else { "for this project only" };
-    out(io, &format!("Installing {what}, in {shown}."));
+    if !has_flag(flags, "--dry-run") {
+        out(io, &format!("Installing {what}, in {shown}."));
+    }
     Ok(InstallPlan { targets: choice.targets, scope, install_root, hook_root: project_root.to_string(), explicit: choice.explicit })
 }
 
@@ -517,7 +523,7 @@ fn report_hook_targets(sys: &Sys, io: &mut Io, written: &[String], wanted: &[&'s
 
 /// JS: decideHookInstall(root, targets, {yes}). `user_scope`: the hooks
 /// already in place are looked up where a global install writes them.
-fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, targets: &[&'static str], yes: bool, user_scope: bool) -> R<bool> {
+fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, targets: &[&'static str], yes: bool, user_scope: bool, persist_consent: bool) -> R<bool> {
     if targets.is_empty() {
         return Ok(false);
     }
@@ -565,7 +571,9 @@ fn decide_hook_install(sys: &Sys, prompt: &mut Prompt, io: &mut Io, root: &str, 
     io.out(HOOK_EXPLAINER);
     let ans = prompt.ask(io, "Install the design hook? (Y/n) ")?;
     let accepted = !(ans == "n" || ans == "no");
-    hook_manifest::set_hook_consent(root, if accepted { "accepted" } else { "declined" }).map_err(Flow::Throw)?;
+    if persist_consent {
+        hook_manifest::set_hook_consent(root, if accepted { "accepted" } else { "declined" }).map_err(Flow::Throw)?;
+    }
     Ok(accepted)
 }
 
@@ -743,6 +751,205 @@ fn link(flags: &[String], io: &mut Io) -> R<()> {
 
 // ─── install ─────────────────────────────────────────────────────────────────
 
+struct PlanRow {
+    provider: &'static str,
+    path: String,
+    action: &'static str,
+    note: Option<&'static str>,
+}
+
+fn scope_label(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Project => "project",
+        Scope::User => "global",
+    }
+}
+
+fn display_plan_path(sys: &Sys, abs: &str, roots: &[&str]) -> String {
+    for root in roots {
+        if abs == *root {
+            return ".".to_string();
+        }
+        let prefix = format!("{root}/");
+        if let Some(rest) = abs.strip_prefix(&prefix) {
+            return rest.to_string();
+        }
+    }
+    sys.format_path_for_display(abs)
+}
+
+fn provider_skill_dest(sys: &Sys, root: &str, provider: &str, scope: Option<Scope>) -> Option<String> {
+    let candidates = sys.provider_skills_dir_candidates(root, provider, scope);
+    for dir in &candidates {
+        if let Some(entries) = util::read_dir_names(dir) {
+            if let Some(name) = entries.iter().find(|e| is_impeccable_skill_name(e) && is_skill_dir(dir, e)) {
+                return Some(util::jsp::join(&[dir, name]));
+            }
+        }
+    }
+    candidates.first().map(|dir| util::jsp::join(&[dir, "impeccable"]))
+}
+
+fn provider_has_impeccable(sys: &Sys, root: &str, provider: &str, scope: Option<Scope>) -> bool {
+    sys.provider_skills_dir_candidates(root, provider, scope).iter().any(|skills_dir| {
+        util::read_dir_names(skills_dir).is_some_and(|entries| {
+            entries.iter().any(|e| is_impeccable_skill_name(e) && is_skill_dir(skills_dir, e))
+        })
+    })
+}
+
+fn print_plan_row(io: &mut Io, row: &PlanRow) {
+    let line = match row.note {
+        Some(note) => format!("  {} {}  ({note})", pad_end(row.action, 6), row.path),
+        None => format!("  {} {}", pad_end(row.action, 6), row.path),
+    };
+    out(io, &line);
+}
+
+/// Classify dests and print the plan. Writes nothing: no bundle fetch, no
+/// copies, no channel save (handled by the caller), no plugin trees.
+fn emit_install_dry_run(
+    sys: &Sys,
+    prompt: &mut Prompt,
+    io: &mut Io,
+    flags: &[String],
+    plan: &InstallPlan,
+    force: bool,
+    hooks_yes: bool,
+    install_hooks: bool,
+    home_project: bool,
+) -> R<()> {
+    let InstallPlan { targets, scope, install_root, hook_root, explicit } = plan;
+    let scope_opt = Some(*scope);
+    let user_scope = *scope == Scope::User;
+    let existing = sys.is_already_installed(install_root, scope_opt);
+    let will_copy_missing = force || *explicit || existing.is_none();
+    let roots = [install_root.as_str(), hook_root.as_str()];
+
+    let mut skills: Vec<PlanRow> = Vec::new();
+    for provider in targets {
+        let Some(dest) = provider_skill_dest(sys, install_root, provider, scope_opt) else {
+            continue;
+        };
+        let has_skill = provider_has_impeccable(sys, install_root, provider, scope_opt);
+        let action = if has_skill {
+            if force { "replace" } else { "skip" }
+        } else if will_copy_missing {
+            "copy"
+        } else {
+            "skip"
+        };
+        skills.push(PlanRow {
+            provider,
+            path: display_plan_path(sys, &dest, &roots),
+            action,
+            note: None,
+        });
+    }
+
+    let want_hooks = install_hooks
+        && decide_hook_install(
+            sys,
+            prompt,
+            io,
+            hook_root,
+            targets,
+            hooks_yes,
+            user_scope || home_project || targets.contains(&".hermes"),
+            false,
+        )?;
+
+    let mut hooks: Vec<PlanRow> = Vec::new();
+    if want_hooks {
+        for provider in targets {
+            let dests = planned_hook_dests(sys, hook_root, install_root, provider, user_scope);
+            if dests.is_empty() {
+                continue;
+            }
+            let manifest_root = if user_scope && matches!(*provider, ".claude" | ".agent") {
+                install_root.as_str()
+            } else {
+                hook_root.as_str()
+            };
+            let installed = hook_installed_for_provider_at_scope(sys, manifest_root, provider, user_scope);
+            let action = if installed {
+                if force { "replace" } else { "skip" }
+            } else {
+                "write"
+            };
+            let note = if action == "skip" { Some("already wired") } else { None };
+            for dest in dests {
+                hooks.push(PlanRow {
+                    provider,
+                    path: display_plan_path(sys, &dest, &roots),
+                    action,
+                    note,
+                });
+            }
+        }
+    }
+
+    let would_download = skills.iter().any(|r| r.action != "skip") || hooks.iter().any(|r| r.action != "skip");
+
+    if has_flag(flags, "--json") {
+        let body = json!({
+            "dryRun": true,
+            "scope": scope_label(*scope),
+            "installRoot": install_root,
+            "providers": targets.iter().map(|p| provider_input_name(p)).collect::<Vec<_>>(),
+            "skills": skills.iter().map(|r| json!({
+                "provider": provider_input_name(r.provider),
+                "path": r.path,
+                "action": r.action,
+            })).collect::<Vec<_>>(),
+            "hooks": hooks.iter().map(|r| json!({
+                "provider": provider_input_name(r.provider),
+                "path": r.path,
+                "action": r.action,
+            })).collect::<Vec<_>>(),
+            "hooksEnabled": want_hooks,
+            "wouldDownload": would_download,
+        });
+        out(io, &util::json_pretty(&body));
+        return Ok(());
+    }
+
+    out(io, "Dry run: nothing will be written.");
+    out(io, "");
+    out(io, &format!("Scope:  {}", scope_label(*scope)));
+    out(io, &format!("Root:   {}", sys.format_path_for_display(install_root)));
+    out(io, "");
+    let skills_heading = if !skills.is_empty() && skills.iter().all(|r| r.action == "skip") {
+        "Skills already present:"
+    } else {
+        "Skills:"
+    };
+    out(io, skills_heading);
+    for row in &skills {
+        print_plan_row(io, row);
+    }
+    if want_hooks && !hooks.is_empty() {
+        out(io, "");
+        out(io, "Hooks:");
+        for row in &hooks {
+            print_plan_row(io, row);
+        }
+    }
+    out(io, "");
+    if would_download {
+        out(io, "Would download the skill bundle.");
+    } else {
+        out(io, "Would not download the skill bundle.");
+    }
+    out(io, "");
+    if would_download {
+        out(io, "Re-run without --dry-run to install.");
+    } else {
+        out(io, "Re-run with --force to reinstall, or omit --dry-run to apply.");
+    }
+    Ok(())
+}
+
 /// Sentinel for the JS `process.exit(1)` inside install's already-installed
 /// `try` block (an exit, not an error, so no "Install check failed" line).
 const EXIT_1: &str = "\u{0}exit1";
@@ -766,7 +973,7 @@ pub fn installed(io: &Io) -> bool {
 
 fn install(flags: &[String], io: &mut Io) -> R<()> {
     let (mut sys, mut prompt) = ctx(io);
-    apply_channel_flag(&mut sys, flags, io)?;
+    apply_channel_flag(&mut sys, flags, io, !has_flag(flags, "--dry-run"))?;
     let force = has_flag(flags, "--force");
     let yes = has_flag(flags, "-y") || has_flag(flags, "--yes");
     // `--ask-user-hooks` (login's own install): yes to everything but the hooks in the agents'
@@ -790,6 +997,9 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         }
         Err(other) => return Err(other),
     };
+    if has_flag(flags, "--dry-run") {
+        return emit_install_dry_run(&sys, &mut prompt, io, flags, &plan, force, hooks_yes, install_hooks, home_project);
+    }
     let InstallPlan { targets, scope, install_root, hook_root, explicit } = plan;
     let scope_opt = Some(scope);
     let existing = sys.is_already_installed(&install_root, scope_opt);
@@ -810,7 +1020,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         let linked_targets = sys.find_linked_providers(&install_root, &selected_installed, scope_opt);
         let copy_targets: Vec<&'static str> = selected_installed.iter().copied().filter(|p| !linked_targets.contains(p)).collect();
         let hook_targets: Vec<&'static str> = selected_installed.iter().chain(missing_selected_targets.iter()).copied().collect();
-        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, hooks_yes, scope == Scope::User || home_project || hook_targets.contains(&".hermes"))?;
+        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &hook_targets, hooks_yes, scope == Scope::User || home_project || hook_targets.contains(&".hermes"), true)?;
         let mut bundle_dir: Option<String> = None;
         let outcome: Result<(), String> = (|| {
             if !linked_targets.is_empty() {
@@ -956,7 +1166,7 @@ fn install(flags: &[String], io: &mut Io) -> R<()> {
         return Err(Flow::Exit(1));
     }
 
-    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, hooks_yes, scope == Scope::User || home_project || targets.contains(&".hermes"))?;
+    let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &targets, hooks_yes, scope == Scope::User || home_project || targets.contains(&".hermes"), true)?;
 
     // A person at a terminal watches it download in place (impeccable_common::steps); anything else the plain line.
     let steps = impeccable_common::steps::Steps::new(io);
@@ -1059,7 +1269,7 @@ fn global_copy_line(project: bool, provider: &str, global: Option<String>, here:
 /// JS: update(flags)
 fn update(flags: &[String], io: &mut Io) -> R<()> {
     let (mut sys, mut prompt) = ctx(io);
-    apply_channel_flag(&mut sys, flags, io)?;
+    apply_channel_flag(&mut sys, flags, io, true)?;
     let yes = has_flag(flags, "-y") || has_flag(flags, "--yes");
     let force = has_flag(flags, "--force");
     let install_hooks = !has_flag(flags, "--no-hooks");
@@ -1213,7 +1423,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
             // Repair any stale pre-launcher (`node .../hook.mjs`) manifest a v3
             // install left behind, regardless of hook consent (triage E8).
             repair_update_hook_manifests(&sys, &hook_root, &root, &copy_providers).map_err(Flow::Throw)?;
-            let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &copy_providers, yes, scope == Some(Scope::User))?;
+            let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &copy_providers, yes, scope == Some(Scope::User), true)?;
             let hook_targets = if want_hooks {
                 copy_provider_hooks(&sys, &tmp_dir, &hook_root, &copy_providers, force, Some(&root), Some(&project_root), scope).map_err(Flow::Throw)?
             } else {
@@ -1310,7 +1520,7 @@ fn update(flags: &[String], io: &mut Io) -> R<()> {
         // Repair any stale pre-launcher (`node .../hook.mjs`) manifest a v3
         // install left behind, regardless of hook consent (triage E8).
         repair_update_hook_manifests(&sys, &hook_root, &root, &copy_providers).map_err(Flow::Throw)?;
-        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &providers, yes, scope == Some(Scope::User))?;
+        let want_hooks = install_hooks && decide_hook_install(&sys, &mut prompt, io, &hook_root, &providers, yes, scope == Some(Scope::User), true)?;
         let hook_targets = if want_hooks {
             copy_provider_hooks(&sys, &tmp_dir, &hook_root, &providers, force, Some(&root), Some(&project_root), scope).map_err(Flow::Throw)?
         } else {
@@ -1438,6 +1648,28 @@ mod offline_install_tests {
         std::fs::write(format!("{skill}/SKILL.md"), "---\nname: impeccable\nversion: 9.9.9\n---\n# impeccable\n").unwrap();
         std::fs::write(format!("{skill}/scripts/bin/{os}-{arch}/impeccable"), "#!/bin/sh\nexit 0\n").unwrap();
         Some(bundle)
+    }
+
+    #[test]
+    fn dry_run_does_not_call_download_and_extract_bundle() {
+        let fx = fixture("dry-run-no-fetch");
+        struct ClearSeam;
+        impl Drop for ClearSeam {
+            fn drop(&mut self) {
+                test_seam::clear();
+            }
+        }
+        let _clear = ClearSeam;
+        test_seam::force(Err(BundleError::Download("forced: dry-run must not fetch".into())));
+        let (code, stdout, stderr) = run_args(
+            &fx,
+            &["install", "--dry-run", "-y", "--providers=claude", "--scope=project", "--no-hooks"],
+            &[],
+        );
+        assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(stdout.contains("Dry run: nothing will be written."), "{stdout}");
+        assert!(!stderr.contains("forced: dry-run must not fetch"), "{stderr}");
+        assert!(!std::path::Path::new(&format!("{}/.claude", fx.project)).exists());
     }
 
     #[test]

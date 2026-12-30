@@ -7798,3 +7798,12 @@ The static HTML engine read every `<style>` element first and every local `<link
 ## Recorded 2026-12-22: signed-out `status` exits 4 with and without `--json`
 
 `whoami`, `world`, `taste`, `loop listen` and journeys exit 4 when they need a sign-in, while plain `status` signed out exited 0 and `status --json` exited 4 with nothing on stdout. Plain `status` now exits 4 too, with the same one line on stderr, and `--json` prints `{"signedIn":false}`. Re-recorded `status-signed-out-offered`, `status-signed-out-closed` (exit code only) and `status-signed-out-json` (stdout only).
+
+## Recorded 2026-12-30: `install --dry-run` prints a plan and writes nothing
+
+`impeccable install --dry-run` (and `impeccable skills install --dry-run`) classifies skill and hook dests after the install plan is chosen, prints a text or `--json` plan, and exits 0 without fetching the bundle or writing skill files, hook manifests, `~/.impeccable/config.json` channel, browser-host registration, hook trust, or engine-cache consolidation. `--force` classifies existing copies as `replace`; already installed without it is `skip`. `--no-hooks` omits hook rows. Invalid `--providers` / `--scope` / `--channel` still exit 1. `update` does not take `--dry-run`.
+
+Re-recorded from the binary and reviewed by hand:
+
+- `skills-install-help`, `skills-install-help-short`, `skills-namespace-install-help`: usage gains `--dry-run` and `--json`.
+- New cases: `skills-install-dry-run` (text plan, `.claude/**` empty), `skills-install-dry-run-json` (JSON stdout, `.claude/**` empty), `skills-install-dry-run-already-installed` (skip rows, existing skill left as it is), `skills-install-dry-run-channel-beta` (user config not rewritten).

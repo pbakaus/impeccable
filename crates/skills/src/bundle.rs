@@ -387,6 +387,10 @@ pub(crate) mod test_seam {
         NEXT.with(|n| *n.borrow_mut() = Some(result));
     }
 
+    pub(crate) fn clear() {
+        let _ = take();
+    }
+
     pub(super) fn take() -> Option<Result<String, BundleError>> {
         NEXT.with(|n| n.borrow_mut().take())
     }

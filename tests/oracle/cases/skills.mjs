@@ -161,6 +161,39 @@ export default [
     files: ['.oracle-home/.claude/settings.json', '.oracle-home/.claude-other/settings.json'],
   },
   { id: 'skills-namespace-install-help', verb: 'skills', args: ['install', '--help'] },
+  // install --dry-run: a plan, no writes, no bundle fetch (oracle is offline).
+  {
+    id: 'skills-install-dry-run',
+    verb: 'install',
+    args: ['--dry-run', '-y', '--providers=claude', '--scope=project', '--no-hooks'],
+    files: ['.claude/**'],
+  },
+  {
+    id: 'skills-install-dry-run-json',
+    verb: 'install',
+    args: ['--dry-run', '--json', '-y', '--providers=claude', '--scope=project'],
+    files: ['.claude/**'],
+  },
+  {
+    id: 'skills-install-dry-run-already-installed',
+    verb: 'install',
+    args: ['--dry-run', '-y', '--providers=claude', '--scope=project', '--no-hooks'],
+    setup: (ws) => {
+      fs.mkdirSync(path.join(ws, '.claude/skills/impeccable'), { recursive: true });
+      fs.writeFileSync(path.join(ws, '.claude/skills/impeccable/SKILL.md'), '---\nname: impeccable\nversion: 3.9.1\n---\n');
+    },
+    files: ['.claude/**'],
+  },
+  {
+    id: 'skills-install-dry-run-channel-beta',
+    verb: 'install',
+    args: ['--dry-run', '-y', '--providers=claude', '--scope=project', '--no-hooks', '--channel=beta'],
+    setup: (ws) => {
+      fs.mkdirSync(path.join(ws, '.oracle-home/.impeccable'), { recursive: true });
+      fs.writeFileSync(path.join(ws, '.oracle-home/.impeccable/config.json'), '{"telemetry": false}\n');
+    },
+    files: ['.claude/**', '.oracle-home/.impeccable/**'],
+  },
   { id: 'skills-namespace-check-help-short', verb: 'skills', args: ['check', '-h'] },
   // An Impeccable skill under `.codex/skills` is not an install target, so
   // `update` finds nothing to refresh and names the copy before the install
