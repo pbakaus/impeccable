@@ -1143,7 +1143,14 @@ describe('Live via Loop: the worker and the pill together', () => {
     await w.say({ type: 'own', ownerGen: 3, rev: w.lastState().rev });
     await tick(50);
     const cmd = (kind, over = {}) => w.say({ type: 'cmd', cmdId: `c-${Math.random()}`, ownerGen: 3, docId: 'doc-7', selGen: w.lastState().selGen, rev: w.lastState().rev, kind, ...over });
+    // Even a second pick command advances the selection. Wait for the worker to see it.
+    const previousGeneration = w.lastState().selGen;
     await cmd('mode', { mode: 'pick' });
+    const deadline = Date.now() + 2000;
+    while (w.lastState().selGen === previousGeneration && Date.now() < deadline) {
+      await tick();
+    }
+    assert.ok(w.lastState().selGen > previousGeneration, 'worker received the new pick generation');
     await cmd('engine', { engine: 'instant' });
     await tick(50);
     assert.deepEqual([w.lastState().engine, w.lastState().capabilities.instant, w.lastState().capabilities.voice], ['instant', true, true]);
