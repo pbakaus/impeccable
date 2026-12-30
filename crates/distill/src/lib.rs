@@ -2774,6 +2774,55 @@ body { background: #0a0a16; color: #fff; }
         assert!(res.files[0].diff.contains("+.tight-fix"), "unwaived heading fixed: {}", res.files[0].diff);
         assert!(!res.files[0].diff.contains("-.tight-keep"), "inline-ignored heading untouched: {}", res.files[0].diff);
 
+        // 2b. A short heading and a qualifying long heading with independent
+        // selectors must not cause the short heading's CSS to be rewritten.
+        let repro_dir =
+            std::env::temp_dir().join(format!("distill-tracking-repro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repro_dir);
+        std::fs::create_dir_all(&repro_dir).unwrap();
+        let repro = r#"<style>
+.short { font-size: 48px; letter-spacing: -0.12em; }
+.tight { font-size: 52px; letter-spacing: -0.10em; }
+</style>
+<h2 class="short">Hello</h2>
+<h2 class="tight">A very tight display heading</h2>
+"#;
+        std::fs::write(repro_dir.join("index.html"), repro).unwrap();
+        let res_repro = execute(&DistillOptions {
+            paths: vec![repro_dir.join("index.html")],
+            cwd: Some(repro_dir.clone()),
+            write: false,
+            config_enabled: false,
+            inline_ignores_enabled: false,
+            design_system_enabled: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            res_repro
+                .summary
+                .edits_by_rule
+                .get("extreme-negative-tracking"),
+            Some(&1),
+            "{:?}",
+            res_repro.summary.edits_by_rule
+        );
+        assert!(
+            res_repro.files[0].diff.contains("-.tight"),
+            "qualifying heading fixed: {}",
+            res_repro.files[0].diff
+        );
+        assert!(
+            !res_repro.files[0].diff.contains("-.short"),
+            "short heading must stay byte-for-byte unchanged: {}",
+            res_repro.files[0].diff
+        );
+        let _ = std::fs::remove_dir_all(&repro_dir);
+
+        // 1. Respects config
+        // ignoreFiles (vendor/**) + ignoreRules (codex-grid-background) + inline disable comment.
+
+
         // 2. `--no-config` ignores config.json and inline comments alike (matches `detect --no-config`).
         let res_raw = execute(&DistillOptions {
             paths: vec![dir.clone()],
