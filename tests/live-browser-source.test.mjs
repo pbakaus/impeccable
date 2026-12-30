@@ -494,8 +494,8 @@ describe('live-browser source contracts', () => {
     );
     assert.match(
       SOURCE,
-      /function sanitizedContextClone\(el\) \{\s*const clone = cloneWithoutChrome\(el\);\s*stripManualEditRuntimeState\(clone\);/,
-      'staged context should drop chrome parked in a picked modal dialog and strip browser-only edit markers',
+      /function sanitizedContextClone\(el\) \{\s*const clone = cloneWithoutChrome\(el\);\s*for \(const removed of clone\.querySelectorAll\('\[' \+ REMOVED_ATTR \+ '\]'\)\) removed\.remove\(\);\s*stripManualEditRuntimeState\(clone\);/,
+      'staged context should drop chrome parked in a picked modal dialog, drop removed descendants from the clone, and strip browser-only edit markers',
     );
     assert.match(
       SOURCE,
@@ -566,7 +566,10 @@ describe('live-browser source contracts', () => {
     assert.match(SOURCE, /function isRemoveKey\(e\) \{[\s\S]{0,200}!e\.metaKey && !e\.ctrlKey && !e\.altKey && !e\.shiftKey/, 'only an unmodified Delete or Backspace counts');
     assert.match(SOURCE, /function shouldPassthroughElementNav\(deepActive, e\) \{[\s\S]{0,200}!isRemoveKey\(e\)\) return false;[\s\S]{0,160}if \(deepActive\.value\) return false;/, 'the key reaches the handler only from an empty prompt');
     const strip = SOURCE.match(/function stripManualEditRuntimeState\(root\) \{[\s\S]*?\n  \}/)?.[0];
-    assert.match(strip, /root\.querySelectorAll\('\[' \+ REMOVED_ATTR \+ '\]'\)\) removed\.remove\(\);[\s\S]{0,40}root\.removeAttribute\(REMOVED_ATTR\);/, 'context clones drop removed descendants and the marker');
+    assert.doesNotMatch(strip, /root\.querySelectorAll\('\[' \+ REMOVED_ATTR \+ '\]'\)\) removed\.remove\(\)/, 'strip does not detach removed descendants from the live element (that happens in sanitizedContextClone only)');
+    assert.match(strip, /root\.removeAttribute\(REMOVED_ATTR\);/, 'strip still clears the removed marker on the root');
+    const cloneFn = SOURCE.match(/function sanitizedContextClone\(el\) \{[\s\S]*?\n  \}/)?.[0];
+    assert.match(cloneFn, /root\.querySelectorAll\('\[' \+ REMOVED_ATTR \+ '\]'\)\) removed\.remove\(\)/, 'sanitizedContextClone drops removed descendants from the clone before stripping');
   });
 
   it('keeps sendEvent fire-and-forget by default while accept/discard opt into rejection', () => {
@@ -1304,6 +1307,11 @@ describe('live-browser source contracts', () => {
       SOURCE,
       /scrollAgentTargetIntoView\(el, \(\) => \{[\s\S]{0,300}?if \(agentTargetOverlayGone\(\)\) return;[\s\S]{0,400}?claimAgentTarget\(msg\.targetId, \{ eligible: true \}\)/,
       'a tab torn down during the scroll settle must not renew its lease',
+    );
+    assert.match(
+      SOURCE,
+      /claimAgentTarget\(msg\.targetId, \{ eligible: true \}\)\.then\(\(renewal\) => \{[\s\S]{0,300}?if \(!renewal\.granted\) \{ noteAgentTarget\(msg\.targetId, 'done'\); return; \}[\s\S]{0,400}?if \(agentTargetOverlayGone\(\)\) return;[\s\S]{0,200}?const busy = agentTargetBusyReason\(msg\.targetId\);[\s\S]{0,80}if \(busy\) \{ declineAgentTargetBusy\(msg, busy\); return; \}/,
+      'after lease renewal the agent re-checks the overlay and the busy state before its Go so the user Go wins',
     );
     assert.equal(
       (SOURCE.match(/claimAndActOnAgentTarget\(msg\)/g) || []).length,

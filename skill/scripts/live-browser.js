@@ -985,9 +985,6 @@
 
   function stripManualEditRuntimeState(root) {
     if (!root || root.nodeType !== 1) return;
-    // A removed element is gone as far as the agent is concerned: drop it from
-    // the clone rather than describing a hidden child it might regenerate.
-    for (const removed of root.querySelectorAll('[' + REMOVED_ATTR + ']')) removed.remove();
     root.removeAttribute(REMOVED_ATTR);
     unwrapMixedContentTextNodes(root);
     const nodes = [root, ...root.querySelectorAll('[data-impeccable-editable], [data-impeccable-original-text], [data-impeccable-text-wrap]')];
@@ -1014,6 +1011,7 @@
   // chrome (a picked modal dialog contains it) and no edit runtime state.
   function sanitizedContextClone(el) {
     const clone = cloneWithoutChrome(el);
+    for (const removed of clone.querySelectorAll('[' + REMOVED_ATTR + ']')) removed.remove();
     stripManualEditRuntimeState(clone);
     return clone;
   }
@@ -7812,6 +7810,12 @@
       // one request never gets two Go presses.
       claimAgentTarget(msg.targetId, { eligible: true }).then((renewal) => {
         if (!renewal.granted) { noteAgentTarget(msg.targetId, 'done'); return; }
+        // Repeat the overlay and busy checks after lease renewal: if the user
+        // pressed Go or the overlay was torn down during the request, the
+        // agent's Go must not supersede the user's.
+        if (agentTargetOverlayGone()) return;
+        const busy = agentTargetBusyReason(msg.targetId);
+        if (busy) { declineAgentTargetBusy(msg, busy); return; }
         // An insert placement left mid-configure gives way, exactly as a
         // click outside it does in handleClick.
         if (state === 'CONFIGURING' && configureKind === 'insert') cancelInsertConfigure();
