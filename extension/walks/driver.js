@@ -2552,14 +2552,15 @@ const reachable = () => (walk.goes && !lookOnly() ? walk.writable : walk.allowed
  */
 async function stageNow() {
   const tab = walk;
-  if (!tab || tab.agent || !tab.mainFrame || !tab.lookout || lookOnly()) return null;
+  if (!tab || tab.agent || !tab.mainFrame || lookOnly()) return null;
   try {
     const { frameTree } = await cmd('Page.getFrameTree');
     const held = [...(tab.frameTargets ?? [])].map(([session, own]) => ({ frameId: own.targetId, session }));
     const frames = [...(frameTree.childFrames ?? []).map(({ frame }) => ({ frameId: frame.id, session: null, frame })), ...held];
     if (!frames.length) return null;
-    const { result } = await cmd('Runtime.evaluate', { expression: '({ width: innerWidth, height: innerHeight })', contextId: tab.lookout.context, returnByValue: true });
-    const view = result?.value;
+    // In the walk's own world, made again where the document has changed since.
+    const view = (await inLookout('({ width: innerWidth, height: innerHeight })'))?.value;
+    if (!view || walk !== tab) return null;
     await cmd('DOM.getDocument', { depth: 0 });
     for (const { frameId, session, frame } of frames) {
       // Owned by an element of the page itself: a frame inside another frame has no owner here.
@@ -3332,12 +3333,15 @@ async function evaluateOnStage(req, at) {
   const tab = walk;
   const route = typeof req.helper === 'string' ? routeOf(req.helper) : null;
   if (!route) return null;
+  const armed = tab.armedOnStage === true;
+  // Until it is armed there again: a press armed on the page is never read back from the stage.
+  if (req.helper === 'armPress') tab.armedOnStage = false;
   await inLookout('0');
-  const stage = await stageNow();
+  let stage = await stageNow();
   if (!stage || fences !== at) return null;
   const args = Array.isArray(req.args) ? req.args : [];
   const point = args[0];
-  const there = route === 'armed' ? tab.armedOnStage === true
+  const there = route === 'armed' ? armed
     : route === 'focus' || (route === 'point' && !Number.isFinite(point?.x)) ? await focusOnStage(stage)
       : route === 'point' ? await pointOnStage(stage, point.x, point.y) : true;
   if (req.helper === 'armPress') tab.armedOnStage = there;
@@ -3346,6 +3350,14 @@ async function evaluateOnStage(req, at) {
   const { result, exceptionDetails } = await stage.to('Runtime.evaluate', { expression: source, contextId: await stageWorld(stage, READER), returnByValue: true, awaitPromise: true, userGesture: true });
   if (exceptionDetails) throw fail('Error', redactWalkText(String(exceptionDetails.exception?.description ?? exceptionDetails.text)).slice(0, 500));
   if (route === 'find' && foundNone(req.helper, result.value)) return null;
+  if (req.helper === 'typeInto' && typeof result.value.typed === 'string') await markTyped(at);
+  // Bringing a control into view can scroll the page round the stage too: its points are told from where the stage is now.
+  if (req.helper === 'clickByText' || req.helper === 'typeInto') {
+    const now = await stageNow();
+    if (now) stage = now;
+    // Only looked for, on a stage that is gone since: nothing was found there. One already pressed or typed into stands.
+    else if (args[1]?.locateOnly === true) return null;
+  }
   let value = outOfStage(req.helper, result.value, stage);
   // What the page draws over the stage there takes the press: said as a control covered in the page is.
   if (req.helper === 'clickByText' && value.point && !value.covered && !(await pointOnStage(stage, value.point.x, value.point.y).catch(() => false))) value = { ...value, covered: 'the page around it' };
@@ -3353,7 +3365,6 @@ async function evaluateOnStage(req, at) {
     const outside = await cmd('Runtime.evaluate', { expression: await serverExpression(req), contextId: tab.lookout.context, returnByValue: true });
     value = together(req.helper, value, outside.result?.value);
   }
-  if (req.helper === 'typeInto' && typeof value.typed === 'string') await markTyped(at);
   if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
   return { value: redactWalkData(value) };
 }

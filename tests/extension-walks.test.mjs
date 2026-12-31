@@ -1089,13 +1089,13 @@ describe('walk worker', () => {
     const names = ['DOM.getNodeForLocation', 'DOM.describeNode', 'Page.getFrameTree', 'DOM.getFrameOwner', 'DOM.getBoxModel', 'Runtime.evaluate', 'Page.getLayoutMetrics', 'Page.createIsolatedWorld'];
     const kept = Object.fromEntries(names.map((name) => [name, answers[name]]));
     const site = { id: 'site-1', url: 'https://site.example/' };
-    let height = 555;
+    let height = 555, top = 45, scrolls = 0;
     const ran = [];
     const size = (width, h) => ({ result: { value: { width, height: h } } });
     Object.assign(answers, {
       'Page.getFrameTree': (_params, target) => ({ frameTree: { frame: target?.sessionId === 'st1' ? { ...site, securityOrigin: new URL(site.url).origin } : { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' } } }),
       'DOM.getFrameOwner': ({ frameId }) => { if (frameId !== 'site-1') throw new Error('not here'); return { backendNodeId: 70 }; },
-      'DOM.getBoxModel': () => ({ model: { content: [0, 45, 800, 45, 800, 45 + height, 0, 45 + height] } }),
+      'DOM.getBoxModel': () => ({ model: { content: [0, top, 800, top, 800, top + height, 0, top + height] } }),
       'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 70 ? { nodeName: 'IFRAME', frameId: 'site-1', backendNodeId: 70 } : { nodeName: 'BUTTON' } }),
       'DOM.getNodeForLocation': (_params, target) => (target?.sessionId ? { backendNodeId: 500, frameId: 'site-1' } : { backendNodeId: 70, frameId: 'main' }),
       'Page.getLayoutMetrics': (_params, target) => ({ cssLayoutViewport: { clientWidth: 800, clientHeight: target?.sessionId ? height : 600 }, cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 }, visualViewport: { clientWidth: 800 } }),
@@ -1103,7 +1103,9 @@ describe('walk worker', () => {
       'Runtime.evaluate': ({ expression }, target) => {
         const inside = Boolean(target?.sessionId);
         if (/^\(\{ width: innerWidth/.test(expression)) return size(800, inside ? height : 600);
-        if (/^\(function clickByText/.test(expression)) { ran.push(inside ? 'stage' : 'page'); return { result: { value: inside ? { clicked: 'pricing', href: 'https://site.example/pricing', point: { x: 100, y: 20 }, target: { x: 80, y: 10, width: 40, height: 20 }, view: { width: 800, height } } : null } }; }
+        if (/^\(function clickByText/.test(expression)) { ran.push(inside ? 'stage' : 'page'); if (inside) top -= scrolls; return { result: { value: inside ? { clicked: 'pricing', href: 'https://site.example/pricing', point: { x: 100, y: 20 }, target: { x: 80, y: 10, width: 40, height: 20 }, view: { width: 800, height } } : null } }; }
+        if (/^\(function pageLinks/.test(expression)) return { result: { value: inside ? ['https://site.example/pricing'] : ['http://localhost:3000/'] } };
+        if (/^\(function (?:arm|read)Press/.test(expression)) return { result: { value: inside ? 'stage' : 'page' } };
         return { result: { value: page.seen } };
       },
     });
@@ -1116,9 +1118,21 @@ describe('walk worker', () => {
     try {
       fire('Target.attachedToTarget', { sessionId: 'st1', targetInfo: { type: 'iframe', targetId: 'site-1', url: site.url }, waitingForDebugger: true });
       await settle(5);
+      // Pressed first on the document: its world is not made yet.
+      assert.deepEqual(await click(), ['pressed', 3]);
       const { value } = await find();
       assert.deepEqual([value.point, value.target, value.view, value.href], [{ x: 100, y: 65 }, { x: 80, y: 55, width: 40, height: 20 }, { width: 800, height: 600 }, '/pricing']);
-      assert.deepEqual(await click(), ['pressed', 3]);
+      assert.deepEqual((await ops.evaluate({ helper: 'pageLinks', args: [] })).value, ['https://site.example/pricing', 'http://localhost:3000/']);
+      // Finding it scrolled the page round the frame by 20: the point is where the control is now.
+      scrolls = 20;
+      assert.deepEqual((await find()).value.point, { x: 100, y: 45 });
+      [scrolls, top] = [0, 45];
+      const press = (helper) => ops.evaluate({ helper, args: helper === 'armPress' ? [{ x: 100, y: 65 }] : [] }).then((r) => r.value);
+      assert.deepEqual([await press('armPress'), await press('readPress')], ['stage', 'stage']);
+      height = 300;
+      const armed = await press('armPress');
+      height = 555;
+      assert.deepEqual([armed, await press('readPress')], ['page', 'page']);
       // A payment box, a sign-in, an ad: a frame that fills less of the window is out of reach, and never read.
       height = 300;
       ran.length = 0;

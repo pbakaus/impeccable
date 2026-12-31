@@ -43,7 +43,7 @@ export const intoStage = (args, stage) => args.map((arg) => (isPoint(arg) ? move
 
 /** A helper's answer, its points taken from the stage out into the window, and its window the page's own. */
 export function outOfStage(helper, value, stage) {
-  if (value === null || typeof value !== 'object') return value;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
   const out = { ...value };
   if (helper === 'clickByText' || helper === 'typeInto') {
     for (const key of ['target', 'point', 'seen']) if (isPoint(out[key])) out[key] = moved(out[key], stage, 1);
