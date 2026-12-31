@@ -181,7 +181,7 @@ Download the ZIP for your tool from [impeccable.style](https://impeccable.style)
 | Mistral Vibe | `.vibe/` | `~/.vibe/skills/` |
 | Trae | `.trae/` | `~/.trae/skills/` |
 | Trae China | `.trae-cn/` | `~/.trae-cn/skills/` |
-| Muse | `workspace/` | `~/workspace/custom-skills/` |
+| Muse | `workspace/custom-skills/` | `~/workspace/custom-skills/` |
 
 For example: `mkdir -p your-project/.claude/skills && cp -r .claude/skills/impeccable your-project/.claude/skills/`.
 
