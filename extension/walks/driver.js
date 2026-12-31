@@ -6,6 +6,7 @@ import { COPY } from './panel/copy.js';
 import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
 import { seenAs } from './sight.js';
+import { foundNone, intoStage, outOfStage, routeOf, stageBox, together } from './stage.js';
 import { INSPECTS } from './inspect.js';
 import { MASK_ONLY_RE, MAX_WALK_SECRETS, compileSecretMatcher, formatConsoleArgs, redactText, redactUrl, rememberSecret } from './redact.js';
 
@@ -1503,11 +1504,25 @@ export async function look() {
         tab.lookout = { loader: tab.loader, context: executionContextId };
       }
       const { result, exceptionDetails } = await cmd('Runtime.evaluate', { expression: `(${lookInPage})()`, contextId: tab.lookout.context, returnByValue: true });
-      if (!exceptionDetails && result?.value) return result.value;
+      if (!exceptionDetails && result?.value) return await lookOnStage(result.value);
     } catch { /* its world went with its document */ }
     tab.lookout = null;
   }
   return null;
+}
+
+/**
+ * What `look` sees with the stage's own page counted in: a password there pauses the walk as one on the page does, and
+ * focus in it is judged by the field it is in. Null when the stage can't be read, as for a page between documents.
+ */
+async function lookOnStage(seen) {
+  const stage = await stageNow();
+  if (!stage) return seen;
+  const inside = await onStage(stage, `(${lookInPage})()`);
+  if (!inside?.value) return null;
+  const own = inside.value;
+  const focus = seen.focus === 'frame' && (await focusOnStage(stage)) ? own.focus : seen.focus;
+  return { ...seen, password: seen.password || own.password, filled: seen.filled || own.filled, maybe: seen.maybe || own.maybe, focus };
 }
 
 /**
@@ -2429,35 +2444,45 @@ async function pressIn(tab, at, enter, around) {
 
 /** `submitsAt` on the node Chrome hits at `at`, as the walk's own world sees it, with its row (`rowAt`). */
 async function clickedControl(tab, at) {
-  const hit = await nodeAt(at.x, at.y);
+  let hit = await nodeAt(at.x, at.y);
   await inLookout('0');
-  const { object } = await cmd('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: tab.lookout.context });
-  return controlOf(object.objectId, hit.backendNodeId, '{ x: 0, y: 0 }, false');
+  const stage = await stageNow();
+  if (!stage || (hit.backendNodeId !== stage.owner && hit.frameId !== stage.frameId)) {
+    const { object } = await cmd('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: tab.lookout.context });
+    return controlOf(object.objectId, hit.backendNodeId, '{ x: 0, y: 0 }, false');
+  }
+  // On the stage: the control it hits there, so a harmless press goes unasked and a delete is asked about by its name.
+  if (stage.session) hit = await nodeAt(at.x - stage.x, at.y - stage.y, stage.to);
+  const { object } = await stage.to('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: await stageWorld(stage, LOOKOUT) });
+  return controlOf(object.objectId, `${stage.frameId}/${hit.backendNodeId}`, '{ x: 0, y: 0 }, false', stage.to);
 }
 
 /** `submitsAt` on the deepest node focus is on (`DEEPEST_FOCUS`), as the walk's own world sees it, with its row. */
 async function focusedControl(tab, enter) {
   await inLookout('0');
-  const { result } = await cmd('Runtime.evaluate', { expression: DEEPEST_FOCUS, contextId: tab.lookout.context, returnByValue: false });
+  const stage = await stageNow();
+  const there = stage && (await focusOnStage(stage)) ? stage : null;
+  const to = there?.to ?? cmd;
+  const { result } = await to('Runtime.evaluate', { expression: DEEPEST_FOCUS, contextId: there ? await stageWorld(there, LOOKOUT) : tab.lookout.context, returnByValue: false });
   // Focus on nothing presses nothing.
   if (!result?.objectId) return result?.subtype === 'null' ? { value: null, row: '' } : null;
   let node;
   try {
-    ({ node } = await cmd('DOM.describeNode', { objectId: result.objectId }));
+    ({ node } = await to('DOM.describeNode', { objectId: result.objectId }));
   } catch (err) {
-    await cmd('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
+    await to('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
     throw err;
   }
-  return controlOf(result.objectId, node?.backendNodeId, `null, ${enter === true}`);
+  return controlOf(result.objectId, there ? `${there.frameId}/${node?.backendNodeId}` : node?.backendNodeId, `null, ${enter === true}`, to);
 }
 
 /** `submitsAt(args, this)`, `rowAt(this)` and `buttonAt(this)` on the node `objectId` holds, released after: `{ value, row, name, node }`. */
-async function controlOf(objectId, node, args) {
+async function controlOf(objectId, node, args, to = cmd) {
   try {
-    const { result, exceptionDetails } = await cmd('Runtime.callFunctionOn', { objectId, functionDeclaration: `function () { return { said: (${submitsAt})(${args}, this), row: (() => { try { return (${rowAt})(this); } catch { return ''; } })(), name: (() => { try { return (${buttonAt})(this); } catch { return ''; } })() }; }`, returnByValue: true });
+    const { result, exceptionDetails } = await to('Runtime.callFunctionOn', { objectId, functionDeclaration: `function () { return { said: (${submitsAt})(${args}, this), row: (() => { try { return (${rowAt})(this); } catch { return ''; } })(), name: (() => { try { return (${buttonAt})(this); } catch { return ''; } })() }; }`, returnByValue: true });
     return exceptionDetails ? null : { value: result?.value?.said, row: result?.value?.row, name: result?.value?.name, node };
   } finally {
-    await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
+    await to('Runtime.releaseObject', { objectId }).catch(() => undefined);
   }
 }
 
@@ -2479,15 +2504,15 @@ const holdsFrame = (node) => FRAME_HOLDERS.includes(String(node?.nodeName ?? '')
  * Where the viewport is in the document, in CSS pixels: Chrome's hit test (DOM.getNodeForLocation) takes document
  * coordinates, where a mouse event takes viewport ones (measured on Chrome for Testing 158, a page scrolled 1000px).
  */
-async function pageOffset() {
-  const metrics = await cmd('Page.getLayoutMetrics');
+async function pageOffset(to = cmd) {
+  const metrics = await to('Page.getLayoutMetrics');
   return { x: Number(metrics?.cssVisualViewport?.pageX) || 0, y: Number(metrics?.cssVisualViewport?.pageY) || 0 };
 }
-/** Chrome's hit test at viewport point (x, y). */
-async function nodeAt(x, y) {
-  await cmd('DOM.getDocument', { depth: 0 });
-  const offset = await pageOffset();
-  return cmd('DOM.getNodeForLocation', { x: Math.round(x + offset.x), y: Math.round(y + offset.y), includeUserAgentShadowDOM: true });
+/** Chrome's hit test at viewport point (x, y) of the page, or of the frame whose target `to` sends to. */
+async function nodeAt(x, y, to = cmd) {
+  await to('DOM.getDocument', { depth: 0 });
+  const offset = await pageOffset(to);
+  return to('DOM.getNodeForLocation', { x: Math.round(x + offset.x), y: Math.round(y + offset.y), includeUserAgentShadowDOM: true });
 }
 
 /**
@@ -2519,6 +2544,77 @@ const sessionOfFrame = (frameId) => {
 const reachable = () => (walk.goes && !lookOnly() ? walk.writable : walk.allowed);
 
 /**
+ * The walked page's stage now (stage.js), or null: a frame straight in the page that fills its window, on a named website
+ * that is no sign-in and no page of ours, and that is what the window shows at its middle. Only on a site the walk may
+ * change things on, never one it only looks at, and never for the person's own agent, whose reach is agent.js's. Its site
+ * is settled the first time it is seen on a document: a frame that then goes to another site is a stage no more.
+ * `{ frameId, origin, to, session, owner, x, y, view }`: `to` sends to the target it runs in, `x` and `y` its corner.
+ */
+async function stageNow() {
+  const tab = walk;
+  if (!tab || tab.agent || !tab.mainFrame || !tab.lookout || lookOnly()) return null;
+  try {
+    const { frameTree } = await cmd('Page.getFrameTree');
+    const held = [...(tab.frameTargets ?? [])].map(([session, own]) => ({ frameId: own.targetId, session }));
+    const frames = [...(frameTree.childFrames ?? []).map(({ frame }) => ({ frameId: frame.id, session: null, frame })), ...held];
+    if (!frames.length) return null;
+    const { result } = await cmd('Runtime.evaluate', { expression: '({ width: innerWidth, height: innerHeight })', contextId: tab.lookout.context, returnByValue: true });
+    const view = result?.value;
+    await cmd('DOM.getDocument', { depth: 0 });
+    for (const { frameId, session, frame } of frames) {
+      // Owned by an element of the page itself: a frame inside another frame has no owner here.
+      const owner = (await cmd('DOM.getFrameOwner', { frameId }).catch(() => null))?.backendNodeId;
+      const quad = owner && (await cmd('DOM.getBoxModel', { backendNodeId: owner }).catch(() => null))?.model?.content;
+      // Too small to be one, as most frames are: nothing more is asked of it.
+      if (!quad || !stageBox(quad, { width: quad[2] - quad[0], height: quad[5] - quad[1] }, view)) continue;
+      const to = session ? sendTo(tab.tabId, session) : cmd;
+      const now = frame ?? (await to('Page.getFrameTree').catch(() => null))?.frameTree?.frame;
+      const origin = now?.securityOrigin;
+      if (!origin || webOrigin(now.url) !== origin || tab.refused?.has(origin) || isSignInPage(now.url) || isOwnPage(now.url)) continue;
+      const world = await stageWorld({ frameId, to }, LOOKOUT);
+      const inner = (await to('Runtime.evaluate', { expression: '({ width: innerWidth, height: innerHeight })', contextId: world, returnByValue: true })).result?.value;
+      const at = stageBox(quad, inner, view, 1);
+      if (!at) continue;
+      const mid = await nodeAt(view.width / 2, view.height / 2);
+      if (mid.backendNodeId !== owner && mid.frameId !== frameId) continue;
+      if (tab.stage?.loader !== tab.loader) tab.stage = { loader: tab.loader, frameId, origin };
+      if (tab.stage.frameId !== frameId || tab.stage.origin !== origin || walk !== tab) return null;
+      return { frameId, origin, to, session, owner, ...at, view };
+    }
+  } catch { /* between documents: none */ }
+  return null;
+}
+/** The stage's own copy of the world `worldName`: the same one each time, on one document. */
+const stageWorld = async ({ frameId, to }, worldName) => (await to('Page.createIsolatedWorld', { frameId, worldName })).executionContextId;
+/** `inLookout` on the stage: `{ value }`, or null when it could not be run. */
+async function onStage(stage, expression) {
+  try {
+    const { result, exceptionDetails } = await stage.to('Runtime.evaluate', { expression, contextId: await stageWorld(stage, LOOKOUT), returnByValue: true });
+    return exceptionDetails ? null : { value: result?.value };
+  } catch { return null; }
+}
+/** Whether window point (x, y) is the stage's, as Chrome hit-tests it: false under anything the page draws over it. */
+async function pointOnStage(stage, x, y) {
+  const hit = await nodeAt(x, y);
+  return hit.backendNodeId === stage.owner || hit.frameId === stage.frameId;
+}
+/** Whether focus is in the stage: the page's own focus is then the frame's element. */
+async function focusOnStage(stage) {
+  const { result } = await cmd('Runtime.evaluate', { expression: 'document.activeElement', contextId: walk.lookout.context, returnByValue: false });
+  if (!result?.objectId) return false;
+  try {
+    return (await cmd('DOM.describeNode', { objectId: result.objectId })).node?.backendNodeId === stage.owner;
+  } finally {
+    await cmd('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
+  }
+}
+/** `inLookout` where focus is: on the stage when it has it, else on the page. */
+async function whereFocusIs(expression) {
+  const stage = await stageNow();
+  return stage && (await focusOnStage(stage).catch(() => false)) ? onStage(stage, expression) : inLookout(expression);
+}
+
+/**
  * What is at (x, y) of the walked page, as Chrome itself hit-tests it (REN-3192): through closed shadow roots and CSS
  * transforms, down into frames of this process, and on into frames in processes of their own on their own targets, so
  * a frame on another site inside one on the walk's sites is seen (cross-model read). `off`: `null` when it is the page or
@@ -2529,20 +2625,21 @@ const reachable = () => (walk.goes && !lookOnly() ? walk.writable : walk.allowed
 async function frameAt(x, y) {
   const originOf = await framesNow();
   const path = [];
-  const off = await hitIn(cmd, await nodeAt(x, y), x, y, originOf, path);
+  // The stage counts as the page: its own document alone, by its frame, so what it holds from other sites stays refused.
+  const stage = await stageNow();
+  const mine = (frameId) => reachable().includes(originOf(frameId)) || (stage !== null && frameId === stage.frameId && originOf(frameId) === stage.origin);
+  const off = await hitIn(cmd, await nodeAt(x, y), x, y, originOf, path, mine);
   return { off, node: path.join('/') };
 }
 /** How deep frames in processes of their own are followed: one deeper is refused. */
 const FRAME_DEPTH = 4;
 /** `frameAt` at one level: `at` is what `to`'s document hit at its viewport point (x, y). */
-async function hitIn(to, at, x, y, originOf, path) {
+async function hitIn(to, at, x, y, originOf, path, mine) {
   path.push(at.backendNodeId);
-  const here = originOf(at.frameId);
-  if (!reachable().includes(here)) return here;
+  if (!mine(at.frameId)) return originOf(at.frameId);
   const { node } = await to('DOM.describeNode', { backendNodeId: at.backendNodeId });
   if (!holdsFrame(node)) return null;
-  const inner = originOf(node.frameId);
-  if (!reachable().includes(inner)) return inner;
+  if (!mine(node.frameId)) return originOf(node.frameId);
   // A frame of this process: Chrome's hit test already went into it, so this is its border or nothing drawn.
   const session = sessionOfFrame(node.frameId);
   if (!session) return null;
@@ -2561,7 +2658,7 @@ async function hitIn(to, at, x, y, originOf, path) {
   await sub('DOM.getDocument', { depth: 0 });
   const [sx, sy] = [Number(metrics?.cssVisualViewport?.pageX) || 0, Number(metrics?.cssVisualViewport?.pageY) || 0];
   const hit = await sub('DOM.getNodeForLocation', { x: Math.round(ix + sx), y: Math.round(iy + sy), includeUserAgentShadowDOM: true });
-  return hitIn(sub, hit, ix, iy, originOf, path);
+  return hitIn(sub, hit, ix, iy, originOf, path, mine);
 }
 /** The widest scrollbar a frame's layout viewport leaves out of its box, in CSS pixels. */
 const SCROLLBAR_PX = 20;
@@ -2581,18 +2678,23 @@ const DEEPEST_FOCUS = `(() => { let el = document.activeElement; for (;;) {
 async function focusHidden() {
   const tab = walk;
   let objectId = null;
+  let to = cmd;
   try {
     await inLookout('0');
-    ({ result: { objectId } } = await cmd('Runtime.evaluate', { expression: DEEPEST_FOCUS, contextId: tab.lookout.context, returnByValue: false }));
+    let world = tab.lookout.context;
+    // Focus in the stage: read there, by the same rule.
+    const stage = await stageNow();
+    if (stage && (await focusOnStage(stage))) [to, world] = [stage.to, await stageWorld(stage, LOOKOUT)];
+    ({ result: { objectId } } = await to('Runtime.evaluate', { expression: DEEPEST_FOCUS, contextId: world, returnByValue: false }));
     if (!objectId) return false;
-    const { node } = await cmd('DOM.describeNode', { objectId, depth: 1, pierce: true });
+    const { node } = await to('DOM.describeNode', { objectId, depth: 1, pierce: true });
     if ((node.shadowRoots ?? []).some((root) => root.shadowRootType === 'closed')) return true;
     if (holdsFrame(node)) return !reachable().includes((await framesNow())(node.frameId));
     return false;
   } catch {
     return true;
   } finally {
-    if (objectId) await cmd('Runtime.releaseObject', { objectId }).catch(() => undefined);
+    if (objectId) await to('Runtime.releaseObject', { objectId }).catch(() => undefined);
   }
 }
 
@@ -3220,6 +3322,41 @@ const linkOnly = `(wanted, opts) => {
   link.click();
   return at;
 }`;
+
+/**
+ * A page helper on a page with a stage (stage.js `routeOf`): run in the stage's own copy of the server's world, its points
+ * the window's going in and coming out. Null when the page itself is to answer, as with no stage: the helper is the
+ * page's, what it is about is on the page round the stage, or the stage has nothing by that name.
+ */
+async function evaluateOnStage(req, at) {
+  const tab = walk;
+  const route = typeof req.helper === 'string' ? routeOf(req.helper) : null;
+  if (!route) return null;
+  await inLookout('0');
+  const stage = await stageNow();
+  if (!stage || fences !== at) return null;
+  const args = Array.isArray(req.args) ? req.args : [];
+  const point = args[0];
+  const there = route === 'armed' ? tab.armedOnStage === true
+    : route === 'focus' || (route === 'point' && !Number.isFinite(point?.x)) ? await focusOnStage(stage)
+      : route === 'point' ? await pointOnStage(stage, point.x, point.y) : true;
+  if (req.helper === 'armPress') tab.armedOnStage = there;
+  if (!there) return null;
+  const source = await serverExpression({ ...req, args: intoStage(args, stage) });
+  const { result, exceptionDetails } = await stage.to('Runtime.evaluate', { expression: source, contextId: await stageWorld(stage, READER), returnByValue: true, awaitPromise: true, userGesture: true });
+  if (exceptionDetails) throw fail('Error', redactWalkText(String(exceptionDetails.exception?.description ?? exceptionDetails.text)).slice(0, 500));
+  if (route === 'find' && foundNone(req.helper, result.value)) return null;
+  let value = outOfStage(req.helper, result.value, stage);
+  // What the page draws over the stage there takes the press: said as a control covered in the page is.
+  if (req.helper === 'clickByText' && value.point && !value.covered && !(await pointOnStage(stage, value.point.x, value.point.y).catch(() => false))) value = { ...value, covered: 'the page around it' };
+  if (route === 'both') {
+    const outside = await cmd('Runtime.evaluate', { expression: await serverExpression(req), contextId: tab.lookout.context, returnByValue: true });
+    value = together(req.helper, value, outside.result?.value);
+  }
+  if (req.helper === 'typeInto' && typeof value.typed === 'string') await markTyped(at);
+  if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
+  return { value: redactWalkData(value) };
+}
 
 /** A function's source called with its arguments, or an expression as it is. */
 function expression({ fn, args, undef }) {
@@ -3919,7 +4056,7 @@ async function markTyped(at) {
   const tab = walk;
   // Paused or taken over already: the page is never read while the person holds the tab (Greptile on #1960).
   if (!tab || fences !== at) return undefined;
-  const named = await inLookout(`(${fieldName})()`).catch(() => null);
+  const named = await whereFocusIs(`(${fieldName})()`).catch(() => null);
   // Paused while the name was read: nothing is typed there, so nothing is kept (Greptile on this PR).
   if (fences !== at) return undefined;
   if (typeof named?.value === 'string') (tab.typedIn ??= new Set()).add(redactWalkText(named.value, tab));
@@ -4308,6 +4445,8 @@ export const ops = {
     if (!tab) throw fail('OutingClosed', 'no tab is open');
     if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
     const at = fences;
+    const staged = await evaluateOnStage(req, at);
+    if (staged) return staged;
     const asked = await serverExpression(req);
     let source;
     const run = async () => {
@@ -4489,7 +4628,12 @@ export const ops = {
         await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: m.down ? 'left' : 'none', buttons: m.down ? 1 : 0 });
       }
       // A native list is focused, never opened (`focusListAt`).
-      if (action === 'click' && (await inLookout(`(${focusListAt})(${Number(x)}, ${Number(y)})`))?.value === true) return {};
+      if (action === 'click') {
+        const stage = await stageNow();
+        const there = stage !== null && (await pointOnStage(stage, x, y));
+        const listed = there ? await onStage(stage, `(${focusListAt})(${Number(x) - stage.x}, ${Number(y) - stage.y})`) : await inLookout(`(${focusListAt})(${Number(x)}, ${Number(y)})`);
+        if (listed?.value === true) return {};
+      }
       if (action === 'down' || action === 'click') {
         // Checked again just before the press: what the page moved under the pointer since is not pressed. Chrome gives no
         // way to check and press as one, so the network boundary is what holds a frame that slips in between (net-hold.js).
@@ -4534,14 +4678,14 @@ export const ops = {
       if (looksOnlyHere() && !MOVES.has(String(key))) {
         const writes = EDITS.has(String(key)) || (!KEYS[key] && [...String(key)].length === 1);
         // Read in the page, and unread counts as a field: nothing is changed on a site the walk only looks at.
-        if (writes || (await inLookout(`(${inField})()`))?.value !== false) throw fail('NotAllowed', 'on another site a journey only looks');
+        if (writes || (await whereFocusIs(`(${inField})()`))?.value !== false) throw fail('NotAllowed', 'on another site a journey only looks');
       }
       // Any key that puts text in (Space, Enter, one character however many code units) or takes it out (Greptile on #1960).
       if (EDITS.has(String(key)) || (() => { try { return Boolean(keyOf(String(key)).text); } catch { return false; } })()) await markTyped(at);
       // Paused or taken over while the field's name was read: the key goes nowhere (Greptile on this PR).
       overtaken(at);
       // On a focused native list, its choice steps (`stepList`); on another site, where the walk only looks, it stays.
-      const listed = await inLookout(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
+      const listed = await whereFocusIs(`(${stepList})(${JSON.stringify(String(key))}, ${!lookOnly()})`);
       if (listed?.value !== true) await pressing(req, () => press(key));
     } else {
       let first;

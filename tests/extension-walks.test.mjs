@@ -1080,6 +1080,62 @@ describe('walk worker', () => {
     }
   });
 
+  // A site shown inside another site's page (a Claude artifact): the one frame that fills the window is the page the
+  // person sees, so the walk looks and presses there. Everything else on another site stays refused, that frame too once
+  // it goes elsewhere.
+  it('reads and presses in the frame that fills the window, in the page’s own points, and in no other', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const names = ['DOM.getNodeForLocation', 'DOM.describeNode', 'Page.getFrameTree', 'DOM.getFrameOwner', 'DOM.getBoxModel', 'Runtime.evaluate', 'Page.getLayoutMetrics', 'Page.createIsolatedWorld'];
+    const kept = Object.fromEntries(names.map((name) => [name, answers[name]]));
+    const site = { id: 'site-1', url: 'https://site.example/' };
+    let height = 555;
+    const ran = [];
+    const size = (width, h) => ({ result: { value: { width, height: h } } });
+    Object.assign(answers, {
+      'Page.getFrameTree': (_params, target) => ({ frameTree: { frame: target?.sessionId === 'st1' ? { ...site, securityOrigin: new URL(site.url).origin } : { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' } } }),
+      'DOM.getFrameOwner': ({ frameId }) => { if (frameId !== 'site-1') throw new Error('not here'); return { backendNodeId: 70 }; },
+      'DOM.getBoxModel': () => ({ model: { content: [0, 45, 800, 45, 800, 45 + height, 0, 45 + height] } }),
+      'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 70 ? { nodeName: 'IFRAME', frameId: 'site-1', backendNodeId: 70 } : { nodeName: 'BUTTON' } }),
+      'DOM.getNodeForLocation': (_params, target) => (target?.sessionId ? { backendNodeId: 500, frameId: 'site-1' } : { backendNodeId: 70, frameId: 'main' }),
+      'Page.getLayoutMetrics': (_params, target) => ({ cssLayoutViewport: { clientWidth: 800, clientHeight: target?.sessionId ? height : 600 }, cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 }, visualViewport: { clientWidth: 800 } }),
+      'Page.createIsolatedWorld': (_params, target) => ({ executionContextId: target?.sessionId ? 900 : 1 }),
+      'Runtime.evaluate': ({ expression }, target) => {
+        const inside = Boolean(target?.sessionId);
+        if (/^\(\{ width: innerWidth/.test(expression)) return size(800, inside ? height : 600);
+        if (/^\(function clickByText/.test(expression)) { ran.push(inside ? 'stage' : 'page'); return { result: { value: inside ? { clicked: 'pricing', href: 'https://site.example/pricing', point: { x: 100, y: 20 }, target: { x: 80, y: 10, width: 40, height: 20 }, view: { width: 800, height } } : null } }; }
+        return { result: { value: page.seen } };
+      },
+    });
+    const find = () => ops.evaluate({ helper: 'clickByText', args: ['Pricing', { locateOnly: true }] });
+    const click = async () => {
+      const from = sent.length;
+      const done = await ops.mouse({ action: 'click', x: 100, y: 65 }).then(() => 'pressed', (err) => err.name);
+      return [done, args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent').length];
+    };
+    try {
+      fire('Target.attachedToTarget', { sessionId: 'st1', targetInfo: { type: 'iframe', targetId: 'site-1', url: site.url }, waitingForDebugger: true });
+      await settle(5);
+      const { value } = await find();
+      assert.deepEqual([value.point, value.target, value.view, value.href], [{ x: 100, y: 65 }, { x: 80, y: 55, width: 40, height: 20 }, { width: 800, height: 600 }, '/pricing']);
+      assert.deepEqual(await click(), ['pressed', 3]);
+      // A payment box, a sign-in, an ad: a frame that fills less of the window is out of reach, and never read.
+      height = 300;
+      ran.length = 0;
+      await find();
+      assert.deepEqual([ran, await click()], [['page'], ['NotAllowed', 0]]);
+      // The same frame gone to another site since.
+      height = 555;
+      site.url = 'https://elsewhere.example/';
+      ran.length = 0;
+      await find();
+      assert.deepEqual([ran, await click()], [['page'], ['NotAllowed', 0]]);
+    } finally {
+      fire('Target.detachedFromTarget', { sessionId: 'st1' });
+      Object.assign(answers, kept);
+    }
+  });
+
   it('never reaches into a frame on another site, as Chrome hit-tests it and where the frame is now', async () => {
     const { ops } = await walked();
     const kept = { at: answers['DOM.getNodeForLocation'], node: answers['DOM.describeNode'], tree: answers['Page.getFrameTree'] };
