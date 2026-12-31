@@ -831,12 +831,32 @@ fn provider_commands_dir(sys: &Sys, root: &str, provider_entry: &str, scope: Opt
     }
 }
 
+/// Resolve every commands directory `copy_provider_commands` should populate.
+/// When `scope` is implicit (`None`, e.g. `update` without `--user`/`--project`),
+/// align with `refresh_provider_skills` and `is_up_to_date` by writing beside
+/// each detected skills directory; fall back to `provider_commands_dir` when no
+/// existing installation is detected.
+fn provider_commands_dirs(sys: &Sys, root: &str, provider_entry: &str, scope: Option<Scope>) -> Vec<String> {
+    if scope.is_none() {
+        let detected: Vec<String> = sys
+            .deduplicate_providers(root, &[provider_entry], None)
+            .into_iter()
+            .map(|(_, skills_dir)| jsp::join(&[&jsp::dirname(&skills_dir), "commands"]))
+            .collect();
+        if !detected.is_empty() {
+            return detected;
+        }
+    }
+    vec![provider_commands_dir(sys, root, provider_entry, scope)]
+}
+
 /// JS: skills.mjs#copyProviderCommands(bundleDir, root, targets, {scope}).
 ///
 /// OpenCode discovers custom commands from `{command,commands}/**.md` under
 /// any active config dir, so this mirrors `copy_provider_skills`: project
 /// scope writes `<root>/<configDir>/commands/`, user scope writes
-/// `opencode_global_config_dir(home)/commands`.
+/// `opencode_global_config_dir(home)/commands`, and implicit scope writes
+/// beside each detected skills directory.
 ///
 /// Migration guard: a pre-#406 global OpenCode install at
 /// `~/.opencode/commands/` is not scanned by OpenCode. After a global
@@ -857,25 +877,28 @@ pub fn copy_provider_commands(sys: &Sys, bundle_dir: &str, root: &str, targets: 
         if !util::exists(&src_dir) {
             continue;
         }
-        let local_commands_dir = provider_commands_dir(sys, root, provider_entry, scope);
-        let _ = std::fs::create_dir_all(&local_commands_dir);
         let entries = util::read_dir_names(&src_dir).unwrap_or_default();
-        for entry in &entries {
-            let src = jsp::join(&[&src_dir, entry]);
-            if !util::is_file(&src) {
-                continue;
-            }
-            let dest = jsp::join(&[&local_commands_dir, entry]);
-            util::rm_rf(&dest);
-            if std::fs::copy(&src, &dest).is_ok() {
-                written += 1;
+        let command_dirs = provider_commands_dirs(sys, root, provider_entry, scope);
+        for local_commands_dir in &command_dirs {
+            let _ = std::fs::create_dir_all(local_commands_dir);
+            for entry in &entries {
+                let src = jsp::join(&[&src_dir, entry]);
+                if !util::is_file(&src) {
+                    continue;
+                }
+                let dest = jsp::join(&[local_commands_dir, entry]);
+                util::rm_rf(&dest);
+                if std::fs::copy(&src, &dest).is_ok() {
+                    written += 1;
+                }
             }
         }
         if scope == Some(Scope::User) && provider_entry == ".opencode" {
+            let local_commands_dir = &command_dirs[0];
             let legacy_dir = jsp::join(&[root, ".opencode", "commands"]);
             let migratable = util::exists(&legacy_dir)
                 && !util::is_symlink(&legacy_dir)
-                && util::realpath(&legacy_dir) != util::realpath(&local_commands_dir)
+                && util::realpath(&legacy_dir) != util::realpath(local_commands_dir)
                 && !util::exists(&jsp::join(&[root, ".git"]));
             if migratable {
                 for entry in &entries {
