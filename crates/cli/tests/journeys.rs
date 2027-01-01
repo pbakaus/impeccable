@@ -1409,6 +1409,7 @@ fn a_journey_nothing_worked_in_reads_as_stuck_with_its_way_on() {
         }));
         end["ending"] = json!({ "outcome": "stuck", "words": "Stuck" });
         end["issueCount"] = json!(0);
+        end["reviewing"] = json!(true);
         end["steps"] = json!([
             { "n": 1, "did": "tried to click “Pricing” → Nothing by that name.", "said": "", "issue": "Not found", "missed": true },
             { "n": 2, "did": "done", "said": "" },
@@ -1417,7 +1418,7 @@ fn a_journey_nothing_worked_in_reads_as_stuck_with_its_way_on() {
         let out = impeccable(&env, &["journeys", "status", "j1", "--steps"]).output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(said.contains("✗ tried to click “Pricing”") && said.contains("Got stuck") && said.contains("Nothing worked."), "{said}");
-        assert!(!said.contains("No issues.") && !said.contains("Not found"), "{said}");
+        assert!(!said.contains("No issues.") && !said.contains("Not found") && said.contains("review is still running"), "{said}");
         // What to do stands in for why the persona left; with nothing to do, that is the reason there is.
         assert_eq!((said.contains("Publish it."), said.contains("The link was dead.")), (fix.is_some(), fix.is_none()), "{said}");
     }

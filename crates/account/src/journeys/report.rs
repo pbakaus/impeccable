@@ -373,10 +373,7 @@ pub(super) fn print(
         };
         say.out(io, &format!("  {mark} {}", plain(d["text"].as_str().unwrap_or(""))));
     }
-    // Nobody could look for issues on a page nothing worked on: none found is not none there.
-    if !(stuck && counted(raw, issues_and_stop(outcome).0.len()) == Some(0)) {
-        things_to_fix(raw, outcome, Some(&status.issuer), say, io);
-    }
+    things_to_fix(raw, outcome, Some(&status.issuer), say, io);
     if say.steps {
         map(raw, say, io);
         notes(raw, say, io);
@@ -427,8 +424,14 @@ fn stuck_lines(outcome: &Map<String, Value>, say: &Say, io: &mut Io) -> bool {
 /// not among them.
 pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: Option<&str>, say: &Say, io: &mut Io) {
     let (issues, _) = issues_and_stop(outcome);
+    // Nobody could look for issues on a page nothing worked on: none found is not none there.
+    let stuck = ending(raw) == Some("stuck");
     match findings(raw, outcome, issuer) {
-        Some(list) if list.is_empty() && counted(raw, 0) == Some(0) => say.out(io, "No issues."),
+        Some(list) if list.is_empty() && counted(raw, 0) == Some(0) => {
+            if !stuck {
+                say.out(io, "No issues.");
+            }
+        }
         Some(list) if !list.is_empty() => {
             say.out(io, &say.bold(&say.yellow(&plural(counted(raw, list.len()).unwrap_or(0), "issue"))));
             for f in &list {
@@ -458,6 +461,7 @@ pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: O
         _ => {
             match counted(raw, issues.len()) {
                 None => {}
+                Some(0) if stuck => {}
                 Some(0) => say.out(io, "No issues."),
                 Some(n) => say.out(io, &say.bold(&say.yellow(&plural(n, "issue")))),
             }

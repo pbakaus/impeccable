@@ -1089,7 +1089,7 @@ describe('walk worker', () => {
     const names = ['DOM.getNodeForLocation', 'DOM.describeNode', 'Page.getFrameTree', 'DOM.getFrameOwner', 'DOM.getBoxModel', 'Runtime.evaluate', 'Page.getLayoutMetrics', 'Page.createIsolatedWorld'];
     const kept = Object.fromEntries(names.map((name) => [name, answers[name]]));
     const site = { id: 'site-1', url: 'https://site.example/' };
-    let height = 555, top = 45, scrolls = 0;
+    let height = 555, top = 45, scrolls = 0, meanwhile = null;
     const ran = [];
     const size = (width, h) => ({ result: { value: { width, height: h } } });
     Object.assign(answers, {
@@ -1099,7 +1099,10 @@ describe('walk worker', () => {
       'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 70 ? { nodeName: 'IFRAME', frameId: 'site-1', backendNodeId: 70 } : { nodeName: 'BUTTON' } }),
       'DOM.getNodeForLocation': (_params, target) => (target?.sessionId ? { backendNodeId: 500, frameId: 'site-1' } : { backendNodeId: 70, frameId: 'main' }),
       'Page.getLayoutMetrics': (_params, target) => ({ cssLayoutViewport: { clientWidth: 800, clientHeight: target?.sessionId ? height : 600 }, cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 }, visualViewport: { clientWidth: 800 } }),
-      'Page.createIsolatedWorld': (_params, target) => ({ executionContextId: target?.sessionId ? 900 : 1 }),
+      'Page.createIsolatedWorld': ({ worldName }, target) => {
+        if (target?.sessionId && worldName === 'impeccable-walk-read') { const now = meanwhile; meanwhile = null; now?.(); }
+        return { executionContextId: target?.sessionId ? 900 : 1 };
+      },
       'Runtime.evaluate': ({ expression }, target) => {
         const inside = Boolean(target?.sessionId);
         if (/^\(\{ width: innerWidth/.test(expression)) return size(800, inside ? height : 600);
@@ -1133,6 +1136,16 @@ describe('walk worker', () => {
       const armed = await press('armPress');
       height = 555;
       assert.deepEqual([armed, await press('readPress')], ['page', 'page']);
+      // Paused while the frame gets ready: pressed once, after. Stopped then: never.
+      const driver = await import('../extension/walks/driver.js');
+      const late = async (happens) => {
+        meanwhile = happens;
+        ran.length = 0;
+        await ops.evaluate({ helper: 'clickByText', args: ['Pricing', {}] }).catch(() => undefined);
+        driver.walk.ending = false;
+        return ran.length;
+      };
+      assert.deepEqual([await late(() => driver.fence()), await late(() => { driver.walk.ending = true; })], [1, 0]);
       // A payment box, a sign-in, an ad: a frame that fills less of the window is out of reach, and never read.
       height = 300;
       ran.length = 0;

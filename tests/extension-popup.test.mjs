@@ -31,6 +31,7 @@ async function popup({ initial = state(), deferState = false, account, root = SO
     addEventListener(type, callback) { this.listeners[type] = callback; },
     setAttribute(name, value) { this.attributes[name] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
+    removeAttribute(name) { delete this.attributes[name]; },
     focus() { if (h) h.document.activeElement = this; this.listeners.focus?.(); }, append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; },
     ...props,
   });
@@ -363,6 +364,7 @@ async function sidePanel({ view, status = { ok: true, available: false }, signIn
     tagName: tag.toUpperCase(), children: [], attributes: {}, dataset: {}, listeners: {}, style: {}, textContent: '', className: '', hidden: false, disabled: false,
     setAttribute(name, value) { this.attributes[name] = String(value); if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
+    removeAttribute(name) { delete this.attributes[name]; },
     get classList() {
       const has = (name) => this.className.split(' ').includes(name);
       const toggle = (name, on = !has(name)) => { this.className = [...this.className.split(' ').filter((each) => each && each !== name), ...(on ? [name] : [])].join(' '); };
@@ -644,6 +646,8 @@ test('the side panel shows a persona who is stuck, as it happens and at the end'
   assert.deepEqual(live(), [true, 3]);
   await h.show(reduce(STUBS.stuck, { type: 'step', step: { n: 4, did: 'Clicked “Menu”' } }));
   assert.deepEqual(live(), [false, 3], 'one that worked ends it');
+  await h.show([{ n: 4, did: 'Tried to click “Menu”', missed: true }, { n: 4, did: 'Clicked “Menu”' }].reduce((view, step) => reduce(view, { type: 'step', step }), STUBS.stuck));
+  assert.equal(h.app.querySelectorAll('[data-missed]').length, 3, 'a step told again keeps no mark it lost');
   const scrolls = [1, 2].map((n) => ({ type: 'step', step: { n, did: 'Tried to scroll down', missed: true } }));
   await h.show(scrolls.reduce(reduce, { ...STUBS.stuck, steps: [] }));
   assert.deepEqual(live(), [false, 2]);

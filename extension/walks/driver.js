@@ -2568,7 +2568,11 @@ async function stageNow() {
       const quad = owner && (await cmd('DOM.getBoxModel', { backendNodeId: owner }).catch(() => null))?.model?.content;
       // Too small to be one, as most frames are: nothing more is asked of it.
       if (!quad || !stageBox(quad, { width: quad[2] - quad[0], height: quad[5] - quad[1] }, view)) continue;
-      const to = session ? sendTo(tab.tabId, session) : cmd;
+      // As `cmd` is: nothing more reaches the frame once the walk is ending.
+      const to = session ? async (method, params) => {
+        if (walk !== tab || tab.ending) throw fail('OutingClosed', 'no tab is open');
+        return sendTo(tab.tabId, session)(method, params);
+      } : cmd;
       const now = frame ?? (await to('Page.getFrameTree').catch(() => null))?.frameTree?.frame;
       const origin = now?.securityOrigin;
       if (!origin || webOrigin(now.url) !== origin || tab.refused?.has(origin) || isSignInPage(now.url) || isOwnPage(now.url)) continue;
@@ -3347,7 +3351,10 @@ async function evaluateOnStage(req, at) {
   if (req.helper === 'armPress') tab.armedOnStage = there;
   if (!there) return null;
   const source = await serverExpression({ ...req, args: intoStage(args, stage) });
-  const { result, exceptionDetails } = await stage.to('Runtime.evaluate', { expression: source, contextId: await stageWorld(stage, READER), returnByValue: true, awaitPromise: true, userGesture: true });
+  const contextId = await stageWorld(stage, READER);
+  // Paused or taken over while its world was made: nothing is pressed or typed on the person's tab.
+  overtaken(at);
+  const { result, exceptionDetails } = await stage.to('Runtime.evaluate', { expression: source, contextId, returnByValue: true, awaitPromise: true, userGesture: true });
   if (exceptionDetails) throw fail('Error', redactWalkText(String(exceptionDetails.exception?.description ?? exceptionDetails.text)).slice(0, 500));
   if (route === 'find' && foundNone(req.helper, result.value)) return null;
   if (req.helper === 'typeInto' && typeof result.value.typed === 'string') await markTyped(at);
@@ -4458,6 +4465,7 @@ export const ops = {
     const at = fences;
     const staged = await evaluateOnStage(req, at);
     if (staged) return staged;
+    overtaken(at);
     const asked = await serverExpression(req);
     let source;
     const run = async () => {

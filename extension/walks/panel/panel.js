@@ -1746,7 +1746,10 @@ function keepSteps(list, drawn) {
     const kept = had.get(row.getAttribute('data-n'));
     if (!kept) return row;
     kept.className = row.className;
-    for (const mark of ['data-issue', 'data-missed']) if (row.getAttribute(mark)) kept.setAttribute(mark, 'yes');
+    for (const mark of ['data-issue', 'data-missed']) {
+      if (row.getAttribute(mark)) kept.setAttribute(mark, 'yes');
+      else kept.removeAttribute(mark);
+    }
     kept.replaceChildren(...row.children);
     return kept;
   }));
