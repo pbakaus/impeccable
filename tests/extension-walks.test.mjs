@@ -3317,12 +3317,15 @@ describe('walk worker', () => {
       return sent.slice(at).includes('Fetch.continueRequest');
     };
     const opening = () => chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.requestDomains);
-    const holdsFrame = async () => { fire('Fetch.requestPaused', { requestId: 'artifact', resourceType: 'Document', frameId: 'child', request: { method: 'GET', url: `${ARTIFACT}/` } }); await settle(20); };
+    const holds = (sessionId, url) => fire('Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: 'child', url }, waitingForDebugger: false });
+    const goes = (sessionId, url) => { for (const listener of listeners['debugger-event']) listener({ tabId: 11, sessionId }, 'Page.frameNavigated', { frame: { id: 'child', parentId: 'main', url } }); };
     page.seen = {};
     try {
       await reopen('https://claude.ai');
       assert.equal(await asked(`${ARTIFACT}/_t`), false, 'not before the page holds it');
-      await holdsFrame();
+      holds('one', '');
+      goes('one', `${ARTIFACT}/`);
+      await settle(20);
       assert.equal(await asked(`${ARTIFACT}/_t`), true);
       for (const [what, url, over] of [
         ['another artifact', 'https://other.frame.claudeusercontent.com/_t'],
@@ -3335,35 +3338,20 @@ describe('walk worker', () => {
       ]) assert.equal(await asked(url, over), false, what);
       assert.deepEqual(opening().map(({ action, condition: c }) => [action.type, c.tabIds, c.initiatorDomains, c.requestDomains, c.requestMethods, c.resourceTypes]),
         [['allow', [11], ['claude.ai'], ['abc.frame.claudeusercontent.com'], ['post'], ['xmlhttprequest']]]);
-      // The frame's last target goes only after the frame has asked for its next page, the artifact.
-      fire('Target.attachedToTarget', { sessionId: 'old', targetInfo: { type: 'iframe', targetId: 'child', url: 'https://last.frame.claudeusercontent.com/' }, waitingForDebugger: false });
-      await settle(20);
-      await holdsFrame();
-      fire('Target.detachedFromTarget', { sessionId: 'old' });
-      await settle(20);
-      assert.equal(await asked(`${ARTIFACT}/_t`), true, 'still, as the target the frame had before goes');
-      // A frame already there goes elsewhere while it is being guarded.
-      fire('Target.attachedToTarget', { sessionId: 'left', targetInfo: { type: 'iframe', targetId: 'left', url: 'https://left.frame.claudeusercontent.com/' }, waitingForDebugger: false });
-      for (const listener of listeners['debugger-event']) listener({ tabId: 11, sessionId: 'left' }, 'Page.frameNavigated', { frame: { id: 'left', parentId: 'main', url: 'https://elsewhere.example/' } });
-      await settle(20);
-      assert.equal(await asked('https://left.frame.claudeusercontent.com/_t'), false, 'nor one its frame has left');
-      // Or is swapped for another target of its own, elsewhere.
-      for (const [sessionId, url] of [['was', 'https://left.frame.claudeusercontent.com/'], ['is', 'https://elsewhere.example/']]) fire('Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: 'swapped', url }, waitingForDebugger: false });
-      await settle(20);
-      fire('Target.detachedFromTarget', { sessionId: 'was' });
-      await settle(20);
-      assert.equal(await asked('https://left.frame.claudeusercontent.com/_t'), false, 'nor one whose frame was swapped');
-      // The page goes: Chrome's own rule goes with it, not at the next check.
-      fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'next', url: 'https://claude.ai/next' } });
-      await settle(20);
-      assert.deepEqual(opening(), [], 'nor once the page is gone');
-      await holdsFrame();
-      assert.equal(opening().length, 1);
-      fire('Page.frameDetached', { frameId: 'child', reason: 'remove' });
-      await settle(20);
-      assert.deepEqual([await asked(`${ARTIFACT}/_t`), opening()], [false, []], 'nor once the artifact is closed');
+      // Each way an artifact leaves the page: Chrome's own rule goes at once too, not at the next check.
+      const shown = async () => { await settle(20); return [await asked(`${ARTIFACT}/_t`), opening().length]; };
+      goes('one', 'https://elsewhere.example/');
+      assert.deepEqual(await shown(), [false, 0], 'its frame went elsewhere');
+      goes('one', `${ARTIFACT}/`);
+      assert.deepEqual(await shown(), [true, 1]);
+      holds('two', `${ARTIFACT}/`);
+      fire('Target.detachedFromTarget', { sessionId: 'one' });
+      assert.deepEqual(await shown(), [true, 1], 'still, in another target of its own');
+      fire('Target.detachedFromTarget', { sessionId: 'two' });
+      assert.deepEqual(await shown(), [false, 0], 'it closed');
       await reopen(SITE);
-      await holdsFrame();
+      holds('three', `${ARTIFACT}/`);
+      await settle(20);
       assert.deepEqual([await asked(`${ARTIFACT}/_t`), opening()], [false, []], 'nor from any other site');
     } finally {
       await reopen(SITE).catch(() => undefined);
