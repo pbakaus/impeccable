@@ -595,6 +595,14 @@ setup_help() {
   echo "Run this launcher ($0) with engine-probe in a terminal that has those permissions, then retry the original command." >&2
   echo "Alternatively, set IMPECCABLE_HOME to a writable cache location, or IMPECCABLE_BIN to a preinstalled engine binary." >&2
 }
+# Codex marks commands it runs in its sandbox. There the sandbox, not the person's
+# setup, blocked us, so say that and the one step that works: this launcher, once, outside it.
+codex_blocked() {
+  [ -n "${CODEX_SANDBOX:-}" ] || return 0
+  echo "Codex is blocking Impeccable from finishing its setup. Run this once in your own terminal, then try again:" >&2
+  echo "  \"$dir/impeccable\" engine-probe" >&2
+  exit 127
+}
 fetch_url() {
   http_status=""
   download_host=""
@@ -714,6 +722,7 @@ if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
   trap 'cleanup; exit 143' TERM
   if ! mkdir -p "$cache_root/bin/$version" 2>/dev/null; then
     openai_plugin_sandbox_fallback "$@" || :
+    codex_blocked
     echo "impeccable: engine $version is not installed; cannot create cache directory: $cache_root/bin/$version" >&2
     setup_help
     exit 127
@@ -722,6 +731,7 @@ if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
   # an earlier run can be readable but no longer writable inside a sandbox.
   if ! (umask 077; : > "$tmp") 2>/dev/null; then
     openai_plugin_sandbox_fallback "$@" || :
+    codex_blocked
     echo "impeccable: engine $version is not installed; cannot write to cache directory: $cache_root/bin/$version" >&2
     setup_help
     exit 127
@@ -781,6 +791,7 @@ if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
       esac
       exit 127 ;;
   esac
+  [ -z "${CODEX_SANDBOX_NETWORK_DISABLED:-}" ] || codex_blocked
   echo "impeccable: could not download engine $version from $url${fetch_error:+ ($fetch_error)}; check network access, the release URL, and curl or wget availability." >&2
   setup_help
   exit 127

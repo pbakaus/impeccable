@@ -329,24 +329,11 @@ echo impeccable: cannot verify %url% (certutil could not hash it); refusing the 
 exit /b 127
 
 :fetch_url
-set "http_status="
-set "effective_url="
-set "download_host="
-set "curl_error="
+rem Only curl's exit code is used here. The answering server chooses what
+rem http.txt holds (a redirect sets the effective URL), so nothing reads it
+rem unless :download_failed has to explain a failure.
 curl.exe -fsSL --retry 2 -w "%%{http_code} %%{url_effective} %%{errormsg}" -o "%part%" "%url%" >"%staging%\http.txt" 2>nul
 set "fetch_result=%errorlevel%"
-for /f "usebackq tokens=1" %%a in ("%staging%\http.txt") do set "http_status=%%a"
-for /f "usebackq tokens=2" %%a in ("%staging%\http.txt") do set "effective_url=%%a"
-for /f "usebackq tokens=2,*" %%a in ("%staging%\http.txt") do set "curl_error=%%b"
-rem Token 2 is the authority after scheme://. Drop userinfo and the port.
-for /f "tokens=2 delims=/" %%h in ("%effective_url%") do set "download_host=%%h"
-for /f "tokens=1,* delims=@" %%h in ("%download_host%") do if not "%%i"=="" set "download_host=%%i"
-rem Bracketed IPv6 hosts contain colons that are not port separators.
-if "%download_host:~0,1%"=="[" goto fetch_ipv6
-for /f "tokens=1 delims=:" %%h in ("%download_host%") do set "download_host=%%h"
-exit /b %fetch_result%
-:fetch_ipv6
-for /f "tokens=1 delims=]" %%h in ("%download_host%") do set "download_host=%%h]"
 exit /b %fetch_result%
 
 :read_expected
@@ -583,21 +570,53 @@ echo impeccable: cannot download engine %version%; curl.exe is unavailable. 1>&2
 goto setup_failed
 
 :download_failed
+rem http.txt is the server's text, and a percent sign pastes a value into the
+rem line before cmd parses it, so a quote or an ampersand in a redirect target
+rem would run as a command. Never expand what is read from it with percent
+rem signs, and never put it in a for set, which cmd splits into strings and
+rem commands. It is stored from for variables with delayed expansion off, then
+rem read back with delayed expansion on. cmd parses neither as commands.
+setlocal DisableDelayedExpansion
+set "http_status="
+set "host_text="
+set "download_host="
+set "curl_error="
+for /f "usebackq tokens=1" %%a in ("%staging%\http.txt") do set "http_status=%%a"
+for /f "usebackq tokens=2,*" %%a in ("%staging%\http.txt") do set "curl_error=%%b"
+rem Token 3 is the authority after scheme://.
+for /f "usebackq tokens=3 delims=/ " %%a in ("%staging%\http.txt") do set "host_text=%%a"
 call :discard_staging
-if not "%http_status:~0,1%"=="5" goto download_generic
-if "%http_status:~2,1%"=="" goto download_generic
-if /I "%download_host%"=="github.com" goto download_github
-if /I "%download_host:~-11%"==".github.com" goto download_github
-if /I "%download_host%"=="githubusercontent.com" goto download_github
-if /I "%download_host:~-22%"==".githubusercontent.com" goto download_github
-echo impeccable: could not download engine %version%: %download_host% is failing right now (HTTP %http_status%), a server error on %download_host%'s side. Try again later. 1>&2
+setlocal EnableDelayedExpansion
+if not "!http_status:~0,1!"=="5" goto download_generic
+if "!http_status:~2,1!"=="" goto download_generic
+rem Drop userinfo, then copy the host one character at a time up to its port.
+rem A bracketed IPv6 host contains colons that are not port separators.
+if not defined host_text goto download_generic
+set "host_text=!host_text:*@=!"
+if not defined host_text goto download_generic
+set "host_end=:"
+if "!host_text:~0,1!"=="[" set "host_end=]"
+set "host_at=0"
+:download_host_char
+set "host_char=!host_text:~%host_at%,1!"
+if not defined host_char goto download_host_done
+if "!host_char!"=="!host_end!" goto download_host_done
+set "download_host=!download_host!!host_char!"
+set /a host_at+=1
+if %host_at% LSS 255 goto download_host_char
+:download_host_done
+if "!host_end!"=="]" set "download_host=!download_host!]"
+if not defined download_host goto download_generic
+if /I "!download_host!"=="github.com" goto download_github
+if /I "!download_host:~-11!"==".github.com" goto download_github
+if /I "!download_host!"=="githubusercontent.com" goto download_github
+if /I "!download_host:~-22!"==".githubusercontent.com" goto download_github
+echo impeccable: could not download engine %version%: !download_host! is failing right now (HTTP !http_status!), a server error on !download_host!'s side. Try again later. 1>&2
 exit /b 127
 :download_github
-echo impeccable: could not download engine %version%: GitHub's downloads are failing right now (HTTP %http_status% from %download_host%). This is an outage on GitHub's side, not a problem with your setup or the CLI, so updating won't help. Check https://www.githubstatus.com and run the same command again once GitHub has recovered. 1>&2
+echo impeccable: could not download engine %version%: GitHub's downloads are failing right now (HTTP !http_status! from !download_host!). This is an outage on GitHub's side, not a problem with your setup or the CLI, so updating won't help. Check https://www.githubstatus.com and run the same command again once GitHub has recovered. 1>&2
 exit /b 127
 :download_generic
-rem Delayed expansion keeps cmd metacharacters in curl's message literal.
-setlocal EnableDelayedExpansion
 if defined curl_error set "curl_error=: !curl_error!"
 echo impeccable: could not download engine %version% from !url! (curl exit %fetch_result%!curl_error!); check network access and the release URL. 1>&2
 endlocal
