@@ -3335,6 +3335,9 @@ describe('walk worker', () => {
       ]) assert.equal(await asked(url, over), false, what);
       assert.deepEqual(opening().map(({ action, condition: c }) => [action.type, c.tabIds, c.initiatorDomains, c.requestDomains, c.requestMethods, c.resourceTypes]),
         [['allow', [11], ['claude.ai'], ['abc.frame.claudeusercontent.com'], ['post'], ['xmlhttprequest']]]);
+      fire('Page.frameDetached', { frameId: 'child', reason: 'remove' });
+      await settle(20);
+      assert.deepEqual([await asked(`${ARTIFACT}/_t`), opening()], [false, []], 'nor once the artifact is closed');
       await reopen(SITE);
       await holdsFrame();
       assert.deepEqual([await asked(`${ARTIFACT}/_t`), opening()], [false, []], 'nor from any other site');
