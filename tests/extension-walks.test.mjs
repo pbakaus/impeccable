@@ -3342,6 +3342,17 @@ describe('walk worker', () => {
       fire('Target.detachedFromTarget', { sessionId: 'old' });
       await settle(20);
       assert.equal(await asked(`${ARTIFACT}/_t`), true, 'still, as the target the frame had before goes');
+      // A frame already there goes elsewhere while it is being guarded.
+      fire('Target.attachedToTarget', { sessionId: 'left', targetInfo: { type: 'iframe', targetId: 'left', url: 'https://left.frame.claudeusercontent.com/' }, waitingForDebugger: false });
+      for (const listener of listeners['debugger-event']) listener({ tabId: 11, sessionId: 'left' }, 'Page.frameNavigated', { frame: { id: 'left', parentId: 'main', url: 'https://elsewhere.example/' } });
+      await settle(20);
+      assert.equal(await asked('https://left.frame.claudeusercontent.com/_t'), false, 'nor one its frame has left');
+      // The page goes: Chrome's own rule goes with it, not at the next check.
+      fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'next', url: 'https://claude.ai/next' } });
+      await settle(20);
+      assert.deepEqual(opening(), [], 'nor once the page is gone');
+      await holdsFrame();
+      assert.equal(opening().length, 1);
       fire('Page.frameDetached', { frameId: 'child', reason: 'remove' });
       await settle(20);
       assert.deepEqual([await asked(`${ARTIFACT}/_t`), opening()], [false, []], 'nor once the artifact is closed');

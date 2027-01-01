@@ -706,6 +706,12 @@ function artifactAt(tab, frameId, url) {
   restoring = heldMayChange();
   return restoring;
 }
+/** None is shown any more: the page they were on is gone, or the debugger that told of them is. */
+function noArtifacts(tab) {
+  if (!tab.artifacts?.size) return;
+  tab.artifacts.clear();
+  restoring = heldMayChange();
+}
 /** The artifacts Claude's own page shows right now, by host, while the walk is on it as its own site (guard.js `ARTIFACT_PAGE`). */
 export const artifactHosts = () => (walk?.writable.includes(ARTIFACT_PAGE) && webOrigin(walk.url) === ARTIFACT_PAGE ? [...new Set(walk.artifacts?.values())] : []);
 /** Whether a request is Claude's page opening an artifact it holds: its own script's POST of a pass, to that frame. */
@@ -758,8 +764,10 @@ async function armFrame(tab, { sessionId, targetInfo, waitingForDebugger }) {
     // Its host is held before it runs (one already running, from now): what its workers start too (cross-model read).
     await frameLoads(tab, targetInfo.url);
     if (walk !== tab) return;
-    // One already there when the walk came: its page was never asked for here.
-    if (tab.frameTargets?.has(sessionId) && isArtifactHost(hostOf(targetInfo.url))) await artifactAt(tab, targetInfo.targetId, targetInfo.url);
+    // One already there when the walk came: its page was never asked for here. Where it is by now, unless it has asked
+    // for an artifact since.
+    const own = tab.frameTargets?.get(sessionId);
+    if (own && !tab.artifacts?.has(own.targetId)) await artifactAt(tab, own.targetId, own.url);
     if (waitingForDebugger !== false) await to('Runtime.runIfWaitingForDebugger');
   } catch {
     // One waiting is left waiting: it never runs. One already running when handed over can't be left unguarded: the
@@ -3011,7 +3019,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       break;
     case 'Page.frameNavigated':
       if (params.frame.parentId) break;
-      walk.artifacts?.clear();
+      noArtifacts(walk);
       if (lookOnly()) walk.leftAt = Date.now();
       walk.mainFrame = params.frame.id;
       walk.loader = params.frame.loaderId;
@@ -3164,7 +3172,7 @@ async function lost(tab) {
   // Its frames' targets went with the debugger: judged afresh when it comes back, never by where they were (cross-model read).
   tab.frames?.clear();
   tab.frameTargets?.clear();
-  tab.artifacts?.clear();
+  noArtifacts(tab);
   tab.contexts?.clear();
   tab.requests?.clear();
   // Gone with the debugger that added them, as are any `seal` asked off.
