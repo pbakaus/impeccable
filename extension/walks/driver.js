@@ -1,7 +1,7 @@
 // The walk's driver: the one tab a walk has, and every op the socket may ask of it (the walk protocol). It
 // decides nothing: the session engine on the other end does the thinking. worker.js holds the socket and answers;
 // guard.js says where the tab may be and what it may start.
-import { ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, isOwnPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
+import { ARTIFACT_PAGE, ARTIFACT_PASS, ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, isOwnPage, arm, askable, held, isArtifactHost, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
 import { COPY } from './panel/copy.js';
 import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
@@ -692,6 +692,12 @@ function writesFreely(tab, params, target) {
   // A page that names no origin (a sandboxed one) may be the one just left.
   return !lookOnly() && !(from === null && params.frameId === tab.mainFrame && leaving(tab));
 }
+
+/** The artifacts' frames in Claude's own page, by host, while the walk is on it as its own site (guard.js `ARTIFACT_PAGE`). */
+export const artifactHosts = () => (walk?.writable.includes(ARTIFACT_PAGE) && webOrigin(walk.url) === ARTIFACT_PAGE ? frameHosts().filter(isArtifactHost) : []);
+/** Whether a request is Claude's page opening an artifact it holds: its own script's POST of a pass, to that frame. */
+const opensArtifact = (tab, params) => params.frameId === tab.mainFrame && ['XHR', 'Fetch'].includes(params.resourceType)
+  && params.request?.method === 'POST' && artifactHosts().some((host) => params.request.url.split('?')[0] === `https://${host}${ARTIFACT_PASS}`);
 
 /** A debugger command on a tab, or on one of its frames' own targets (`sessionId`), as Chrome answers it. */
 export const send = (tabId, method, params, sessionId) => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params);
@@ -2889,8 +2895,9 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
   switch (method) {
     case 'Fetch.requestPaused': {
       const tab = walk;
+      const artifactPass = opensArtifact(tab, params);
       // Decided as it arrives, before anything below can pause the walk: a write that came with the cause of a pause is not the person's.
-      const holds = holding(tab, Date.now());
+      const holds = holding(tab, Date.now()) && !artifactPass;
       const atSignIn = driver.by === 'sign-in';
       // Whether the walk was already held at a sign-in when this was asked: only then is it the person's (or the
       // page's), never the walk's own doing, and only then may it reach a sign-in page.
@@ -2905,7 +2912,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       const allowed = consent ? [] : signIn.length ? [...tab.allowed, ...signIn] : tab.allowed;
       // A free walk's page may write to any origin but our own pages (guard.js `verdict`), from its own site: never a form
       // the top of the page sends off the site, nor anything on another site the person let it go to, where it only looks.
-      const writable = [...tab.writable, ...signIn, ...(!top && writesFreely(tab, params) ? [webOrigin(params.request?.url)] : [])];
+      const writable = [...tab.writable, ...signIn, ...(artifactPass || (!top && writesFreely(tab, params)) ? [webOrigin(params.request?.url)] : [])];
       // A sign-in page asked for: paused before the guard answers, whatever it answers; unless the person is the one
       // signing in.
       if (!heldAtSignIn && top && isSignInPage(params.request?.url)) spotted();

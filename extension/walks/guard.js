@@ -351,6 +351,16 @@ export function verdict(paused, mainFrame, allowed, writable = allowed, agent = 
   return writes ? 'refuse' : 'continue';
 }
 
+/**
+ * A Claude artifact is a frame on an address of its own, in Claude's page. When that address no longer knows the
+ * person (it answers 403), Claude's page posts it a fresh pass at `ARTIFACT_PASS`; refused, the frame loads over and
+ * over until the page says the artifact took too long (measured 1 Jan 2027). So that one way is open while a walk
+ * drives: from Claude's page itself, to that path, on an artifact's frame it holds.
+ */
+export const ARTIFACT_PAGE = 'https://claude.ai';
+export const ARTIFACT_PASS = '/_t';
+export const isArtifactHost = (host) => /^[a-z0-9-]+\.frame\.claudeusercontent\.com$/.test(host);
+
 /** Whether a held request only reads. */
 export const reads = (paused) => READS.includes(String(paused.request?.method ?? 'GET').toUpperCase());
 

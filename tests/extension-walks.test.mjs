@@ -3295,6 +3295,55 @@ describe('walk worker', () => {
     }
   });
 
+  // Claude's page posts to an artifact's own address before the artifact opens; refused, it never does. That one way is
+  // open, in the Fetch hold and in Chrome's rules both, and nothing beside it.
+  it('lets Claude’s page open the artifact it holds, and nothing else write there', async () => {
+    const { ops, rearm, dispatch, grant } = await walked();
+    const ARTIFACT = 'https://abc.frame.claudeusercontent.com';
+    const reopen = async (site) => {
+      await ops.close().catch(() => undefined);
+      // The last walk's own page events land on no walk, not on this one.
+      await settle(10);
+      rearm();
+      grant([site]);
+      dispatch({ type: 'handoff', handoff: { persona: { name: 'Mira', role: '' }, errand: { name: '', goal: 'Look around.', doneWhen: [] }, site } });
+      await ops.open({ url: `${site}/`, name: 'Mira', signInPage: true });
+      fire('Page.frameNavigated', { frame: { id: 'main', loaderId: `at-${site}`, url: `${site}/` } });
+    };
+    const asked = async (url, over = {}) => {
+      const at = sent.length;
+      fire('Fetch.requestPaused', { requestId: `a-${url}`, resourceType: 'Fetch', frameId: 'main', request: { method: 'POST', url }, ...over });
+      await settle(5);
+      return sent.slice(at).includes('Fetch.continueRequest');
+    };
+    const opening = () => chrome.declarativeNetRequest.rules.filter((rule) => rule.condition.requestDomains);
+    const holdsFrame = async () => { fire('Fetch.requestPaused', { requestId: 'artifact', resourceType: 'Document', frameId: 'child', request: { method: 'GET', url: `${ARTIFACT}/` } }); await settle(20); };
+    page.seen = {};
+    try {
+      await reopen('https://claude.ai');
+      assert.equal(await asked(`${ARTIFACT}/_t`), false, 'not before the page holds it');
+      await holdsFrame();
+      assert.equal(await asked(`${ARTIFACT}/_t`), true);
+      for (const [what, url, over] of [
+        ['another artifact', 'https://other.frame.claudeusercontent.com/_t'],
+        ['another path', `${ARTIFACT}/save`],
+        ['another port', `${ARTIFACT}:8443/_t`],
+        ['another site', 'https://elsewhere.example/open'],
+        ['what the artifact itself sends', `${ARTIFACT}/_t`, { frameId: 'child' }],
+        ['a form', `${ARTIFACT}/_t`, { resourceType: 'Document', frameId: 'child' }],
+        ['a delete', `${ARTIFACT}/_t`, { request: { method: 'DELETE', url: `${ARTIFACT}/_t` } }],
+      ]) assert.equal(await asked(url, over), false, what);
+      assert.deepEqual(opening().map(({ action, condition: c }) => [action.type, c.tabIds, c.initiatorDomains, c.requestDomains, c.requestMethods, c.resourceTypes]),
+        [['allow', [11], ['claude.ai'], ['abc.frame.claudeusercontent.com'], ['post'], ['xmlhttprequest']]]);
+      await reopen(SITE);
+      await holdsFrame();
+      assert.deepEqual([await asked(`${ARTIFACT}/_t`), opening()], [false, []], 'nor from any other site');
+    } finally {
+      await reopen(SITE).catch(() => undefined);
+      grant([]);
+    }
+  });
+
   // A popup's page can start a worker too: its host is held as soon as the walk hears of the popup (cross-model read).
   it('holds what a popup’s workers start, from when the walk hears of the popup', async () => {
     const { ops, rearm, dispatch } = await walked();
