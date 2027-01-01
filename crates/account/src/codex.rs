@@ -15,7 +15,7 @@ pub const BLOCKED: &str = concat!(
     r#" To fix it, add this to ~/.codex/config.toml and restart Codex:
 [sandbox_workspace_write]
 network_access = true
-writable_roots = ["~/.impeccable/account"]"#
+writable_roots = ["~/.impeccable"]"#
 );
 
 fn set(env: &HashMap<String, String>, key: &str) -> bool {
