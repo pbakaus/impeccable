@@ -1052,6 +1052,9 @@ test('the side panel says Chrome dropped a journey, with the same task again and
   assert.equal(h.opened.at(-1)?.url, `${replayUrl}#support`);
   await h.press('again');
   assert.equal(h.app.querySelector('textarea')?.value, STUBS.waiting.workflow.goal);
+  // No page of its own to write from: the way home sits beside Try again.
+  const pageless = await sidePanel({ view: reduce(STUBS.waiting, { ...dropped, replayUrl: null }), status: { ...signedIn, noApp: true }, tab: 7 });
+  assert.deepEqual([...pageless.app.querySelector('div.pair').nodes()].map((node) => node.attributes?.['data-act']).filter(Boolean), ['again', 'home']);
 });
 
 // Catches (REN-2331): the delighted face on a walk whose persona didn't get through.

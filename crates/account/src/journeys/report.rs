@@ -367,10 +367,7 @@ pub(super) fn print(
         };
         say.out(io, &format!("  {mark} {}", plain(d["text"].as_str().unwrap_or(""))));
     }
-    // The journey broke before anyone could look: none found is not none there.
-    if !(dropped && issues_and_stop(outcome).0.is_empty()) {
-        things_to_fix(raw, outcome, Some(&status.issuer), say, io);
-    }
+    things_to_fix(raw, outcome, Some(&status.issuer), say, io);
     if say.steps {
         map(raw, say, io);
         notes(raw, say, io);
@@ -407,8 +404,10 @@ pub(super) fn print(
 /// not among them.
 pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: Option<&str>, say: &Say, io: &mut Io) {
     let (issues, _) = issues_and_stop(outcome);
+    // Chrome dropped it before anyone could look: none found is not none there.
+    let none = if raw["error"] == "walk-paused" { None } else { Some("No issues.") };
     match findings(raw, outcome, issuer) {
-        Some(list) if list.is_empty() && counted(raw, 0) == Some(0) => say.out(io, "No issues."),
+        Some(list) if list.is_empty() && counted(raw, 0) == Some(0) => none.into_iter().for_each(|line| say.out(io, line)),
         Some(list) if !list.is_empty() => {
             say.out(io, &say.bold(&say.yellow(&plural(counted(raw, list.len()).unwrap_or(0), "issue"))));
             for f in &list {
@@ -438,7 +437,7 @@ pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: O
         _ => {
             match counted(raw, issues.len()) {
                 None => {}
-                Some(0) => say.out(io, "No issues."),
+                Some(0) => none.into_iter().for_each(|line| say.out(io, line)),
                 Some(n) => say.out(io, &say.bold(&say.yellow(&plural(n, "issue")))),
             }
             for i in &issues {

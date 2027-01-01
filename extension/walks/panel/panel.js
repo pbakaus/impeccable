@@ -1871,11 +1871,11 @@ function end() {
       Object.hasOwn(COPY.end.kept, view.kept ?? '') ? el('p', { class: 'line task', 'data-kept': '', text: COPY.end.kept[view.kept](name()) }) : null,
       listed),
     el('span', { class: 'grow' }),
-    // Chrome dropped it: the same task again, or the support form over the journey's page.
+    // Chrome dropped it: the same task again, or the support form over the journey's page; with no page, the way home.
     reason === 'walk-paused' ? el('div', { class: 'pair' },
-      button('again', COPY.end.again, 'sec', () => { pre.task = view.workflow?.goal ?? ''; ended = true; render(); }),
-      link ? button('write', COPY.end.write, 'sec', () => { void chrome.tabs.create({ url: `${link}#support`, active: true }).catch(() => undefined); }) : null) : null,
-    results,
+      button('again', COPY.end.again, 'sec', () => { pre.task = view.workflow?.goal ?? ''; pre.screen = 'home'; ended = true; render(); }),
+      link ? button('write', COPY.end.write, 'sec', () => { void chrome.tabs.create({ url: `${link}#support`, active: true }).catch(() => undefined); }) : results) : null,
+    reason === 'walk-paused' && !link ? null : results,
   ];
 }
 
