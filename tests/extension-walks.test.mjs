@@ -1089,7 +1089,7 @@ describe('walk worker', () => {
     const names = ['DOM.getNodeForLocation', 'DOM.describeNode', 'Page.getFrameTree', 'DOM.getFrameOwner', 'DOM.getBoxModel', 'Runtime.evaluate', 'Page.getLayoutMetrics', 'Page.createIsolatedWorld'];
     const kept = Object.fromEntries(names.map((name) => [name, answers[name]]));
     const site = { id: 'site-1', url: 'https://site.example/' };
-    let height = 555, top = 45, scrolls = 0, meanwhile = null, linksIn = null;
+    let height = 555, top = 45, scrolls = 0, meanwhile = null, linksIn = null, stale = false, over = false;
     const ran = [];
     const size = (width, h) => ({ result: { value: { width, height: h } } });
     Object.assign(answers, {
@@ -1097,7 +1097,7 @@ describe('walk worker', () => {
       'DOM.getFrameOwner': ({ frameId }) => { if (frameId !== 'site-1') throw new Error('not here'); return { backendNodeId: 70 }; },
       'DOM.getBoxModel': () => ({ model: { content: [0, top, 800, top, 800, top + height, 0, top + height] } }),
       'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 70 ? { nodeName: 'IFRAME', frameId: 'site-1', backendNodeId: 70 } : { nodeName: 'BUTTON' } }),
-      'DOM.getNodeForLocation': (_params, target) => (target?.sessionId ? { backendNodeId: 500, frameId: 'site-1' } : { backendNodeId: 70, frameId: 'main' }),
+      'DOM.getNodeForLocation': ({ x }, target) => (target?.sessionId ? { backendNodeId: 500, frameId: 'site-1' } : { backendNodeId: over && x === 100 ? 71 : 70, frameId: 'main' }),
       'Page.getLayoutMetrics': (_params, target) => ({ cssLayoutViewport: { clientWidth: 800, clientHeight: target?.sessionId ? height : 600 }, cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 }, visualViewport: { clientWidth: 800 } }),
       'Page.createIsolatedWorld': ({ worldName }, target) => {
         if (target?.sessionId && worldName === 'impeccable-walk-read') { const now = meanwhile; meanwhile = null; now?.(); }
@@ -1105,7 +1105,14 @@ describe('walk worker', () => {
       },
       'Runtime.evaluate': ({ expression, contextId }, target) => {
         const inside = Boolean(target?.sessionId);
-        if (!inside && /^\(function pageLinks/.test(expression)) linksIn = contextId;
+        // What the stage runs asks first where its document is.
+        const asks = /^self\.origin !== ("[^"]+") \? ("[^"]+") : /.exec(expression);
+        if (asks && JSON.parse(asks[1]) !== new URL(site.url).origin) return { result: { value: JSON.parse(asks[2]) } };
+        if (asks) expression = expression.slice(asks[0].length);
+        if (!inside && /^\(function pageLinks/.test(expression)) {
+          if (stale) { stale = false; throw new Error('Cannot find context with specified id'); }
+          linksIn = contextId;
+        }
         if (/^\(\{ width: innerWidth/.test(expression)) return size(800, inside ? height : 600);
         if (/^\(function clickByText/.test(expression)) { ran.push(inside ? 'stage' : 'page'); if (inside) top -= scrolls; return { result: { value: inside ? { clicked: 'pricing', href: 'https://site.example/pricing', point: { x: 100, y: 20 }, target: { x: 80, y: 10, width: 40, height: 20 }, view: { width: 800, height } } : null } }; }
         if (/^\(function pageLinks/.test(expression)) return { result: { value: inside ? ['https://site.example/pricing'] : ['http://localhost:3000/'] } };
@@ -1129,6 +1136,14 @@ describe('walk worker', () => {
       assert.deepEqual((await ops.evaluate({ helper: 'pageLinks', args: [] })).value, ['https://site.example/pricing', 'http://localhost:3000/']);
       // Never in the world that hears the person's own input (1).
       assert.equal(linksIn, 2);
+      // The page round the frame changed document under that world: read again in a new one.
+      stale = true;
+      assert.equal((await ops.evaluate({ helper: 'pageLinks', args: [] })).value.length, 2);
+      // The page draws over the control: a press still to come is told so, one already made is not.
+      over = true;
+      const covered = async (options) => Boolean((await ops.evaluate({ helper: 'clickByText', args: ['Pricing', options] })).value.covered);
+      assert.deepEqual([await covered({ locateOnly: true }), await covered({})], [true, false]);
+      over = false;
       // Finding it scrolled the page round the frame by 20: the point is where the control is now.
       scrolls = 20;
       assert.deepEqual((await find()).value.point, { x: 100, y: 45 });
@@ -1149,6 +1164,10 @@ describe('walk worker', () => {
         return ran.length;
       };
       assert.deepEqual([await late(() => driver.fence()), await late(() => { driver.walk.ending = true; })], [1, 0]);
+      // Gone to another site just then: never pressed there.
+      await late(() => { site.url = 'https://elsewhere.example/'; });
+      assert.deepEqual(ran, ['page']);
+      site.url = 'https://site.example/';
       // A payment box, a sign-in, an ad: a frame that fills less of the window is out of reach, and never read.
       height = 300;
       ran.length = 0;

@@ -1492,6 +1492,19 @@ async function readerWorld(tab) {
   return executionContextId;
 }
 /**
+ * `run` in that world. Its world gone with its document before the script started: made again, once. Never a script the
+ * page left mid-way ("Execution context was destroyed"): the server reads that as the page having moved on.
+ */
+async function inReader(tab, run) {
+  try {
+    return await run(await readerWorld(tab));
+  } catch (err) {
+    if (!tab.reader || !/Cannot find context/i.test(err.message)) throw err;
+    tab.reader = null;
+    return run(await readerWorld(tab));
+  }
+}
+/**
  * The one read that needs the page's own world, from an older server that sends code: the consent rules it loads into
  * each document (`loadConsent`) keep their state there, and `readConsentState`, `consentSeen` and `markConsentSeen`
  * read it. A server that names helpers names those too, and `pageWorld` says where they run.
@@ -2599,11 +2612,14 @@ async function stageNow() {
 }
 /** The stage's own copy of the world `worldName`: the same one each time, on one document. */
 const stageWorld = async ({ frameId, to }, worldName) => (await to('Page.createIsolatedWorld', { frameId, worldName })).executionContextId;
+/** An expression for the stage, run only where its document is still the site the stage was found on: else `MOVED`. */
+const MOVED = 'stage-moved';
+const whileThere = (stage, source) => `self.origin !== ${JSON.stringify(stage.origin)} ? ${JSON.stringify(MOVED)} : ${source}`;
 /** `inLookout` on the stage: `{ value }`, or null when it could not be run. */
 async function onStage(stage, expression) {
   try {
-    const { result, exceptionDetails } = await stage.to('Runtime.evaluate', { expression, contextId: await stageWorld(stage, LOOKOUT), returnByValue: true });
-    return exceptionDetails ? null : { value: result?.value };
+    const { result, exceptionDetails } = await stage.to('Runtime.evaluate', { expression: whileThere(stage, expression), contextId: await stageWorld(stage, LOOKOUT), returnByValue: true });
+    return exceptionDetails || result?.value === MOVED ? null : { value: result?.value };
   } catch { return null; }
 }
 /** Whether window point (x, y) is the stage's, as Chrome hit-tests it: false under anything the page draws over it. */
@@ -2611,9 +2627,10 @@ async function pointOnStage(stage, x, y) {
   const hit = await nodeAt(x, y);
   return hit.backendNodeId === stage.owner || hit.frameId === stage.frameId;
 }
-/** Whether focus is in the stage: the page's own focus is then the frame's element. */
+/** Whether focus is in the stage: the page's own focus is then the frame's element, through open shadow roots. */
+const PAGE_FOCUS = '(() => { let el = document.activeElement; while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement; return el; })()';
 async function focusOnStage(stage) {
-  const { result } = await cmd('Runtime.evaluate', { expression: 'document.activeElement', contextId: walk.lookout.context, returnByValue: false });
+  const { result } = await cmd('Runtime.evaluate', { expression: PAGE_FOCUS, contextId: walk.lookout.context, returnByValue: false });
   if (!result?.objectId) return false;
   try {
     return (await cmd('DOM.describeNode', { objectId: result.objectId })).node?.backendNodeId === stage.owner;
@@ -3362,7 +3379,11 @@ async function evaluateOnStage(req, at) {
   const contextId = await stageWorld(stage, READER);
   // Paused or taken over while its world was made: nothing is pressed or typed on the person's tab.
   overtaken(at);
-  const { result, exceptionDetails } = await stage.to('Runtime.evaluate', { expression: source, contextId, returnByValue: true, awaitPromise: true, userGesture: true });
+  const { result, exceptionDetails } = await stage.to('Runtime.evaluate', { expression: whileThere(stage, source), contextId, returnByValue: true, awaitPromise: true, userGesture: true });
+  if (result?.value === MOVED) {
+    tab.armedOnStage = false;
+    return null;
+  }
   if (exceptionDetails) throw fail('Error', redactWalkText(String(exceptionDetails.exception?.description ?? exceptionDetails.text)).slice(0, 500));
   if (route === 'find' && foundNone(req.helper, result.value)) return null;
   if (req.helper === 'typeInto' && typeof result.value.typed === 'string') await markTyped(at);
@@ -3374,10 +3395,11 @@ async function evaluateOnStage(req, at) {
     else if (args[1]?.locateOnly === true) return null;
   }
   let value = outOfStage(req.helper, result.value, stage);
-  // What the page draws over the stage there takes the press: said as a control covered in the page is.
-  if (req.helper === 'clickByText' && value.point && !value.covered && !(await pointOnStage(stage, value.point.x, value.point.y).catch(() => false))) value = { ...value, covered: 'the page around it' };
+  // What the page draws over the stage there takes the press still to come: said as a control covered in the page is.
+  if (req.helper === 'clickByText' && args[1]?.locateOnly === true && value.point && !value.covered && !(await pointOnStage(stage, value.point.x, value.point.y).catch(() => false))) value = { ...value, covered: 'the page around it' };
   if (route === 'both') {
-    const outside = await cmd('Runtime.evaluate', { expression: await serverExpression(req), contextId: await readerWorld(tab), returnByValue: true });
+    const expression = await serverExpression(req);
+    const outside = await inReader(tab, (contextId) => cmd('Runtime.evaluate', { expression, contextId, returnByValue: true }));
     value = together(req.helper, value, outside.result?.value);
   }
   if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
@@ -4473,30 +4495,17 @@ export const ops = {
     overtaken(at);
     const asked = await serverExpression(req);
     let source;
-    const run = async () => {
+    const run = (contextId) => {
       source = asked;
       if (looksOnlyHere()) {
         if (req.helper === 'typeInto') throw fail('NotAllowed', 'on another site a journey only looks');
         if (req.helper === 'clickByText' && !req.args?.[1]?.locateOnly) source = expression({ fn: linkOnly, args: req.args ?? [], undef: req.undef });
       }
-      let world = {};
-      // A helper names its world; an older server's code is matched for the consent rules' mark.
-      if (req.helper !== undefined ? !pageWorld.includes(req.helper) : !PAGE_WORLD.test(source)) {
-        world = { contextId: await readerWorld(tab) };
-      }
-      return cmd('Runtime.evaluate', { expression: source, returnByValue: true, awaitPromise: true, userGesture: true, ...world });
+      return cmd('Runtime.evaluate', { expression: source, returnByValue: true, awaitPromise: true, userGesture: true, ...(contextId === undefined ? {} : { contextId }) });
     };
-    let answer;
-    try {
-      answer = await run();
-    } catch (err) {
-      // Its world went with its document before the script started: made again, once. Never a script the page left
-      // mid-way ("Execution context was destroyed"): the server reads that as the page having moved on.
-      if (!tab.reader || !/Cannot find context/i.test(err.message)) throw err;
-      tab.reader = null;
-      answer = await run();
-    }
-    let { result, exceptionDetails } = answer;
+    // A helper names its world; an older server's code is matched for the consent rules' mark.
+    const onPage = req.helper !== undefined ? pageWorld.includes(req.helper) : PAGE_WORLD.test(asked);
+    let { result, exceptionDetails } = await (onPage ? run() : inReader(tab, run));
     if (exceptionDetails) throw fail('Error', redactWalkText(String(exceptionDetails.exception?.description ?? exceptionDetails.text)).slice(0, 500));
     if (source !== asked && result.value === false) throw fail('NotAllowed', 'on another site a journey only looks');
     // No field in the top document: the same helper in its frames, where a rich-text editor keeps its own.
