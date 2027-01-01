@@ -40,14 +40,16 @@
 //   - WRITABLE: what lets a write through those three, priority 2 above them: one rule for each exact origin the walk
 //     may write to, by address (`|http://localhost:3000/`), so not its subdomains, other ports, or another scheme
 //     (measured on Chrome for Testing 158). The write hold's rules stand above it (3), the staging app's above all (4).
+//   - ARTIFACT: Claude's own page opening an artifact it holds (guard.js `ARTIFACT_PAGE`), priority 2 as WRITABLE: the pass
+//     its script posts from the walked tab to that artifact's own host, at one path. Nothing the artifact itself sends.
 // So an open write window lets the walk write to its own origins and nowhere else, as the Fetch hold already does for
 // the walked page itself. Up whenever the walk drives (driver.js `boundaryHeld`): down while the person drives (taken
 // over), on a `free` walk, for the person's own agent, and when the walk ends: then the tab is the person's like any
 // other, and its page's own timers may still send what it holds to its own site (ruled 8 Dec, REN-3192). Every rule
 // of ours is removed when this worker starts, looked at again with each request the tab asks for, and often while any
 // is up, so none outlives its walk.
-import { boundaryHeld, endWalk, fail, frameHosts, hooks, lookedFrames, note, onlyVisited, signingInFrom, walk, writesHeld, writesHeldElsewhere } from './driver.js';
-import { STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED, isOwnPage } from './guard.js';
+import { artifactHosts, boundaryHeld, endWalk, fail, frameHosts, hooks, lookedFrames, note, onlyVisited, signingInFrom, walk, writesHeld, writesHeldElsewhere } from './driver.js';
+import { ARTIFACT_PAGE, ARTIFACT_PASS, STAGING_APP, STAGING_READ_ONLY, STAGING_REFUSED, isOwnPage } from './guard.js';
 
 /**
  * A RE2 filter for one of the guard's path patterns on the staging app: what the Fetch hold doesn't see (a frame in a
@@ -79,6 +81,8 @@ const VISITED_MAX = 10;
 const VISITED_TAB = 20547;
 /** What a frame that names no site (a sandboxed one) writes there, while the tab is on such a site or has just left it. */
 const VISITED_UNNAMED = 20548;
+/** Claude's page opening the artifacts it holds (`artifactRules`). */
+const ARTIFACT = 20549;
 const VISITED_TAB_FIRST = VISITED_FIRST + VISITED_MAX;
 const WRITES = ['post', 'put', 'patch', 'delete', 'connect', 'other'];
 /** Every kind of request, the top of a tab included: a rule leaves that out unless it is named. */
@@ -86,7 +90,7 @@ const EVERY_KIND = { resourceTypes: ['main_frame', 'sub_frame', 'stylesheet', 's
 const RECHECK_MS = 250;
 /** Each page refused whatever the method, then each the agent may only look at: its filter and the methods held. */
 const STAGING_PAGES = [...STAGING_REFUSED.map((p) => [stagingFilter(p), null]), ...STAGING_READ_ONLY.map((p) => [stagingFilter(p), WRITES])];
-const OURS = [FRAMES, ELSEWHERE, FRAMES_OUT, ELSEWHERE_OUT, POPUP_POSTS, POPUP_HOLD, VISITED_TAB, VISITED_UNNAMED, ...STAGING_PAGES.flatMap((_, n) => [STAGING_FIRST + 2 * n, STAGING_FIRST + 2 * n + 1]), ...Array.from({ length: WRITABLE_MAX }, (_, n) => WRITABLE_FIRST + n), ...Array.from({ length: 2 * VISITED_MAX }, (_, n) => VISITED_FIRST + n)];
+const OURS = [FRAMES, ELSEWHERE, FRAMES_OUT, ELSEWHERE_OUT, POPUP_POSTS, POPUP_HOLD, VISITED_TAB, VISITED_UNNAMED, ARTIFACT, ...STAGING_PAGES.flatMap((_, n) => [STAGING_FIRST + 2 * n, STAGING_FIRST + 2 * n + 1]), ...Array.from({ length: WRITABLE_MAX }, (_, n) => WRITABLE_FIRST + n), ...Array.from({ length: 2 * VISITED_MAX }, (_, n) => VISITED_FIRST + n)];
 /** Every kind but a tab's top document, which the Fetch hold answers in the walked tab. */
 const NOT_TOP = { resourceTypes: EVERY_KIND.resourceTypes.filter((kind) => kind !== 'main_frame') };
 
@@ -154,6 +158,7 @@ function wanted() {
     { id: ELSEWHERE_OUT, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, ...theirs], initiatorDomains: starters, requestMethods: WRITES, ...EVERY_KIND } },
     { id: POPUP_POSTS, priority: 1, action: block, condition: { excludedTabIds: [walk.tabId, -1, ...theirs], requestMethods: WRITES, ...EVERY_KIND } },
     ...writableRules(),
+    ...artifactRules(),
   ] : visitedRules(block);
   // The write hold, above WRITABLE: the walked tab's follows the Fetch hold (lifted for the moments after the person's
   // own press at a sign-in); beyond it (a tab the walk or a page opened, a worker), it never lifts for that. A tab that
@@ -171,6 +176,12 @@ function wanted() {
 /** What lets a write through to the exact origins the walk may write to. Never our own app's, whatever a walk was given (cross-model read). */
 const writableRules = (where = {}) => exactOrigins(walk.writable).filter((origin) => !isOwnPage(`${origin}/`, walk.agent)).slice(0, WRITABLE_MAX)
   .map((origin, n) => ({ id: WRITABLE_FIRST + n, priority: 2, action: { type: 'allow' }, condition: { ...where, urlFilter: `|${origin}/`, requestMethods: WRITES, ...EVERY_KIND } }));
+
+/** What lets Claude's page open an artifact it holds: one rule for all of them, the Fetch hold judging the exact address. */
+const artifactRules = () => {
+  const hosts = artifactHosts();
+  return hosts.length ? [{ id: ARTIFACT, priority: 2, action: { type: 'allow' }, condition: { tabIds: [walk.tabId], initiatorDomains: hostsOf([ARTIFACT_PAGE]), requestDomains: hosts, urlFilter: `|https://*${ARTIFACT_PASS}^`, requestMethods: ['post'], resourceTypes: ['xmlhttprequest'] } }] : [];
+};
 
 /**
  * On a free walk, once the person let it onto another site: that site only looks, so what it or a frame starts beyond

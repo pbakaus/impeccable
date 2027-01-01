@@ -1,7 +1,7 @@
 // The walk's driver: the one tab a walk has, and every op the socket may ask of it (the walk protocol). It
 // decides nothing: the session engine on the other end does the thinking. worker.js holds the socket and answers;
 // guard.js says where the tab may be and what it may start.
-import { ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, isOwnPage, arm, askable, held, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
+import { ARTIFACT_PAGE, ARTIFACT_PASS, ASK_AFTER_INPUT_MS, FRAME_TARGETS, MAX_OTHER_SITES, MAX_SITE_QUESTIONS, admit, isConsentPage, isOwnPage, arm, askable, held, isArtifactHost, onSite, onlyThisTab, popupWatch, reads, refuseDownload, siteOrigins, stillHome, webOrigin } from './guard.js';
 import { COPY } from './panel/copy.js';
 import { helpers, newDocument, noSecrets, pageWorld } from './page-helpers.js';
 import { asksForPassword, isSignInPage, lookInPage, signingIn } from './signin.js';
@@ -693,6 +693,22 @@ function writesFreely(tab, params, target) {
   return !lookOnly() && !(from === null && params.frameId === tab.mainFrame && leaving(tab));
 }
 
+/**
+ * The artifacts Claude's own page shows right now, by host, while the walk is on it as its own site (guard.js
+ * `ARTIFACT_PAGE`): where its frames' targets are, unlike `frameHosts`, which never forgets.
+ */
+export const artifactHosts = () => (walk?.writable.includes(ARTIFACT_PAGE) && webOrigin(walk.url) === ARTIFACT_PAGE
+  ? [...new Set([...(walk.frameTargets?.values() ?? [])].map((own) => hostOf(own.url)).filter(isArtifactHost))] : []);
+/** Makes a change to where the walk or its frames are; the network rules follow if the artifacts shown change with it. */
+function moved(change) {
+  const was = artifactHosts().join();
+  change();
+  if (artifactHosts().join() !== was) restoring = heldMayChange();
+}
+/** Whether a request is Claude's page opening an artifact it holds: its own script's POST of a pass, to that frame. */
+const opensArtifact = (tab, params) => params.frameId === tab.mainFrame && ['XHR', 'Fetch'].includes(params.resourceType)
+  && params.request?.method === 'POST' && artifactHosts().some((host) => params.request.url.split('?')[0] === `https://${host}${ARTIFACT_PASS}`);
+
 /** A debugger command on a tab, or on one of its frames' own targets (`sessionId`), as Chrome answers it. */
 export const send = (tabId, method, params, sessionId) => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params);
 const sendTo = (tabId, sessionId) => (method, params) => send(tabId, method, params, sessionId);
@@ -727,7 +743,7 @@ async function armFrame(tab, { sessionId, targetInfo, waitingForDebugger }) {
   // Known from its first moment, before any await: frames it already holds, which its own auto-attach hands over as it
   // is turned on, are heard and guarded too (cross-model floor read on #1950). Its top frame is the target itself.
   (tab.frames ??= new Set()).add(sessionId);
-  (tab.frameTargets ??= new Map()).set(sessionId, { targetId: targetInfo.targetId, url: targetInfo.url });
+  moved(() => (tab.frameTargets ??= new Map()).set(sessionId, { targetId: targetInfo.targetId, url: targetInfo.url }));
   if (lookOnly()) (tab.lookedAt ??= new Set()).add(targetInfo.targetId);
   try {
     await to('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
@@ -752,12 +768,18 @@ const signInButton = (url) => {
   try { const at = new URL(url); return at.hostname === 'accounts.google.com' && at.pathname.startsWith('/gsi/'); } catch { return false; }
 };
 
+/** A frame's target gone, with what was kept of it. */
+function frameGone(tab, sessionId) {
+  tab.frames?.delete(sessionId);
+  moved(() => tab.frameTargets?.delete(sessionId));
+}
+
 /** What a frame's own target says (`frameAttached`): only from one the guard is on. */
 function frameEvent(sessionId, method, params) {
   const tab = walk;
   if (!tab) return;
   if (method === 'Target.attachedToTarget') { if (tab.frames?.has(sessionId)) void frameAttached(params); return; }
-  if (method === 'Target.detachedFromTarget') { tab.frames?.delete(params.sessionId); tab.frameTargets?.delete(params.sessionId); return; }
+  if (method === 'Target.detachedFromTarget') { frameGone(tab, params.sessionId); return; }
   if (!tab.frames?.has(sessionId)) return;
   // Told which frame it came from: a hook that cares only about the walked page leaves these be.
   for (const hook of hooks.event) hook(method, params, sessionId);
@@ -791,7 +813,7 @@ function frameEvent(sessionId, method, params) {
       // many pages that only offer it. A frame's 401 doesn't either: Chrome asks no password for another site's frame.
       const own = tab.frameTargets?.get(sessionId);
       const root = own && params.frame?.id === own.targetId;
-      if (root) own.url = params.frame.url;
+      if (root) moved(() => { own.url = params.frame.url; });
       if (root && !heldAtSignIn && isSignInPage(params.frame?.url) && !signInButton(params.frame?.url)) spotted();
       break;
     }
@@ -2849,7 +2871,7 @@ function watch() {
 
 function setUrl(url) {
   if (!walk || walk.url === url) return;
-  walk.url = url;
+  moved(() => { walk.url = url; });
   // Another page: a sign-in on it pauses again.
   if (walk.past && walk.past !== url) walk.past = null;
   say({ event: 'url', url });
@@ -2879,7 +2901,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
   if (method === 'Target.attachedToTarget') { void frameAttached(params); return; }
   // A frame's target gone (it moved to another process, or away): forgotten whole, so a frame now elsewhere is never
   // judged by where its old target was (cross-model read).
-  if (method === 'Target.detachedFromTarget') { walk.frames?.delete(params.sessionId); walk.frameTargets?.delete(params.sessionId); return; }
+  if (method === 'Target.detachedFromTarget') { frameGone(walk, params.sessionId); return; }
   // Paused, the network is not heard: it stays on only so the service-worker bypass holds (`watchNetwork`).
   if (hush && method.startsWith('Network.')) return;
   // The tab as it was when the event came: one that shows the tab off its site ends the walk mid-way through.
@@ -2889,8 +2911,9 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
   switch (method) {
     case 'Fetch.requestPaused': {
       const tab = walk;
+      const artifactPass = opensArtifact(tab, params);
       // Decided as it arrives, before anything below can pause the walk: a write that came with the cause of a pause is not the person's.
-      const holds = holding(tab, Date.now());
+      const holds = holding(tab, Date.now()) && !artifactPass;
       const atSignIn = driver.by === 'sign-in';
       // Whether the walk was already held at a sign-in when this was asked: only then is it the person's (or the
       // page's), never the walk's own doing, and only then may it reach a sign-in page.
@@ -2898,14 +2921,14 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       const top = params.resourceType === 'Document' && params.frameId === tab.mainFrame;
       // A frame's page, before it loads: its host joins what the network rules hold (net-hold.js ELSEWHERE_OUT), so a
       // shared worker it starts never runs ahead of them. Its request waits for that; one the rules can't take ends the walk.
-      const ready = params.resourceType === 'Document' && !top ? frameLoads(tab, params.request?.url) : Promise.resolve();
+      const ready = params.resourceType === 'Document' && !top ? frameLoads(tab, params.request?.url) : artifactPass ? restoring : Promise.resolve();
       // A consent page, while the person's own agent has the tab or is paused at a sign-in: refused as a site it may
       // not be on. The person may, once they take the tab over.
       const consent = tab.agent && top && driver.by !== 'takeover' && isConsentPage(params.request?.url);
       const allowed = consent ? [] : signIn.length ? [...tab.allowed, ...signIn] : tab.allowed;
       // A free walk's page may write to any origin but our own pages (guard.js `verdict`), from its own site: never a form
       // the top of the page sends off the site, nor anything on another site the person let it go to, where it only looks.
-      const writable = [...tab.writable, ...signIn, ...(!top && writesFreely(tab, params) ? [webOrigin(params.request?.url)] : [])];
+      const writable = [...tab.writable, ...signIn, ...(artifactPass || (!top && writesFreely(tab, params)) ? [webOrigin(params.request?.url)] : [])];
       // A sign-in page asked for: paused before the guard answers, whatever it answers; unless the person is the one
       // signing in.
       if (!heldAtSignIn && top && isSignInPage(params.request?.url)) spotted();
@@ -3127,7 +3150,7 @@ async function lost(tab) {
   tab.reader = null;
   // Its frames' targets went with the debugger: judged afresh when it comes back, never by where they were (cross-model read).
   tab.frames?.clear();
-  tab.frameTargets?.clear();
+  moved(() => tab.frameTargets?.clear());
   tab.contexts?.clear();
   tab.requests?.clear();
   // Gone with the debugger that added them, as are any `seal` asked off.
