@@ -1146,6 +1146,12 @@ describe('walk worker', () => {
       await assert.rejects(ops.mouse({ action: 'move', x: 100, y: 90 }), { name: 'NotAllowed' });
       assert.deepEqual(hand.map((e) => `${e[1]} ${e[4]}`), ['mouseReleased none']);
       [site.url, answers['DOM.getNodeForLocation']] = ['https://site.example/', under];
+      // The frame can't be read for a moment: a password on the page round it still keeps scripts off.
+      const evaluate = answers['Runtime.evaluate'];
+      answers['Runtime.evaluate'] = (params, target) => { if (target?.sessionId && params.expression.includes('function lookInPage')) throw new Error('gone'); return evaluate(params, target); };
+      page.seen = { filled: true };
+      assert.equal(await (await import('../extension/walks/driver.js')).passwordIn(), true);
+      [page.seen, answers['Runtime.evaluate']] = [{}, evaluate];
       // A page drawn at half its size, as one not made for phones is on a phone.
       [zoom, hand.length] = [0.5, 0];
       await click();

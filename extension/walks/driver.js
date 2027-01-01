@@ -1539,13 +1539,14 @@ export async function look() {
 
 /**
  * What `look` sees with the stage's own page counted in: a password there pauses the walk as one on the page does, and
- * focus in it is judged by the field it is in. Null when the stage can't be read, as for a page between documents.
+ * focus in it is judged by the field it is in. Null when the stage can't be read, as for a page between documents, unless
+ * the page itself shows a sign-in: that still counts.
  */
 async function lookOnStage(seen) {
   const stage = await stageNow();
   if (!stage) return seen;
   const inside = await onStage(stage, `(${lookInPage})()`);
-  if (!inside?.value) return null;
+  if (!inside?.value) return signInShows(walk, seen) || mayRead(walk, seen) ? seen : null;
   const own = inside.value;
   const focus = seen.focus === 'frame' && (await focusOnStage(stage)) ? own.focus : seen.focus;
   return { ...seen, password: seen.password || own.password, filled: seen.filled || own.filled, maybe: seen.maybe || own.maybe, focus };
