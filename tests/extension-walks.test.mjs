@@ -1137,6 +1137,15 @@ describe('walk worker', () => {
       await ops.mouse({ action: 'down' });
       await (await import('../extension/walks/driver.js')).releaseMouse();
       assert.deepEqual(hand.map((e) => e.join(' ')), ['st1 mousePressed 100 20 left', 'st1 mouseReleased 100 20 none']);
+      // Gone to another site while the button is held: let go there, and nothing more reaches it, whatever is under the pointer.
+      await ops.mouse({ action: 'move', x: 100, y: 65 });
+      await ops.mouse({ action: 'down' });
+      const under = answers['DOM.getNodeForLocation'];
+      [hand.length, site.url] = [0, 'https://elsewhere.example/'];
+      answers['DOM.getNodeForLocation'] = () => ({ backendNodeId: 12, frameId: 'main' });
+      await assert.rejects(ops.mouse({ action: 'move', x: 100, y: 90 }), { name: 'NotAllowed' });
+      assert.deepEqual(hand.map((e) => `${e[1]} ${e[4]}`), ['mouseReleased none']);
+      [site.url, answers['DOM.getNodeForLocation']] = ['https://site.example/', under];
       // A page drawn at half its size, as one not made for phones is on a phone.
       [zoom, hand.length] = [0.5, 0];
       await click();

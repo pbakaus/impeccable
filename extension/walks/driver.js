@@ -4655,22 +4655,35 @@ export const ops = {
         overtaken(at);
         return hit.node;
       };
-      // What a press began on has the pointer until it is let go, as Chrome itself has it.
+      // Puts the pointer at a point, checked. What a press began on keeps it until it is let go, as Chrome itself has it,
+      // while that is still the stage: the press is let go and nothing more sent once it has gone, or is on another site.
+      const aim = async (px, py) => {
+        const held = m.down ? m.on : null;
+        let on = m.down ? null : await stageUnder(px, py);
+        const node = await onOwnSite(px, py);
+        if (held) {
+          const now = await stageNow();
+          if (now?.session !== held.session || now.origin !== held.origin) {
+            await releaseMouse();
+            throw fail('NotAllowed', 'what the press began on is gone');
+          }
+          on = now;
+        }
+        overtaken(at);
+        [m.x, m.y, m.on] = [px, py, on];
+        return node;
+      };
       const hand = (event) => (m.on?.to ?? cmd)('Input.dispatchMouseEvent', { ...event, ...pointOf(m) });
       // A wheel turned where the pointer is: the page scrolls as it would for a person.
       if (action === 'wheel') {
         const [wx, wy] = Number.isFinite(x) && Number.isFinite(y) ? [x, y] : [m.x, m.y];
-        const on = m.down ? m.on : await stageUnder(wx, wy);
-        await onOwnSite(wx, wy);
-        [m.x, m.y, m.on] = [wx, wy, on];
+        await aim(wx, wy);
         await hand({ type: 'mouseWheel', deltaX: Number(dx) || 0, deltaY: Number(dy) || 0 });
         return {};
       }
       let aimed;
       if (action === 'move' || action === 'click') {
-        const on = m.down ? m.on : await stageUnder(x, y);
-        aimed = await onOwnSite(x, y);
-        [m.x, m.y, m.on] = [x, y, on];
+        aimed = await aim(x, y);
         await hand({ type: 'mouseMoved', button: m.down ? 'left' : 'none', buttons: m.down ? 1 : 0 });
       }
       // A native list is focused, never opened (`focusListAt`).
@@ -4683,19 +4696,17 @@ export const ops = {
       if (action === 'down' || action === 'click') {
         // Checked again just before the press: what the page moved under the pointer since is not pressed. Chrome gives no
         // way to check and press as one, so the network boundary is what holds a frame that slips in between (net-hold.js).
-        const on = await stageUnder(m.x, m.y);
-        const under = await onOwnSite(m.x, m.y);
+        const under = await aim(m.x, m.y);
         if (aimed !== undefined && under !== aimed) throw fail('NotAllowed', 'what was under the pointer changed');
         overtaken(at);
         m.down = true;
-        m.on = on;
         walk.lastInputAt = Date.now();
         await pressing(req, () => hand({ type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1 }));
       }
       if (action === 'up' || action === 'click') {
         if (action === 'up') {
           try {
-            await onOwnSite(m.x, m.y);
+            await aim(m.x, m.y);
           } catch (err) {
             // Refused where the pointer is now (or paused meanwhile): the press is cancelled, never finished, so no drag is
             // left held down and nothing is clicked. Measured on Chrome for Testing 158: a release with no button fires
