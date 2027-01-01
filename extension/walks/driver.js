@@ -776,9 +776,10 @@ const signInButton = (url) => {
 /** A frame's target gone, with what was kept of it. */
 function frameGone(tab, sessionId) {
   const own = tab.frameTargets?.get(sessionId);
-  if (own) void artifactAt(tab, own.targetId);
   tab.frames?.delete(sessionId);
   tab.frameTargets?.delete(sessionId);
+  // Not an artifact its frame has gone on to, nor one another target of that frame shows now.
+  if (own && tab.artifacts?.get(own.targetId) === hostOf(own.url) && ![...tab.frameTargets.values()].some((other) => other.targetId === own.targetId)) void artifactAt(tab, own.targetId);
 }
 
 /** What a frame's own target says (`frameAttached`): only from one the guard is on. */

@@ -3335,6 +3335,13 @@ describe('walk worker', () => {
       ]) assert.equal(await asked(url, over), false, what);
       assert.deepEqual(opening().map(({ action, condition: c }) => [action.type, c.tabIds, c.initiatorDomains, c.requestDomains, c.requestMethods, c.resourceTypes]),
         [['allow', [11], ['claude.ai'], ['abc.frame.claudeusercontent.com'], ['post'], ['xmlhttprequest']]]);
+      // The frame's last target goes only after the frame has asked for its next page, the artifact.
+      fire('Target.attachedToTarget', { sessionId: 'old', targetInfo: { type: 'iframe', targetId: 'child', url: 'https://last.frame.claudeusercontent.com/' }, waitingForDebugger: false });
+      await settle(20);
+      await holdsFrame();
+      fire('Target.detachedFromTarget', { sessionId: 'old' });
+      await settle(20);
+      assert.equal(await asked(`${ARTIFACT}/_t`), true, 'still, as the target the frame had before goes');
       fire('Page.frameDetached', { frameId: 'child', reason: 'remove' });
       await settle(20);
       assert.deepEqual([await asked(`${ARTIFACT}/_t`), opening()], [false, []], 'nor once the artifact is closed');
