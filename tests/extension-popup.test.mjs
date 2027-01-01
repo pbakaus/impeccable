@@ -1038,6 +1038,22 @@ test('the side panel says a walk held too long ended for that, with its results'
   assert.deepEqual(said(), ['end', 'held-too-long', COPY.failed['held-too-long'], '2'], 'settled: its count, in place');
 });
 
+// Catches a journey Chrome dropped ending as "got partway" with no reason, and no way to try again or write to us.
+test('the side panel says Chrome dropped a journey, with the same task again and the support form', async () => {
+  const { reduce } = await import('../extension/walks/view.js');
+  const { COPY } = await import('../extension/walks/panel/copy.js');
+  const replayUrl = 'https://impeccable.reviews/app/tidy/outings/o-1';
+  const dropped = { type: 'finish', outcome: { finished: false, issues: [] }, replayUrl, failed: 'walk-paused' };
+  assert.equal(reduce(STUBS.waiting, dropped).failure?.reason, 'walk-paused', 'before its tab opened');
+  const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, dropped].reduce(reduce, STUBS.waiting);
+  const h = await sidePanel({ view: ended, status: signedIn, tab: 7, personas: [{ name: 'Mira', role: 'A buyer', slug: 'mira' }] });
+  assert.equal([...h.app.querySelector('div.stuck').nodes()].map((node) => node.textContent).join(''), COPY.failed['walk-paused'].replaceAll('\n', ''));
+  await h.press('write');
+  assert.equal(h.opened.at(-1)?.url, `${replayUrl}#support`);
+  await h.press('again');
+  assert.equal(h.app.querySelector('textarea')?.value, STUBS.waiting.workflow.goal);
+});
+
 // Catches (REN-2331): the delighted face on a walk whose persona didn't get through.
 for (const [label, outcome, mood, heading] of [['got through', { finished: true, issues: [] }, 'delighted', / got through\.$/], ['with friction', { finished: true, issues: [{ n: 1 }] }, 'confident', / got through, with friction\.$/], ['got partway', { finished: false, issues: [] }, 'confused', / got partway\.$/], ['ran out of time', { finished: false, issues: [], outOfTime: true }, 'confused', / ran out of time\.$/],
   // The server's ending wins over what the panel would work out; one it doesn't know is read as before.

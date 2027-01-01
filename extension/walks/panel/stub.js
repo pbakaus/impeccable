@@ -100,6 +100,7 @@ export const STUBS = {
   'failed-unanswered': run(walking, [{ type: 'fail', reason: 'unanswered' }]),
   // The server's own word for why it ended, with what it found so far (view.js `finish`).
   'failed-held-too-long': run(walking, [{ ...finish(ISSUES), outcome: { ...outcome(ISSUES), finished: false }, failed: 'held-too-long' }]),
+  'failed-walk-paused': run(walking, [{ ...finish([]), outcome: { ...outcome([]), finished: false }, failed: 'walk-paused' }]),
 };
 
 /** The six every app has, as the personas read lists them: no faces yet, so their initials. */

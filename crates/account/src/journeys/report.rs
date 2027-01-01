@@ -325,7 +325,14 @@ pub(super) fn print(
         say.out(io, "");
     }
     let (line, through) = headline(status, outcome, code, device);
-    let line = if through { say.green(&line) } else { line };
+    let dropped = failure == Some("walk-paused");
+    let line = if through {
+        say.green(&line)
+    } else if dropped {
+        say.red(&format!("✗ {line}"))
+    } else {
+        line
+    };
     say.out(io, &say.bold(&line));
     task_and_scores(raw, say, io);
     if let Some(failure) = failure {
@@ -333,6 +340,12 @@ pub(super) fn print(
         let why = raw["why"].as_str().filter(|_| failure == "no-browser").and_then(super::approve::why_line);
         let last = status.steps.iter().map(|s| s.n).max();
         match stopped_line(failure, who, ctx.page.as_deref(), last).or(why) {
+            // Chrome dropped it: the reason, then what to do.
+            Some(line) if dropped => {
+                let (why, more) = line.split_once('\n').unwrap_or((&line, ""));
+                say.out(io, &say.bold(why));
+                say.out(io, more);
+            }
             Some(line) => say.out(io, &line),
             None => say.out(io, &super::failure_line(failure, ctx, who)),
         }
@@ -354,7 +367,10 @@ pub(super) fn print(
         };
         say.out(io, &format!("  {mark} {}", plain(d["text"].as_str().unwrap_or(""))));
     }
-    things_to_fix(raw, outcome, Some(&status.issuer), say, io);
+    // The journey broke before anyone could look: none found is not none there.
+    if !(dropped && issues_and_stop(outcome).0.is_empty()) {
+        things_to_fix(raw, outcome, Some(&status.issuer), say, io);
+    }
     if say.steps {
         map(raw, say, io);
         notes(raw, say, io);
