@@ -10,7 +10,7 @@ export const LIVE = ['waiting', 'walking', 'paused', 'takeover'];
 /** The debugger is on the tab. */
 export const ON_TAB = ['walking', 'paused', 'takeover'];
 /** Why a walk failed, as the panel shows it. */
-export const FAILURES = ['tab-closed', 'connection', 'left-site', 'unguarded', 'switched-off', 'unanswered', 'held-too-long'];
+export const FAILURES = ['tab-closed', 'connection', 'left-site', 'unguarded', 'switched-off', 'unanswered', 'held-too-long', 'walk-paused'];
 /** How a journey ended, from the one list the server sends on every door: the end screen and History say it by this. */
 export const ENDINGS = ['through', 'friction', 'partway', 'stuck', 'out-of-time', 'said-no', 'stopped', 'not-started', 'failed'];
 

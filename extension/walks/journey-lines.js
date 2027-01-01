@@ -387,9 +387,9 @@ export default {
     },
     "walk-paused": {
       "facts": ["no-credit"],
-      "cli": "The journey paused in Chrome before it could read the page, so it ended. {no-credit} Run this again. If it pauses again, another Chrome extension may be the cause: turn off your other extensions for that site, then run this again.",
-      "panel": null,
-      "mcp": "The journey paused in Chrome before it could read the page, so it ended. {no-credit} Start it again. If it pauses again, another Chrome extension may be the cause: ask the person to turn off their other extensions for that site, then start it again."
+      "cli": "We lost the connection to Chrome.\nThis doesn't mean your site is broken. {no-credit}\nAnother extension, like a password manager, can cause this. Turn your others off for this site, then run this again.\nStill happening? Email support@impeccable.style.",
+      "panel": "We lost the connection to Chrome.\nThis doesn’t mean your site is broken. {no-credit}\nAnother extension, like a password manager, can cause this. Turn your others off for this site, then try again.\nStill happening? Write to us.",
+      "mcp": "We lost the connection to Chrome. This doesn't mean the site is broken. {no-credit} Another extension, like a password manager, can cause this: ask the person to turn their others off for this site, then start it again. Still happening? Offer to tell Impeccable with feedback.send."
     },
     "sign-in": {
       "cli": "The first page asked to sign in, and {persona|the persona} had no working sign-in for it. 1. Add or check the app's sign-in in Impeccable. 2. Run this again.",

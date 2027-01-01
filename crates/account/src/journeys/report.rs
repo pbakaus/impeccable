@@ -336,9 +336,10 @@ pub(super) fn print(
     }
     let (line, through) = headline(status, outcome, code, device);
     let stuck = ending(raw) == Some("stuck");
+    let dropped = failure == Some("walk-paused");
     let line = if through {
         say.green(&line)
-    } else if stuck {
+    } else if stuck || dropped {
         say.red(&format!("✗ {line}"))
     } else {
         line
@@ -352,6 +353,12 @@ pub(super) fn print(
         let why = raw["why"].as_str().filter(|_| failure == "no-browser").and_then(super::approve::why_line);
         let last = status.steps.iter().map(|s| s.n).max();
         match stopped_line(failure, who, ctx.page.as_deref(), last).or(why) {
+            // Chrome dropped it: the reason, then what to do.
+            Some(line) if dropped => {
+                let (why, more) = line.split_once('\n').unwrap_or((&line, ""));
+                say.out(io, &say.bold(why));
+                say.out(io, more);
+            }
             Some(line) => say.out(io, &line),
             None => say.out(io, &super::failure_line(failure, ctx, who)),
         }
@@ -424,14 +431,10 @@ fn stuck_lines(outcome: &Map<String, Value>, say: &Say, io: &mut Io) -> bool {
 /// not among them.
 pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: Option<&str>, say: &Say, io: &mut Io) {
     let (issues, _) = issues_and_stop(outcome);
-    // Nobody could look for issues on a page nothing worked on: none found is not none there.
-    let stuck = ending(raw) == Some("stuck");
+    // Nothing worked, or Chrome dropped it, before anyone could look: none found is not none there.
+    let none = if ending(raw) == Some("stuck") || raw["error"] == "walk-paused" { None } else { Some("No issues.") };
     match findings(raw, outcome, issuer) {
-        Some(list) if list.is_empty() && counted(raw, 0) == Some(0) => {
-            if !stuck {
-                say.out(io, "No issues.");
-            }
-        }
+        Some(list) if list.is_empty() && counted(raw, 0) == Some(0) => none.into_iter().for_each(|line| say.out(io, line)),
         Some(list) if !list.is_empty() => {
             say.out(io, &say.bold(&say.yellow(&plural(counted(raw, list.len()).unwrap_or(0), "issue"))));
             for f in &list {
@@ -461,8 +464,7 @@ pub(super) fn things_to_fix(raw: &Value, outcome: &Map<String, Value>, issuer: O
         _ => {
             match counted(raw, issues.len()) {
                 None => {}
-                Some(0) if stuck => {}
-                Some(0) => say.out(io, "No issues."),
+                Some(0) => none.into_iter().for_each(|line| say.out(io, line)),
                 Some(n) => say.out(io, &say.bold(&say.yellow(&plural(n, "issue")))),
             }
             for i in &issues {

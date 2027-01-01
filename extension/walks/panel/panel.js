@@ -1841,14 +1841,9 @@ function verdict() {
   return !finished ? (view.outcome.outOfTime ? 'outOfTime' : 'partway') : found() ? 'friction' : 'through';
 }
 
-/** Why nothing worked and what to do, in the error's colours; without a way on, the persona's own words for leaving. */
-function stuckBox() {
-  const { why, fix } = view.outcome?.stuck ?? {};
-  if (!why) return null;
-  const next = fix || (view.outcome.stop?.what ?? '').replace(/^Left: /, '');
-  return el('div', { class: 'stuck', role: 'alert' }, icon('warn'), el('div', {}, el('b', { text: why }),
-    el('span', {}, next.split(/(Claude artifact)/).map((part) => el(part === 'Claude artifact' ? 'mark' : 'span', { text: part })))));
-}
+/** Why it broke, or why nothing worked, and what to do, in the error's colours; the Claude artifact it was in stands out. */
+const stuckBox = (why, lines) => el('div', { class: 'stuck', role: 'alert' }, icon('warn'), el('div', {}, el('b', { text: why }), ...lines.filter(Boolean).map((text) => (!text.includes('Claude artifact') ? el('p', { text })
+  : el('p', {}, text.split(/(Claude artifact)/).map((part) => el(part === 'Claude artifact' ? 'mark' : 'span', { text: part })))))));
 
 function end() {
   const state = view.state;
@@ -1863,11 +1858,14 @@ function end() {
     ? el('ol', { class: 'end-issues', 'aria-label': COPY.end.issues(name()) }, ranInto.map((issue) => el('li', {}, el('b', { text: issue.what }), issue.said ? el('span', { text: ` ${issue.said}` }) : null)))
     : null;
   const reason = state === 'failed' ? view.failure?.reason ?? 'connection' : null;
-  const why = reason ? (typeof COPY.failed[reason] === 'function' ? COPY.failed[reason](view.site, name()) : COPY.failed[reason]) : null;
+  const [why, ...more] = reason ? (typeof COPY.failed[reason] === 'function' ? COPY.failed[reason](view.site, name()) : COPY.failed[reason])?.split('\n') ?? [] : [];
   // The first deed the person said No to (a walk with no plan): the walk's page says it in these words. `held` is not a No.
   const saidNo = view.outcome && !view.outcome.finished ? view.steps.find((step) => step.refused === 'no')?.n : undefined;
   const head = state === 'done' ? COPY.end[verdict() ?? 'done'](name()) : state === 'stopped' ? COPY.end.stopped(name()) : COPY.end.failed;
   const stuck = state === 'done' && verdict() === 'stuck';
+  // With no way on, the persona's own words for leaving.
+  const held = stuck ? view.outcome.stuck : null;
+  const box = more.length ? stuckBox(why, more) : held?.why ? stuckBox(held.why, [held.fix || (view.outcome.stop?.what ?? '').replace(/^Left: /, '')]) : null;
   const label = n > 0 ? COPY.end.found(name(), n) : COPY.end.see(name());
   // No results page to open (a walk from the terminal that ended early): the way home instead.
   const results = link ? el('button', { class: 'btn btn-gold btn-big', type: 'button', 'data-act': 'results', 'data-issues': String(n),
@@ -1877,16 +1875,20 @@ function end() {
   return [
     // The way back to the home, in the top row as on every other screen; the results stay one press away below.
     top(view.site ?? hereUrl, { back: () => { ended = true; render(); } }),
-    el('div', { class: `end${state !== 'done' ? ' is-still' : stuck ? ' is-stuck' : ''}` },
+    el('div', { class: `end${more.length || stuck ? ' is-stuck' : state === 'done' ? '' : ' is-still'}` },
       face(walking(), 132, mood(state)),
       el('h2', { class: 'hd', role: 'status', text: head }),
-      why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : (stuck ? stuckBox() : null) ?? (view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null),
+      box ?? (why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null),
       // What it left typed: the tab is the person's now, and the page may save that text on its own (8 Dec ruling).
       view.left?.length ? el('p', { class: 'line task', 'data-left': '', text: COPY.end.leftTyped(name(), view.left, view.leftMore === true) }) : null,
       Object.hasOwn(COPY.end.kept, view.kept ?? '') ? el('p', { class: 'line task', 'data-kept': '', text: COPY.end.kept[view.kept](name()) }) : null,
       listed),
     el('span', { class: 'grow' }),
-    results,
+    // Chrome dropped it: the same task again, or the support form over the journey's page; with no page, the way home.
+    reason === 'walk-paused' ? el('div', { class: 'pair' },
+      button('again', COPY.end.again, 'sec', () => { pre.task = view.workflow?.goal ?? ''; pre.screen = 'home'; ended = true; render(); }),
+      link ? button('write', COPY.end.write, 'sec', () => { void chrome.tabs.create({ url: `${link}#support`, active: true }).catch(() => undefined); }) : results) : null,
+    reason === 'walk-paused' && !link ? null : results,
   ];
 }
 

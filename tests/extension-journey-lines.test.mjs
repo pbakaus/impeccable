@@ -27,6 +27,7 @@ const PANEL = {
   'ended.left-site': ({ host }) => COPY.failed['left-site'](host ? `https://${host}/` : ''),
   'ended.unanswered': ({ persona }) => COPY.failed.unanswered('', persona),
   'ended.held-too-long': () => COPY.failed['held-too-long'],
+  'ended.walk-paused': () => COPY.failed['walk-paused'],
 };
 
 // Catches: a table the engine or the service would read differently from the extension (a comment or a trailing comma
