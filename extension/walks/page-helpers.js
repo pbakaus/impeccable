@@ -1373,7 +1373,7 @@ function focusedControl(region) {
   return { resolved, several, ...sameSelector ? { sameSelector } : {}, ...sharedClasses.length ? { sharedClasses } : {}, ...inChange ? { inChange } : {}, ...label ? { label: label.normalize("NFKC").replace(/\s+/g, " ").trim() } : {}, ...role ? { role } : {}, ...selector !== tag ? { selector } : {} };
 }
 
-function locateChange(markers, perMarker, reveal = false, inView = false, observe = false, viewportHeight) {
+function locateChange(markers, perMarker, reveal = false, inView = false, observe = false, viewportHeight, cssModuleHeads, extraSheets) {
   const g = globalThis;
   const doc = g.document;
   const norm = (t) => t.replace(/\u00a0/g, " ").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\s+/g, " ").trim().toLowerCase();
@@ -2010,44 +2010,8 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
     const maxPerRule = opts?.maxPerRule ?? 200;
     const maxMatched = opts?.maxMatched ?? 400;
     const acceptOwner = opts?.acceptOwner;
-    const escCss = (s) => w.CSS && typeof w.CSS.escape === "function" ? w.CSS.escape(s) : s.replace(/([^\w-])/g, "\\$1");
-    const viteSelOf = (sel) => {
-      if (opts?.viteSelectorOf)
-        return opts.viteSelectorOf(sel);
-      if (sel.indexOf(":is(.") < 0)
-        return null;
-      let anyHashed = false;
-      const out = sel.replace(/:is\(\.(-?[A-Za-z_][A-Za-z0-9_-]*)(?:,\[class[\^*]="[^"]+"\])+\)/g, (full, name) => {
-        const modSuffix = `_${name}__"]`;
-        const mods = full.slice(4, -1).split(",").filter((a) => a.indexOf('[class^="') === 0 && a.slice(-modSuffix.length) === modSuffix).map((a) => a.slice(9, -modSuffix.length));
-        const filePrefix = mods.length > 0 ? `(?:[A-Za-z0-9_-]+-)?(?:${mods.join("|")})` : "[A-Za-z0-9_-]+";
-        let cands;
-        try {
-          cands = d.querySelectorAll(`[class^="_${name}_"],[class*=" _${name}_"],[class*="-module__"][class*="__${name}"]`);
-        } catch {
-          return full;
-        }
-        const viteRe = new RegExp(`^_${name}_[A-Za-z0-9-]{3,10}_\\d+$`);
-        const turboRe = new RegExp(`^${filePrefix}-module__(?:[A-Za-z0-9-]|_(?!_[A-Za-z0-9-])){3,16}__${name}$`);
-        const seen = {};
-        const toks = [];
-        for (let j = 0;j < cands.length && toks.length < 16; j++) {
-          const cls = cands[j].getAttribute?.("class") || "";
-          for (const tok of cls.split(/\s+/)) {
-            if ((viteRe.test(tok) || turboRe.test(tok)) && !seen[tok]) {
-              seen[tok] = true;
-              toks.push(tok);
-            }
-          }
-        }
-        if (toks.length === 0)
-          return full;
-        anyHashed = true;
-        const asSel = (t) => /^\d/.test(t) ? `[class~="${t}"]` : `.${escCss(t)}`;
-        return toks.length === 1 ? asSel(toks[0]) : `:is(${toks.map(asSel).join(",")})`;
-      });
-      return anyHashed ? out : null;
-    };
+    const modResolver = opts?.modResolver;
+    const MOD_GROUP_RE = /:is\(\.-?[A-Za-z_][A-Za-z0-9_-]*(?:,\[class[\^*]="[^"]+"\])+\)/;
     const ROOT_ONLY = /^(?::root|html|:where\(\s*(?::root|html)\s*\)|:is\(\s*(?::root|html)\s*\))$/i;
     const UNLAYERED = [];
     const PROP_LAYER = [-1];
@@ -3401,39 +3365,21 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
       if (idx.truncated)
         return [];
       const docEl = d.documentElement ?? d.body ?? null;
-      const defScope = rawScope && !isPropMarker ? viteSelOf(rawScope) ?? rawScope : "";
-      const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const normSel = (s) => s.replace(/'/g, '"').replace(/\s+/g, " ").trim();
-      const unhashVite = (s) => s.replace(/(^|[\s>+~,(])\.?_?([A-Za-z_-][A-Za-z0-9_-]*)_[A-Za-z0-9_-]{4,}/g, (m, pre, base) => m.indexOf(".") >= 0 ? `${pre}.${base}` : m);
-      let modScopeRe = null;
-      if (rawScope && !isPropMarker && rawScope.indexOf(":is(.") >= 0) {
-        const nr = normSel(rawScope);
-        const tokRe = /:is\(\.(-?[A-Za-z_][A-Za-z0-9_-]*)(?:,\[class[\^*]="[^"]+"\])+\)/g;
-        let pat = "^", last = 0, mt, anyMod = false;
-        while (mt = tokRe.exec(nr)) {
-          anyMod = true;
-          pat += escRe(nr.slice(last, mt.index));
-          const name = mt[1], full = mt[0];
-          const modSuffix = `_${name}__"]`;
-          const mods = full.slice(4, -1).split(",").filter((a) => a.indexOf('[class^="') === 0 && a.slice(-modSuffix.length) === modSuffix).map((a) => a.slice(9, -modSuffix.length));
-          const alts = [
-            `\\.${escRe(name)}`,
-            `\\.${escRe(name)}__[A-Za-z0-9_-]+`,
-            `\\._${escRe(name)}_[A-Za-z0-9-]{3,10}_\\d+`,
-            ...mods.flatMap((mod) => [`\\.${escRe(mod)}_${escRe(name)}__[A-Za-z0-9_-]+`, `\\.(?:[A-Za-z0-9_-]+-)?${escRe(mod)}-module__[A-Za-z0-9_-]+__${escRe(name)}`])
-          ];
-          pat += `(?:${alts.join("|")})`;
-          last = mt.index + full.length;
-        }
-        if (anyMod) {
-          pat += `${escRe(nr.slice(last))}$`;
-          try {
-            modScopeRe = new RegExp(pat);
-          } catch {
-            modScopeRe = null;
-          }
+      const isModScope = Boolean(rawScope && !isPropMarker && rawScope.indexOf(":is(.") >= 0 && (modResolver ? modResolver.hasModuleGroup(rawScope) : MOD_GROUP_RE.test(rawScope)));
+      let defScope = "";
+      if (rawScope && !isPropMarker) {
+        if (isModScope) {
+          if (!modResolver)
+            return [];
+          const resolved = modResolver.resolveCombined(rawScope, marker);
+          if (!resolved)
+            return [];
+          defScope = resolved;
+        } else {
+          defScope = rawScope;
         }
       }
+      const normSel = (s) => s.replace(/'/g, '"').replace(/\s+/g, " ").trim();
       const expandIsSel = (s, depth = 0) => {
         if (depth > 6 || s.indexOf(":is(") < 0)
           return [normSel(s)];
@@ -3501,24 +3447,30 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
           return ROOT_ONLY.test(sel);
         if (isPropMarker)
           return false;
-        const ns = normSel(sel), nr = normSel(rawScope), nd = defScope ? normSel(defScope) : "";
-        if (ns === nr || nd && ns === nd)
-          return true;
-        if (modScopeRe && modScopeRe.test(ns))
-          return true;
-        if (defScope !== rawScope && normSel(unhashVite(ns)) === nr)
+        if (isModScope) {
+          if (!modResolver)
+            return false;
+          const ns = normSel(sel);
+          if (modResolver.matchesScope(ns, rawScope, marker))
+            return true;
+          if (ns.indexOf(":is(") >= 0) {
+            const expanded = expandIsSel(ns);
+            for (let i = 0;i < expanded.length; i++) {
+              if (modResolver.matchesScope(expanded[i], rawScope, marker))
+                return true;
+            }
+          }
+          return false;
+        }
+        const ns = normSel(sel), nr = normSel(rawScope);
+        if (ns === nr)
           return true;
         if (ns.indexOf(":is(") >= 0) {
           const expanded = expandIsSel(ns);
-          if (expanded.join(", ") === nr || nd && expanded.join(", ") === nd)
+          if (expanded.join(", ") === nr)
             return true;
           for (let i = 0;i < expanded.length; i++) {
-            const ex = expanded[i];
-            if (ex === nr || nd && ex === nd)
-              return true;
-            if (modScopeRe && modScopeRe.test(ex))
-              return true;
-            if (defScope !== rawScope && normSel(unhashVite(ex)) === nr)
+            if (expanded[i] === nr)
               return true;
           }
         }
@@ -4859,12 +4811,6 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
               if (matchesEl(p, hop.scope, hop.ruleScopes))
                 defAnc = p;
             }
-            if (!defAnc && k === 0 && modScopeRe) {
-              for (let p = consumerEl;p && !defAnc; p = p.parentElement) {
-                if (defs.some((df) => !df.blockerOnly && sameScope(df.sel) && matchesEl(p, df.sel, df.scopes)))
-                  defAnc = p;
-              }
-            }
             if (!defAnc)
               return [];
           } else {
@@ -5024,9 +4970,1926 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
       return matched;
     };
   }
+  function createCssModulePageResolver(doc, heads, extraSheets) {
+    const mkDict = () => Object.create(null);
+    const IS_GROUP_RE = /:is\(\.(-?[A-Za-z_][A-Za-z0-9_-]*)(?:,\[class[\^*]="[^"]+"\])+(?:,\[data-css-mod="[a-f0-9]{8}"\])?\)/g;
+    const VITE_TOK_RE = /^_(-?[A-Za-z_][A-Za-z0-9_-]*)_([A-Za-z0-9-]{3,10})_(\d+)$/;
+    const TURBO_TOK_RE = /^([A-Za-z0-9_-]+)-module__((?:[A-Za-z0-9-]|_(?!_[A-Za-z0-9-])){3,16})__(-?[A-Za-z_][A-Za-z0-9_-]*)$/;
+    const LOCAL_IDENT_RE = /^-?[A-Za-z_][A-Za-z0-9_-]*$/;
+    const INTERACTIVE_PSEUDO_RE = /:(?:hover|focus|focus-visible|focus-within|active|visited|target)(?![A-Za-z0-9_-])/i;
+    const VENDOR_PROP_RE = /^-(?:webkit|moz|ms|o)-(.+)$/;
+    const MAX_RULES = 40000;
+    const MAX_DEPTH = 16;
+    const MAX_COMBOS = 16;
+    const MAX_EXTRA_COUNT = 16;
+    const MAX_EXTRA_ONE = 524288;
+    const MAX_EXTRA_TOTAL = 2097152;
+    const COLORS = Object.assign(mkDict(), {
+      transparent: "rgba(0,0,0,0)",
+      white: "rgb(255,255,255)",
+      black: "rgb(0,0,0)",
+      red: "rgb(255,0,0)",
+      green: "rgb(0,128,0)",
+      blue: "rgb(0,0,255)",
+      gray: "rgb(128,128,128)",
+      grey: "rgb(128,128,128)",
+      silver: "rgb(192,192,192)",
+      yellow: "rgb(255,255,0)",
+      orange: "rgb(255,165,0)",
+      purple: "rgb(128,0,128)",
+      navy: "rgb(0,0,128)",
+      teal: "rgb(0,128,128)",
+      maroon: "rgb(128,0,0)",
+      olive: "rgb(128,128,0)",
+      lime: "rgb(0,255,0)",
+      aqua: "rgb(0,255,255)",
+      cyan: "rgb(0,255,255)",
+      fuchsia: "rgb(255,0,255)",
+      magenta: "rgb(255,0,255)"
+    });
+    const NON_COLOR = Object.assign(mkDict(), {
+      content: true,
+      "font-family": true,
+      "animation-name": true,
+      "grid-area": true,
+      "grid-template-areas": true,
+      "counter-reset": true,
+      "counter-increment": true
+    });
+    const isLightHash = (raw) => {
+      if (!raw || raw.charAt(raw.length - 1) === "_")
+        return false;
+      const leadUnder = raw.charAt(0) === "_";
+      const h = leadUnder ? raw.slice(1) : raw;
+      if (h.length < 5 || h.length > 10)
+        return false;
+      if (leadUnder ? !/^[0-9][A-Za-z0-9_-]{4,9}$/.test(h) : !/^[A-Za-z][A-Za-z0-9_-]{4,9}$/.test(h))
+        return false;
+      if (/^[a-z_-]+$/.test(h) || /^[A-Z_-]+$/.test(h) || /^[A-Z][a-z_-]+$/.test(h) || /^[0-9_-]+$/.test(h) || /^[a-z]+[0-9]+$/.test(h) || /^[A-Z]+[0-9]+$/.test(h) || /^[A-Z][a-z]{2,}[0-9]+$/.test(h) || /^[a-z]+[A-Z][a-z]+$/.test(h) || /^[a-z]{2,}(?:[A-Z][a-z]+)+[0-9]*$/.test(h) || /^[A-Z][a-z]+(?:[A-Z][a-z]+)+[0-9]*$/.test(h) || /^[a-z]{2,}[A-Z][0-9]+$/.test(h) || /^[a-z]{2,}[A-Z]{2,}$/.test(h) || /^[a-z]{2,}[_-]/.test(h))
+        return false;
+      return true;
+    };
+    const cssIdent = (tok) => /^\d/.test(tok) ? '[class~="' + tok + '"]' : "." + tok;
+    const hasInteractivePseudo = (sel) => {
+      if (sel.indexOf(":") < 0)
+        return false;
+      let out = "", q = "", br = 0;
+      for (let i = 0;i < sel.length; i++) {
+        const ch = sel.charAt(i);
+        if (q) {
+          if (ch === "\\") {
+            i++;
+            continue;
+          }
+          if (ch === q)
+            q = "";
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          q = ch;
+          continue;
+        }
+        if (ch === "[") {
+          br++;
+          continue;
+        }
+        if (ch === "]") {
+          if (br > 0)
+            br--;
+          continue;
+        }
+        if (br === 0)
+          out += ch;
+      }
+      return INTERACTIVE_PSEUDO_RE.test(out);
+    };
+    const splitTopSpaces = (s) => {
+      const out = [];
+      let cur = "", q = "", d = 0;
+      for (let i = 0;i < s.length; i++) {
+        const ch = s.charAt(i);
+        if (ch === "\\") {
+          cur += ch + (i + 1 < s.length ? s.charAt(++i) : "");
+          continue;
+        }
+        if (q) {
+          cur += ch;
+          if (ch === q)
+            q = "";
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          q = ch;
+          cur += ch;
+          continue;
+        }
+        if (ch === "(" || ch === "[") {
+          d++;
+          cur += ch;
+          continue;
+        }
+        if (ch === ")" || ch === "]") {
+          d = Math.max(0, d - 1);
+          cur += ch;
+          continue;
+        }
+        if (ch === " " && d === 0) {
+          if (cur) {
+            out.push(cur);
+            cur = "";
+          }
+          continue;
+        }
+        cur += ch;
+      }
+      if (cur)
+        out.push(cur);
+      return out;
+    };
+    const canonBox = (val) => {
+      const parts = splitTopSpaces(val);
+      if (parts.length < 2 || parts.length > 4)
+        return val;
+      const t = parts[0], r = parts[1], b = parts.length >= 3 ? parts[2] : t, l = parts.length === 4 ? parts[3] : r;
+      if (l === r) {
+        if (b === t)
+          return r === t ? t : t + " " + r;
+        return t + " " + r + " " + b;
+      }
+      return t + " " + r + " " + b + " " + l;
+    };
+    const fmtAlpha = (a) => {
+      if (!Number.isFinite(a))
+        return "1";
+      const clamped = Math.max(0, Math.min(1, a));
+      return String(Math.round(clamped * 1000) / 1000);
+    };
+    const normRgb = (body) => {
+      const cleaned = body.trim().replace(/\s*\/\s*/g, " / ").replace(/\s*,\s*/g, ",");
+      let rgbPart = cleaned;
+      let alphaStr = null;
+      const slashIdx = cleaned.indexOf("/");
+      if (slashIdx >= 0) {
+        rgbPart = cleaned.slice(0, slashIdx).trim();
+        alphaStr = cleaned.slice(slashIdx + 1).trim();
+      }
+      const comps = rgbPart.indexOf(",") >= 0 ? rgbPart.split(",") : rgbPart.split(/\s+/);
+      if (alphaStr === null && comps.length === 4) {
+        alphaStr = comps[3].trim();
+        comps.length = 3;
+      }
+      if (comps.length !== 3)
+        return null;
+      const nums = [];
+      for (let i = 0;i < 3; i++) {
+        const c = comps[i].trim();
+        if (/^\d+(?:\.\d+)?%$/.test(c))
+          nums.push(Math.round(parseFloat(c) / 100 * 255));
+        else if (/^\d+(?:\.\d+)?$/.test(c))
+          nums.push(Math.round(parseFloat(c)));
+        else
+          return null;
+      }
+      let alpha = 1;
+      if (alphaStr !== null) {
+        if (/^\d*(?:\.\d+)?%$/.test(alphaStr))
+          alpha = parseFloat(alphaStr) / 100;
+        else if (/^\d*(?:\.\d+)?$/.test(alphaStr))
+          alpha = parseFloat(alphaStr);
+        else
+          return null;
+      }
+      const aStr = fmtAlpha(alpha);
+      return aStr === "1" ? "rgb(" + nums[0] + "," + nums[1] + "," + nums[2] + ")" : "rgba(" + nums[0] + "," + nums[1] + "," + nums[2] + "," + aStr + ")";
+    };
+    let colorCtx;
+    const colorCache = mkDict();
+    const resolveBrowserColor = (word) => {
+      if (COLORS[word])
+        return COLORS[word];
+      if (colorCache[word] !== undefined)
+        return colorCache[word];
+      if (colorCtx === undefined) {
+        colorCtx = null;
+        try {
+          const d = globalThis.document;
+          if (d && typeof d.createElement === "function") {
+            const cv = d.createElement("canvas");
+            cv.width = 1;
+            cv.height = 1;
+            colorCtx = cv.getContext?.("2d", { willReadFrequently: true }) ?? cv.getContext?.("2d") ?? null;
+          }
+        } catch {
+          colorCtx = null;
+        }
+      }
+      if (!colorCtx) {
+        colorCache[word] = null;
+        return null;
+      }
+      try {
+        colorCtx.fillStyle = "#010203";
+        colorCtx.fillStyle = word;
+        const got = String(colorCtx.fillStyle || "");
+        if (got === "#010203") {
+          colorCache[word] = null;
+          return null;
+        }
+        if (/^#[0-9a-f]{6}$/i.test(got)) {
+          const out = "rgb(" + parseInt(got.slice(1, 3), 16) + "," + parseInt(got.slice(3, 5), 16) + "," + parseInt(got.slice(5, 7), 16) + ")";
+          colorCache[word] = out;
+          return out;
+        }
+        const m = /^rgba?\(([^()]+)\)$/i.exec(got);
+        if (m) {
+          const out = normRgb(m[1]);
+          colorCache[word] = out;
+          return out;
+        }
+        if (typeof colorCtx.clearRect === "function" && typeof colorCtx.fillRect === "function" && typeof colorCtx.getImageData === "function") {
+          colorCtx.clearRect(0, 0, 1, 1);
+          colorCtx.fillStyle = word;
+          colorCtx.fillRect(0, 0, 1, 1);
+          const px = colorCtx.getImageData(0, 0, 1, 1).data;
+          const r = px[0] ?? 0, g = px[1] ?? 0, b = px[2] ?? 0, a = px[3] ?? 255;
+          const aStr = fmtAlpha(a / 255);
+          const out = aStr === "1" ? "rgb(" + r + "," + g + "," + b + ")" : "rgba(" + r + "," + g + "," + b + "," + aStr + ")";
+          colorCache[word] = out;
+          return out;
+        }
+        colorCache[word] = null;
+        return null;
+      } catch {
+        colorCache[word] = null;
+        return null;
+      }
+    };
+    const normLinearGradients = (s) => {
+      if (s.indexOf("linear-gradient(") < 0)
+        return s;
+      let out = "";
+      let i = 0;
+      while (i < s.length) {
+        const idx = s.indexOf("linear-gradient(", i);
+        if (idx < 0) {
+          out += s.slice(i);
+          break;
+        }
+        out += s.slice(i, idx + 16);
+        let j = idx + 16, d = 1;
+        while (j < s.length && d > 0) {
+          const ch = s.charAt(j);
+          if (ch === "(")
+            d++;
+          else if (ch === ")")
+            d--;
+          j++;
+        }
+        if (d !== 0) {
+          out += s.slice(idx + 16);
+          break;
+        }
+        const inner = s.slice(idx + 16, j - 1);
+        const args = splitTopBranches(inner);
+        if (args.length >= 2) {
+          const firstIsDir = /^(?:to\s|[0-9.-]+(?:deg|rad|grad|turn)$|0$)/i.test(args[0]);
+          const firstStop = firstIsDir ? 1 : 0;
+          if (firstStop < args.length) {
+            args[firstStop] = args[firstStop].replace(/\s+0%?$/, "");
+            args[args.length - 1] = args[args.length - 1].replace(/\s+100%$/, "");
+          }
+        }
+        out += args.join(",") + ")";
+        i = j;
+      }
+      return out;
+    };
+    const normDeclVal = (prop, rawVal) => {
+      const p = prop.trim().toLowerCase();
+      const isImp = /\s*!\s*important\s*$/i.test(rawVal);
+      const stripped = rawVal.replace(/\s*!\s*important\s*$/i, "").trim();
+      if (!stripped)
+        return "";
+      let out = "", i = 0;
+      const len = stripped.length;
+      while (i < len) {
+        const ch = stripped.charAt(i);
+        if (ch === '"' || ch === "'") {
+          let s = '"';
+          i++;
+          while (i < len && stripped.charAt(i) !== ch) {
+            if (stripped.charAt(i) === "\\" && i + 1 < len) {
+              s += stripped.charAt(i) + stripped.charAt(i + 1);
+              i += 2;
+              continue;
+            }
+            s += stripped.charAt(i) === '"' ? "\\\"" : stripped.charAt(i);
+            i++;
+          }
+          if (i < len)
+            i++;
+          out += s + '"';
+          continue;
+        }
+        if (ch === "-" && i + 1 < len && stripped.charAt(i + 1) === "-") {
+          let j = i + 2;
+          while (j < len && /[A-Za-z0-9_-]/.test(stripped.charAt(j)))
+            j++;
+          out += stripped.slice(i, j);
+          i = j;
+          continue;
+        }
+        if (/\s/.test(ch)) {
+          while (i < len && /\s/.test(stripped.charAt(i)))
+            i++;
+          out += " ";
+          continue;
+        }
+        out += ch.toLowerCase();
+        i++;
+      }
+      let res = "", cur = "", inQ = false;
+      const xform = (chunk) => {
+        let s = chunk.replace(/\s*,\s*/g, ",").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")").replace(/(^|[\s(,/+*-])\.([0-9]+)/g, "$10.$2").replace(/\bcalc\((-?\d+(?:\.\d+)?(?:[a-z%]+)?)\)/g, "$1").replace(/(^|[\s(,/+*-])(\d+(?:\.\d+)?)ms(?=$|[\s),/;])/g, (_m, lead, n) => {
+          const secs = Math.round(parseFloat(n) / 1000 * 1e4) / 1e4;
+          return lead + (secs === 0 ? "0" : String(secs) + "s");
+        }).replace(/(\d+\.\d*?[1-9])0+(?![0-9])/g, "$1").replace(/(\d+)\.0+(?![0-9])/g, "$1").replace(/(^|[\s(,/+*-])0(?:px|em|rem|ex|ch|vw|vh|vmin|vmax|cm|mm|in|pt|pc|deg|rad|grad|turn|s|ms)(?=$|[\s),/;])/g, "$10").replace(/\btranslate\(([^(),]+),0\)/g, "translate($1)");
+        s = s.replace(/\bto top(?=,|\))/g, "0deg").replace(/\bto right(?=,|\))/g, "90deg").replace(/\bto bottom(?=,|\))/g, "180deg").replace(/\bto left(?=,|\))/g, "270deg");
+        s = s.replace(/#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})(?=$|[\s),/;])/g, (_m, hex) => {
+          const full = hex.length <= 4 ? hex.split("").map((c) => c + c).join("") : hex;
+          const r = parseInt(full.slice(0, 2), 16), g = parseInt(full.slice(2, 4), 16), b = parseInt(full.slice(4, 6), 16);
+          if (full.length === 8) {
+            const a = fmtAlpha(parseInt(full.slice(6, 8), 16) / 255);
+            return a === "1" ? "rgb(" + r + "," + g + "," + b + ")" : "rgba(" + r + "," + g + "," + b + "," + a + ")";
+          }
+          return "rgb(" + r + "," + g + "," + b + ")";
+        });
+        s = s.replace(/rgba?\(([^()]+)\)/g, (full, body) => normRgb(body) ?? full);
+        if (!NON_COLOR[p] && p.slice(0, 2) !== "--") {
+          s = s.replace(/(?:oklch|oklab|lch|lab|hsla?|hwb)\([^()]+\)/g, (full) => resolveBrowserColor(full) ?? full);
+          s = s.replace(/(^|[\s(,/;])([a-z]{3,20})(?=$|[\s),/;])/g, (full, lead, word) => {
+            const mapped = resolveBrowserColor(word);
+            return mapped ? lead + mapped : full;
+          });
+        }
+        if (s.indexOf("linear-gradient(") >= 0)
+          s = normLinearGradients(s);
+        return s;
+      };
+      const trimmed = out.trim();
+      for (let k = 0;k < trimmed.length; k++) {
+        const c = trimmed.charAt(k);
+        if (inQ) {
+          res += c;
+          if (c === "\\" && k + 1 < trimmed.length) {
+            res += trimmed.charAt(++k);
+            continue;
+          }
+          if (c === '"')
+            inQ = false;
+          continue;
+        }
+        if (c === '"') {
+          if (cur) {
+            res += xform(cur);
+            cur = "";
+          }
+          res += c;
+          inQ = true;
+          continue;
+        }
+        cur += c;
+      }
+      if (cur)
+        res += xform(cur);
+      if (p === "font-weight") {
+        if (res === "normal")
+          res = "400";
+        else if (res === "bold")
+          res = "700";
+      } else if (p === "border" || p === "border-top" || p === "border-right" || p === "border-bottom" || p === "border-left" || p === "outline") {
+        if (res === "0" || res === "none")
+          res = "none";
+      } else if (p === "flex") {
+        if (res === "none")
+          res = "0 0 auto";
+        else if (res === "auto")
+          res = "1 1 auto";
+        else if (res === "initial")
+          res = "0 1 auto";
+        else if (/^\d+(?:\.\d+)?$/.test(res))
+          res = res + " 1 0%";
+      } else if (p === "margin" || p === "padding" || p === "inset" || p === "border-width" || p === "border-style" || p === "border-color") {
+        res = canonBox(res);
+      } else if (p === "border-radius" && res.indexOf("/") < 0) {
+        res = canonBox(res);
+      } else if (p === "gap" || p === "overflow") {
+        const parts = splitTopSpaces(res);
+        if (parts.length === 2 && parts[0] === parts[1])
+          res = parts[0];
+      }
+      return isImp ? res + " !important" : res;
+    };
+    const splitTopBranches = (s) => {
+      const out = [];
+      let q = "", d = 0, st = 0;
+      for (let i = 0;i < s.length; i++) {
+        const ch = s.charAt(i);
+        if (ch === "\\") {
+          i++;
+          continue;
+        }
+        if (q) {
+          if (ch === q)
+            q = "";
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          q = ch;
+          continue;
+        }
+        if (ch === "(" || ch === "[")
+          d++;
+        else if (ch === ")" || ch === "]")
+          d = Math.max(0, d - 1);
+        else if (ch === "," && d === 0) {
+          const part = s.slice(st, i).trim();
+          if (part)
+            out.push(part);
+          st = i + 1;
+        }
+      }
+      const tail = s.slice(st).trim();
+      if (tail)
+        out.push(tail);
+      return out;
+    };
+    const readCssIdentAt = (sel, start) => {
+      const len = sel.length;
+      let j = start;
+      let tok = "";
+      while (j < len) {
+        const c = sel.charAt(j);
+        if (c === "\\") {
+          let hex = "";
+          let k = j + 1;
+          while (k < len && hex.length < 6 && /[0-9a-fA-F]/.test(sel.charAt(k))) {
+            hex += sel.charAt(k);
+            k++;
+          }
+          if (hex.length > 0) {
+            const cp = parseInt(hex, 16);
+            if (cp > 0 && cp <= 1114111)
+              tok += String.fromCodePoint(cp);
+            if (k < len && (sel.charAt(k) === " " || sel.charAt(k) === "\t" || sel.charAt(k) === `
+`))
+              k++;
+            j = k;
+            continue;
+          }
+          if (j + 1 < len) {
+            tok += sel.charAt(j + 1);
+            j += 2;
+            continue;
+          }
+          break;
+        }
+        if (/[A-Za-z0-9_-]/.test(c)) {
+          tok += c;
+          j++;
+          continue;
+        }
+        break;
+      }
+      return { tok, end: j };
+    };
+    const classTokensOfSelector = (sel) => {
+      const out = [];
+      let quote = "";
+      let brackets = 0;
+      const len = sel.length;
+      for (let i = 0;i < len; i++) {
+        const ch = sel.charAt(i);
+        if (quote) {
+          if (ch === "\\") {
+            i++;
+            continue;
+          }
+          if (ch === quote)
+            quote = "";
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          continue;
+        }
+        if (ch === "[") {
+          brackets++;
+          continue;
+        }
+        if (ch === "]") {
+          if (brackets > 0)
+            brackets--;
+          continue;
+        }
+        if (brackets > 0)
+          continue;
+        if (ch === "\\") {
+          i++;
+          continue;
+        }
+        const next = i + 1 < len ? sel.charAt(i + 1) : "";
+        if (ch === "." && next && (i === 0 || !/[0-9]/.test(sel.charAt(i - 1)) || !/[0-9]/.test(next))) {
+          const rd = readCssIdentAt(sel, i + 1);
+          if (rd.tok.length > 0)
+            out.push(rd.tok);
+          i = rd.end - 1;
+        }
+      }
+      return out;
+    };
+    const selectorSkeleton = (sel, tokToLocal) => {
+      let out = "", quote = "", brackets = 0;
+      const len = sel.length;
+      for (let i = 0;i < len; i++) {
+        const ch = sel.charAt(i);
+        if (quote) {
+          out += ch;
+          if (ch === "\\" && i + 1 < len) {
+            out += sel.charAt(++i);
+            continue;
+          }
+          if (ch === quote)
+            quote = "";
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          out += '"';
+          continue;
+        }
+        if (ch === "[") {
+          brackets++;
+          out += ch;
+          continue;
+        }
+        if (ch === "]") {
+          if (brackets > 0)
+            brackets--;
+          out += ch;
+          continue;
+        }
+        if (brackets > 0) {
+          out += ch;
+          continue;
+        }
+        if (ch === "." && i + 1 < len && (i === 0 || !/[0-9]/.test(sel.charAt(i - 1)) || !/[0-9]/.test(sel.charAt(i + 1)))) {
+          const rd = readCssIdentAt(sel, i + 1);
+          if (rd.tok.length > 0) {
+            const mapped = tokToLocal ? tokToLocal[rd.tok] : undefined;
+            out += "." + (mapped !== undefined ? mapped : rd.tok);
+            i = rd.end - 1;
+            continue;
+          }
+        }
+        out += ch;
+      }
+      return out.replace(/\s+/g, " ").replace(/\s*([>+~])\s*/g, " $1 ").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")").replace(/\s*,\s*/g, ", ").trim();
+    };
+    const combineNestedSelector = (parent, child) => {
+      const pBranches = splitTopBranches(parent);
+      const cBranches = splitTopBranches(child);
+      const out = [];
+      for (let p = 0;p < pBranches.length && out.length < 32; p++) {
+        for (let c = 0;c < cBranches.length && out.length < 32; c++) {
+          const pb = pBranches[p], cb = cBranches[c];
+          out.push(cb.indexOf("&") >= 0 ? cb.replace(/&/g, pb) : pb + " " + cb);
+        }
+      }
+      return out.join(", ");
+    };
+    const parseDeclBody = (rawBody) => {
+      const map = mkDict();
+      let cur = "", q = "", d = 0;
+      const flush = (stmt) => {
+        const s = stmt.trim();
+        const colon = s.indexOf(":");
+        if (colon <= 0)
+          return;
+        const prop = s.slice(0, colon).trim().toLowerCase();
+        const val = s.slice(colon + 1).trim();
+        if (!prop || !val)
+          return;
+        map[prop] = val;
+      };
+      for (let i = 0;i < rawBody.length; i++) {
+        const ch = rawBody.charAt(i);
+        if (ch === "\\") {
+          cur += ch + (i + 1 < rawBody.length ? rawBody.charAt(++i) : "");
+          continue;
+        }
+        if (q) {
+          cur += ch;
+          if (ch === q)
+            q = "";
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          q = ch;
+          cur += ch;
+          continue;
+        }
+        if (ch === "(" || ch === "[") {
+          d++;
+          cur += ch;
+          continue;
+        }
+        if (ch === ")" || ch === "]") {
+          d = Math.max(0, d - 1);
+          cur += ch;
+          continue;
+        }
+        if (ch === ";" && d === 0) {
+          flush(cur);
+          cur = "";
+          continue;
+        }
+        cur += ch;
+      }
+      if (cur)
+        flush(cur);
+      return map;
+    };
+    const ruleHasRealDecl = (rule) => {
+      const st = rule.style;
+      if (st) {
+        if (typeof st.length === "number" && st.length > 0)
+          return true;
+        if (typeof st.cssText === "string" && st.cssText.indexOf(":") > 0)
+          return true;
+      }
+      if (typeof rule.cssText === "string") {
+        const open = rule.cssText.indexOf("{");
+        const close = rule.cssText.lastIndexOf("}");
+        if (open >= 0 && close > open && rule.cssText.slice(open + 1, close).indexOf(":") > 0)
+          return true;
+      }
+      return false;
+    };
+    const getParsedDecls = (rb) => {
+      if (rb.parsed)
+        return rb.parsed;
+      let body = "";
+      if (rb.rule.style && typeof rb.rule.style.cssText === "string" && rb.rule.style.cssText.trim()) {
+        body = rb.rule.style.cssText;
+      } else if (typeof rb.rule.cssText === "string") {
+        const open = rb.rule.cssText.indexOf("{");
+        const close = rb.rule.cssText.lastIndexOf("}");
+        body = open >= 0 && close > open ? rb.rule.cssText.slice(open + 1, close) : "";
+      }
+      rb.parsed = body ? parseDeclBody(body) : mkDict();
+      return rb.parsed;
+    };
+    const parseDetachedSheet = (cssText) => {
+      try {
+        const Ctor = globalThis.CSSStyleSheet;
+        if (typeof Ctor !== "function")
+          return null;
+        const sheet = new Ctor;
+        if (typeof sheet.replaceSync !== "function")
+          return null;
+        sheet.replaceSync(cssText);
+        return sheet.cssRules ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const hasBrowserCssom = () => {
+      try {
+        const Ctor = globalThis.CSSStyleSheet;
+        if (typeof Ctor !== "function")
+          return false;
+        const s = new Ctor;
+        return typeof s.replaceSync === "function";
+      } catch {
+        return false;
+      }
+    };
+    const unhashKeyframeVal = (val, entry, cand) => {
+      if (!cand || !entry.keyframes || entry.keyframes.length === 0)
+        return val;
+      const parts = val.split(",");
+      const out = [];
+      for (let i = 0;i < parts.length; i++) {
+        let name = parts[i].trim();
+        for (let k = 0;k < entry.keyframes.length; k++) {
+          const kf = entry.keyframes[k];
+          if (name === kf)
+            break;
+          if (cand.bundler === "lightning" && cand.hashPrefix && name === cand.hashPrefix + "_" + kf) {
+            name = kf;
+            break;
+          }
+          if (cand.bundler === "vite" && cand.hashPrefix) {
+            const vm = VITE_TOK_RE.exec(name);
+            if (vm && vm[1] === kf && vm[2] === cand.hashPrefix) {
+              name = kf;
+              break;
+            }
+          }
+          if (cand.bundler === "turbo" && cand.hashPrefix && name === cand.hashPrefix + "__" + kf) {
+            name = kf;
+            break;
+          }
+          if (cand.bundler === "webpack") {
+            const sep = name.lastIndexOf("__");
+            if (sep > 0) {
+              const left = name.slice(0, sep);
+              if (left === kf || cand.mod && left === cand.mod + "_" + kf) {
+                name = kf;
+                break;
+              }
+            }
+          }
+        }
+        out.push(name);
+      }
+      return out.join(",");
+    };
+    const unhashGridAreasVal = (val, cand) => {
+      if (!cand)
+        return val;
+      const stripTok = (tok) => {
+        if (cand.bundler === "lightning" && cand.hashPrefix && tok.length > cand.hashPrefix.length + 1 && tok.slice(0, cand.hashPrefix.length + 1) === cand.hashPrefix + "_") {
+          return tok.slice(cand.hashPrefix.length + 1);
+        }
+        if (cand.bundler === "turbo" && cand.hashPrefix && tok.length > cand.hashPrefix.length + 2 && tok.slice(0, cand.hashPrefix.length + 2) === cand.hashPrefix + "__") {
+          return tok.slice(cand.hashPrefix.length + 2);
+        }
+        if (cand.bundler === "vite" && cand.hashPrefix) {
+          const vm = VITE_TOK_RE.exec(tok);
+          if (vm && vm[2] === cand.hashPrefix)
+            return vm[1];
+        }
+        if (cand.bundler === "webpack") {
+          const sep = tok.lastIndexOf("__");
+          if (sep > 0) {
+            const left = tok.slice(0, sep);
+            if (cand.mod && left.length > cand.mod.length + 1 && left.slice(0, cand.mod.length + 1) === cand.mod + "_")
+              return left.slice(cand.mod.length + 1);
+            return left;
+          }
+        }
+        return tok;
+      };
+      return val.replace(/"([^"]*)"|'([^']*)'/g, (_m, dq, sq) => {
+        const body = dq !== undefined ? dq : sq ?? "";
+        const parts = body.trim().split(/\s+/).filter(Boolean).map(stripTok);
+        return '"' + parts.join(" ") + '"';
+      });
+    };
+    const normCondAtom = (raw) => {
+      let s = raw.trim().toLowerCase().replace(/\s+/g, " ").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")").replace(/\s*:\s*/g, ": ").replace(/^all\s+and\s+/i, "");
+      s = s.replace(/\((width|height)\s*<=\s*([^()]+)\)/g, "(max-$1: $2)").replace(/\((width|height)\s*>=\s*([^()]+)\)/g, "(min-$1: $2)").replace(/\(([^()<>=\s]+)\s*<=\s*(width|height)\)/g, "(min-$2: $1)").replace(/\(([^()<>=\s]+)\s*>=\s*(width|height)\)/g, "(max-$2: $1)").replace(/\((width|height)\s*<\s*([^()]+)\)/g, "(max-$1: $2)").replace(/\((width|height)\s*>\s*([^()]+)\)/g, "(min-$1: $2)").replace(/(\d+)\.0+([a-z%]+)/g, "$1$2");
+      return s;
+    };
+    const ruleCondOf = (r) => {
+      if (r.type === 4) {
+        const mt = r.media && typeof r.media.mediaText === "string" ? String(r.media.mediaText) : typeof r.conditionText === "string" ? r.conditionText : "";
+        const n = normCondAtom(mt);
+        return n ? "@media " + n : "@media";
+      }
+      if (r.type === 12) {
+        const ct = typeof r.conditionText === "string" ? normCondAtom(r.conditionText) : "";
+        return ct ? "@supports " + ct : "@supports";
+      }
+      if (typeof r.conditionText === "string" && r.selectorText === undefined && r.type !== 1) {
+        const ct = normCondAtom(r.conditionText);
+        const kind = typeof r.cssText === "string" && /^@container\b/i.test(r.cssText) ? "@container" : "@cond";
+        return ct ? kind + " " + ct : kind;
+      }
+      return "";
+    };
+    const extractCssomStyleDecls = (style, entry, cand) => {
+      const out = mkDict();
+      const len = typeof style.length === "number" ? style.length : 0;
+      let hasEmptyLonghand = false;
+      for (let i = 0;i < len; i++) {
+        const prop = style[i];
+        if (typeof prop !== "string" || !prop)
+          continue;
+        let val = "";
+        let prio = "";
+        try {
+          val = typeof style.getPropertyValue === "function" ? style.getPropertyValue(prop) : "";
+        } catch {
+          val = "";
+        }
+        try {
+          prio = typeof style.getPropertyPriority === "function" ? style.getPropertyPriority(prop) : "";
+        } catch {
+          prio = "";
+        }
+        if (!val || !val.trim()) {
+          hasEmptyLonghand = true;
+          continue;
+        }
+        const p = prop.toLowerCase();
+        if (p === "animation-name")
+          val = unhashKeyframeVal(val, entry, cand);
+        else if (p === "grid-template-areas")
+          val = unhashGridAreasVal(val, cand);
+        const norm = normDeclVal(p, prio === "important" ? val + " !important" : val);
+        if (norm)
+          out[p] = norm;
+      }
+      if (hasEmptyLonghand && typeof style.cssText === "string" && style.cssText.indexOf("var(") >= 0) {
+        const parsed = parseDeclBody(style.cssText);
+        const keys = Object.keys(parsed);
+        for (let i = 0;i < keys.length; i++) {
+          const p = keys[i];
+          const v = parsed[p];
+          if (v.indexOf("var(") >= 0 && out[p] === undefined) {
+            out[p] = normDeclVal(p, v);
+          }
+        }
+      }
+      const sides = ["top", "right", "bottom", "left"];
+      for (let s = 0;s < sides.length; s++) {
+        const side = sides[s];
+        const bw = out["border-" + side + "-width"];
+        const bs = out["border-" + side + "-style"];
+        const imp = bs && bs.slice(-11) === " !important" || bw && bw.slice(-11) === " !important" ? " !important" : "";
+        const bwBase = bw ? bw.replace(/ !important$/, "") : "";
+        const bsBase = bs ? bs.replace(/ !important$/, "") : "";
+        if (bsBase === "none" || bwBase === "0" && (!bsBase || bsBase === "initial" || bsBase === "none")) {
+          out["border-" + side + "-width"] = "0" + imp;
+          out["border-" + side + "-style"] = "none" + imp;
+        }
+      }
+      const ow = out["outline-width"], os = out["outline-style"];
+      const oImp = os && os.slice(-11) === " !important" || ow && ow.slice(-11) === " !important" ? " !important" : "";
+      const owBase = ow ? ow.replace(/ !important$/, "") : "";
+      const osBase = os ? os.replace(/ !important$/, "") : "";
+      if (osBase === "none" || owBase === "0" && (!osBase || osBase === "initial" || osBase === "none")) {
+        out["outline-width"] = "0" + oImp;
+        out["outline-style"] = "none" + oImp;
+      }
+      const bgImg = out["background-image"], bgCol = out["background-color"];
+      const bgPx = out["background-position-x"], bgPy = out["background-position-y"];
+      if (bgImg !== undefined && bgCol !== undefined && bgPx !== undefined && bgPy !== undefined) {
+        const bgImp = bgImg.slice(-11) === " !important" ? " !important" : "";
+        const bi = bgImg.replace(/ !important$/, "");
+        const bc = bgCol.replace(/ !important$/, "");
+        const bx = bgPx.replace(/ !important$/, "");
+        const by = bgPy.replace(/ !important$/, "");
+        if ((bi === "none" || bi === "initial") && (bc === "initial" || bc === "rgba(0,0,0,0)") && (bx === "initial" || bx === "0" || bx === "0%") && (by === "initial" || by === "0" || by === "0%")) {
+          out["background-image"] = "none" + bgImp;
+          out["background-color"] = "initial" + bgImp;
+          out["background-position-x"] = "0" + bgImp;
+          out["background-position-y"] = "0" + bgImp;
+        }
+      }
+      return out;
+    };
+    const mergeDeclsIntoBucket = (buckets, key, decls) => {
+      const keys = Object.keys(decls);
+      if (keys.length === 0)
+        return;
+      let b = buckets[key];
+      if (!b) {
+        b = mkDict();
+        buckets[key] = b;
+      }
+      for (let i = 0;i < keys.length; i++)
+        b[keys[i]] = decls[keys[i]];
+    };
+    const buildCssomBucketsFromCss = (css, entry) => {
+      if (typeof css !== "string" || !css.trim())
+        return null;
+      const rules = parseDetachedSheet(css);
+      if (!rules || rules.length === 0)
+        return null;
+      const buckets = mkDict();
+      let hasBase = false;
+      const walk = (list, condKey, depth) => {
+        if (depth > MAX_DEPTH)
+          return;
+        for (let i = 0;i < list.length; i++) {
+          const r = list[i];
+          if (!r)
+            continue;
+          const rc = ruleCondOf(r);
+          const nextCond = rc ? condKey ? condKey + " && " + rc : rc : condKey;
+          if (typeof r.selectorText === "string" && r.style) {
+            const decls = extractCssomStyleDecls(r.style, entry, null);
+            if (Object.keys(decls).length > 0) {
+              const branches = splitTopBranches(r.selectorText);
+              for (let b = 0;b < branches.length; b++) {
+                const sk = selectorSkeleton(branches[b], null);
+                if (!sk)
+                  continue;
+                const k = sk + "|" + condKey;
+                mergeDeclsIntoBucket(buckets, k, decls);
+                if (!hasInteractivePseudo(sk))
+                  hasBase = true;
+              }
+            }
+          }
+          if (r.cssRules && r.cssRules.length > 0)
+            walk(r.cssRules, nextCond, depth + 1);
+        }
+      };
+      walk(rules, "", 0);
+      return Object.keys(buckets).length > 0 ? { buckets, hasBase } : null;
+    };
+    const cssomBucketsMatchBothWays = (expected, compiled) => {
+      const hKeys = Object.keys(expected);
+      const cKeys = Object.keys(compiled);
+      if (hKeys.length !== cKeys.length)
+        return false;
+      for (let i = 0;i < hKeys.length; i++) {
+        const k = hKeys[i];
+        const hDecls = expected[k];
+        const cDecls = compiled[k];
+        if (!cDecls)
+          return false;
+        const hProps = Object.keys(hDecls);
+        for (let p = 0;p < hProps.length; p++) {
+          const prop = hProps[p];
+          if (cDecls[prop] !== hDecls[prop])
+            return false;
+        }
+        const cProps = Object.keys(cDecls);
+        for (let p = 0;p < cProps.length; p++) {
+          const prop = cProps[p];
+          if (hDecls[prop] !== undefined)
+            continue;
+          const vm = VENDOR_PROP_RE.exec(prop);
+          if (vm && hDecls[vm[1]] !== undefined)
+            continue;
+          return false;
+        }
+      }
+      return true;
+    };
+    const headBucketsCache = mkDict();
+    const twinBucketsCache = mkDict();
+    const verifyCssomBothWays = (entry, cand, idx) => {
+      let headData = headBucketsCache[entry.path];
+      if (headData === undefined) {
+        headData = buildCssomBucketsFromCss(entry.headCss, entry);
+        headBucketsCache[entry.path] = headData;
+      }
+      if (!headData || !headData.hasBase)
+        return false;
+      const tokToLocal = mkDict();
+      const allCandToks = [];
+      const classes = entry.classes;
+      for (let i = 0;i < classes.length; i++) {
+        const local = classes[i];
+        const list = cand.map[local] || [];
+        for (let j = 0;j < list.length; j++) {
+          tokToLocal[list[j]] = local;
+          allCandToks.push(list[j]);
+        }
+      }
+      const seenBranches = [];
+      for (let i = 0;i < allCandToks.length; i++) {
+        const list = idx.branchesByTok[allCandToks[i]];
+        if (!list)
+          continue;
+        for (let b = 0;b < list.length; b++) {
+          if (seenBranches.indexOf(list[b]) < 0)
+            seenBranches.push(list[b]);
+        }
+      }
+      if (seenBranches.length === 0)
+        return false;
+      seenBranches.sort((a, b) => a.order - b.order);
+      const compBuckets = mkDict();
+      let compHasBase = false;
+      for (let b = 0;b < seenBranches.length; b++) {
+        const br = seenBranches[b];
+        if (!br.rule.style)
+          continue;
+        const decls = extractCssomStyleDecls(br.rule.style, entry, cand);
+        if (Object.keys(decls).length === 0)
+          continue;
+        const sk = selectorSkeleton(br.selector, tokToLocal);
+        if (!sk)
+          continue;
+        const k = sk + "|" + br.condKey;
+        mergeDeclsIntoBucket(compBuckets, k, decls);
+        if (!br.interactivePseudo)
+          compHasBase = true;
+      }
+      if (!compHasBase)
+        return false;
+      if (!cssomBucketsMatchBothWays(headData.buckets, compBuckets))
+        return false;
+      if (entry.twinHeadCss && entry.twinHeadCss.length > 0) {
+        let twinList = twinBucketsCache[entry.path];
+        if (twinList === undefined) {
+          twinList = [];
+          for (let t = 0;t < entry.twinHeadCss.length; t++) {
+            twinList.push(buildCssomBucketsFromCss(entry.twinHeadCss[t], entry));
+          }
+          twinBucketsCache[entry.path] = twinList;
+        }
+        for (let t = 0;t < twinList.length; t++) {
+          const tb = twinList[t];
+          if (!tb || !tb.hasBase)
+            return false;
+          if (cssomBucketsMatchBothWays(tb.buckets, compBuckets))
+            return false;
+        }
+      }
+      return true;
+    };
+    const readPropVal = (rb, prop) => {
+      if (rb.rule.style && typeof rb.rule.style.getPropertyValue === "function") {
+        try {
+          const v = rb.rule.style.getPropertyValue(prop);
+          if (typeof v === "string" && v.trim())
+            return v.trim();
+        } catch {}
+      }
+      const parsed = getParsedDecls(rb);
+      if (parsed[prop])
+        return parsed[prop];
+      if (prop === "margin-top" || prop === "margin-right" || prop === "margin-bottom" || prop === "margin-left") {
+        if (parsed.margin) {
+          const p = splitTopSpaces(parsed.margin);
+          const side = prop.slice(7);
+          if (p.length >= 1 && p.length <= 4) {
+            const t = p[0], r = p[1] ?? t, b = p[2] ?? t, l = p[3] ?? r;
+            return side === "top" ? t : side === "right" ? r : side === "bottom" ? b : l;
+          }
+        }
+      }
+      if (prop === "padding-top" || prop === "padding-right" || prop === "padding-bottom" || prop === "padding-left") {
+        if (parsed.padding) {
+          const p = splitTopSpaces(parsed.padding);
+          const side = prop.slice(8);
+          if (p.length >= 1 && p.length <= 4) {
+            const t = p[0], r = p[1] ?? t, b = p[2] ?? t, l = p[3] ?? r;
+            return side === "top" ? t : side === "right" ? r : side === "bottom" ? b : l;
+          }
+        }
+      }
+      if ((prop === "row-gap" || prop === "column-gap") && parsed.gap) {
+        const p = splitTopSpaces(parsed.gap);
+        if (p.length === 1)
+          return p[0];
+        if (p.length === 2)
+          return prop === "row-gap" ? p[0] : p[1];
+      }
+      if ((prop === "border-top" || prop === "border-right" || prop === "border-bottom" || prop === "border-left") && parsed.border) {
+        return parsed.border;
+      }
+      return "";
+    };
+    const tokenBagEqual = (a, b) => {
+      const ta = splitTopSpaces(a).sort();
+      const tb = splitTopSpaces(b).sort();
+      if (ta.length !== tb.length)
+        return false;
+      for (let i = 0;i < ta.length; i++)
+        if (ta[i] !== tb[i])
+          return false;
+      return true;
+    };
+    const ruleMatchesDecl = (rb, prop, expected) => {
+      if (expected === "*")
+        return false;
+      const direct = readPropVal(rb, prop);
+      if (direct) {
+        const nd = normDeclVal(prop, direct);
+        if (nd === expected)
+          return true;
+        if ((prop === "border" || prop === "border-top" || prop === "border-right" || prop === "border-bottom" || prop === "border-left" || prop === "outline") && tokenBagEqual(nd, expected)) {
+          return true;
+        }
+      }
+      if (prop === "background" && expected.indexOf(" ") < 0) {
+        const bgc = readPropVal(rb, "background-color");
+        if (bgc && normDeclVal("background-color", bgc) === expected)
+          return true;
+      }
+      if (prop === "background-color") {
+        const bg = readPropVal(rb, "background");
+        if (bg && bg.indexOf(" ") < 0 && normDeclVal("background-color", bg) === expected)
+          return true;
+      }
+      if (prop === "gap") {
+        const rg = readPropVal(rb, "row-gap"), cg = readPropVal(rb, "column-gap");
+        if (rg && cg && normDeclVal("gap", rg + " " + cg) === expected)
+          return true;
+      }
+      if (prop === "margin" || prop === "padding" || prop === "inset") {
+        const t = readPropVal(rb, prop + "-top"), r = readPropVal(rb, prop + "-right");
+        const b = readPropVal(rb, prop + "-bottom"), l = readPropVal(rb, prop + "-left");
+        if (t && r && b && l && normDeclVal(prop, t + " " + r + " " + b + " " + l) === expected)
+          return true;
+      }
+      if (prop === "border-radius") {
+        const tl = readPropVal(rb, "border-top-left-radius"), tr = readPropVal(rb, "border-top-right-radius");
+        const br = readPropVal(rb, "border-bottom-right-radius"), bl = readPropVal(rb, "border-bottom-left-radius");
+        if (tl && tr && br && bl && normDeclVal("border-radius", tl + " " + tr + " " + br + " " + bl) === expected)
+          return true;
+      }
+      if (prop === "border" || prop === "border-top" || prop === "border-right" || prop === "border-bottom" || prop === "border-left" || prop === "outline") {
+        const w = readPropVal(rb, prop + "-width"), s = readPropVal(rb, prop + "-style"), c = readPropVal(rb, prop + "-color");
+        if (w || s || c) {
+          if (expected === "none" && (s === "none" || normDeclVal("border-width", w) === "0"))
+            return true;
+          const parts = [];
+          if (w)
+            parts.push(w);
+          if (s)
+            parts.push(s);
+          if (c)
+            parts.push(c);
+          if (tokenBagEqual(normDeclVal(prop, parts.join(" ")), expected))
+            return true;
+        }
+      }
+      if (prop === "text-decoration" && expected === "none") {
+        const tdl = readPropVal(rb, "text-decoration-line");
+        if (tdl && normDeclVal("text-decoration-line", tdl) === "none")
+          return true;
+      }
+      if (prop === "list-style" && expected === "none") {
+        const lst = readPropVal(rb, "list-style-type");
+        if (lst && normDeclVal("list-style-type", lst) === "none")
+          return true;
+      }
+      if (prop === "flex") {
+        const fg = readPropVal(rb, "flex-grow"), fs = readPropVal(rb, "flex-shrink"), fb = readPropVal(rb, "flex-basis");
+        if (fg && fs && fb && normDeclVal("flex", fg + " " + fs + " " + fb) === expected)
+          return true;
+      }
+      if (prop === "overflow") {
+        const ox = readPropVal(rb, "overflow-x"), oy = readPropVal(rb, "overflow-y");
+        if (ox && oy && normDeclVal("overflow", ox + " " + oy) === expected)
+          return true;
+      }
+      return false;
+    };
+    const propCoveredBySpec = (compProp, specProps) => {
+      if (specProps[compProp])
+        return true;
+      const vm = VENDOR_PROP_RE.exec(compProp);
+      if (vm && specProps[vm[1]])
+        return true;
+      if (compProp.indexOf("margin-") === 0 && specProps.margin)
+        return true;
+      if (compProp.indexOf("padding-") === 0 && specProps.padding)
+        return true;
+      if (compProp.indexOf("border-") === 0 && (specProps.border || specProps["border-radius"]))
+        return true;
+      if (compProp.indexOf("outline-") === 0 && specProps.outline)
+        return true;
+      if (compProp.indexOf("background-") === 0 && specProps.background)
+        return true;
+      if (compProp.indexOf("flex-") === 0 && specProps.flex)
+        return true;
+      if (compProp.indexOf("overflow-") === 0 && specProps.overflow)
+        return true;
+      if ((compProp === "row-gap" || compProp === "column-gap") && specProps.gap)
+        return true;
+      if (compProp === "text-decoration-line" && specProps["text-decoration"])
+        return true;
+      if (compProp === "list-style-type" && specProps["list-style"])
+        return true;
+      if ((compProp === "top" || compProp === "right" || compProp === "bottom" || compProp === "left") && specProps.inset)
+        return true;
+      return false;
+    };
+    const verifyCandidateDeclsFallback = (rules, map, idx) => {
+      let anyBaseSpecMatched = false;
+      const matchedBranches = [];
+      for (let r = 0;r < rules.length; r++) {
+        const spec = rules[r];
+        if (spec.classes.length === 0 || spec.decls.length === 0)
+          return false;
+        const firstToks = map[spec.classes[0]];
+        if (!firstToks || firstToks.length === 0)
+          return false;
+        const pool = [];
+        for (let t = 0;t < firstToks.length; t++) {
+          const list = idx.branchesByTok[firstToks[t]];
+          if (list) {
+            for (let b = 0;b < list.length; b++)
+              if (pool.indexOf(list[b]) < 0)
+                pool.push(list[b]);
+          }
+        }
+        if (pool.length === 0)
+          return false;
+        const specProps = mkDict();
+        for (let d = 0;d < spec.decls.length; d++)
+          specProps[spec.decls[d][0]] = true;
+        let ruleOk = false;
+        for (let b = 0;b < pool.length; b++) {
+          const br = pool[b];
+          if (Boolean(spec.interactivePseudo) !== br.interactivePseudo)
+            continue;
+          let classesOk = true;
+          for (let c = 1;c < spec.classes.length; c++) {
+            const cToks = map[spec.classes[c]];
+            if (!cToks || cToks.length === 0) {
+              classesOk = false;
+              break;
+            }
+            let anyTok = false;
+            for (let t = 0;t < cToks.length; t++)
+              if (br.toks[cToks[t]]) {
+                anyTok = true;
+                break;
+              }
+            if (!anyTok) {
+              classesOk = false;
+              break;
+            }
+          }
+          if (!classesOk)
+            continue;
+          let declsOk = true;
+          for (let d = 0;d < spec.decls.length; d++) {
+            const pair = spec.decls[d];
+            if (!ruleMatchesDecl(br, pair[0], pair[1])) {
+              declsOk = false;
+              break;
+            }
+          }
+          if (!declsOk)
+            continue;
+          const parsed = getParsedDecls(br);
+          const cProps = Object.keys(parsed);
+          let noExtra = true;
+          for (let p = 0;p < cProps.length; p++) {
+            if (!propCoveredBySpec(cProps[p], specProps)) {
+              noExtra = false;
+              break;
+            }
+          }
+          if (!noExtra)
+            continue;
+          ruleOk = true;
+          if (!spec.interactivePseudo)
+            anyBaseSpecMatched = true;
+          if (matchedBranches.indexOf(br) < 0)
+            matchedBranches.push(br);
+          break;
+        }
+        if (!ruleOk)
+          return false;
+      }
+      if (!anyBaseSpecMatched)
+        return false;
+      const mapKeys = Object.keys(map);
+      for (let i = 0;i < mapKeys.length; i++) {
+        const toks = map[mapKeys[i]];
+        for (let t = 0;t < toks.length; t++) {
+          const list = idx.branchesByTok[toks[t]];
+          if (!list)
+            continue;
+          for (let b = 0;b < list.length; b++) {
+            if (matchedBranches.indexOf(list[b]) < 0)
+              return false;
+          }
+        }
+      }
+      return true;
+    };
+    let sheetIndex = null;
+    const getSheetIndex = () => {
+      if (sheetIndex)
+        return sheetIndex;
+      const idx = {
+        readableRules: 0,
+        incomplete: false,
+        allToks: mkDict(),
+        allTokList: [],
+        vite: mkDict(),
+        turbo: mkDict(),
+        webpackSheets: [],
+        webpackAll: mkDict(),
+        branchesByTok: mkDict()
+      };
+      if (!doc || doc.incomplete) {
+        idx.incomplete = true;
+        sheetIndex = idx;
+        return idx;
+      }
+      if (typeof doc.querySelectorAll === "function") {
+        try {
+          const links = doc.querySelectorAll('link[rel~="stylesheet"]');
+          for (let i = 0;i < links.length; i++) {
+            const lnk = links[i];
+            if (lnk && !lnk.disabled && !lnk.sheet) {
+              idx.incomplete = true;
+              sheetIndex = idx;
+              return idx;
+            }
+          }
+        } catch {
+          idx.incomplete = true;
+          sheetIndex = idx;
+          return idx;
+        }
+      }
+      const visitedSheets = [];
+      let branchOrder = 0;
+      let extraCount = 0;
+      let extraBytes = 0;
+      const tryExtraSheet = (href) => {
+        if (!href || !extraSheets || extraCount >= MAX_EXTRA_COUNT)
+          return null;
+        const css = extraSheets[href];
+        if (typeof css !== "string" || css.length === 0 || css.length > MAX_EXTRA_ONE)
+          return null;
+        if (extraBytes + css.length > MAX_EXTRA_TOTAL)
+          return null;
+        extraCount++;
+        extraBytes += css.length;
+        return parseDetachedSheet(css);
+      };
+      const recordBranchTok = (tok, branch) => {
+        let list = idx.branchesByTok[tok];
+        if (!list) {
+          list = [];
+          idx.branchesByTok[tok] = list;
+        }
+        list.push(branch);
+      };
+      const walkRules = (rules, depth, sheetWp, condKey, parentSel) => {
+        if (idx.incomplete)
+          return;
+        if (depth > MAX_DEPTH) {
+          idx.incomplete = true;
+          return;
+        }
+        for (let r = 0;r < rules.length; r++) {
+          if (idx.incomplete)
+            return;
+          if (idx.readableRules >= MAX_RULES) {
+            idx.incomplete = true;
+            return;
+          }
+          const rule = rules[r];
+          if (!rule)
+            continue;
+          idx.readableRules++;
+          if (typeof rule.href === "string" || rule.type === 3) {
+            if (!rule.styleSheet) {
+              idx.incomplete = true;
+              return;
+            }
+            if (visitedSheets.indexOf(rule.styleSheet) < 0) {
+              visitedSheets.push(rule.styleSheet);
+              let impRules;
+              try {
+                impRules = rule.styleSheet.cssRules;
+              } catch {
+                const impHref = typeof rule.styleSheet.href === "string" ? rule.styleSheet.href : typeof rule.href === "string" ? rule.href : "";
+                const parsed = tryExtraSheet(impHref);
+                if (parsed)
+                  walkRules(parsed, depth + 1, sheetWp, condKey, "");
+                continue;
+              }
+              if (!impRules) {
+                idx.incomplete = true;
+                return;
+              }
+              walkRules(impRules, depth + 1, sheetWp, condKey, "");
+            }
+            continue;
+          }
+          const rawSel = typeof rule.selectorText === "string" ? rule.selectorText : "";
+          const effectiveSel = rawSel ? parentSel ? combineNestedSelector(parentSel, rawSel) : rawSel : "";
+          if (effectiveSel && effectiveSel.indexOf(".") >= 0 && ruleHasRealDecl(rule)) {
+            const branches = splitTopBranches(effectiveSel);
+            for (let b = 0;b < branches.length; b++) {
+              const branchSel = branches[b];
+              const toks = classTokensOfSelector(branchSel);
+              if (toks.length === 0)
+                continue;
+              const branchToks = mkDict();
+              const uniqToks = [];
+              for (let t = 0;t < toks.length; t++) {
+                const tok = toks[t];
+                branchToks[tok] = true;
+                if (!idx.allToks[tok]) {
+                  idx.allToks[tok] = true;
+                  idx.allTokList.push(tok);
+                }
+                if (uniqToks.indexOf(tok) < 0)
+                  uniqToks.push(tok);
+                if (tok.indexOf("_") < 0)
+                  continue;
+                if (tok.indexOf("-module__") >= 0) {
+                  const tm = TURBO_TOK_RE.exec(tok);
+                  if (tm) {
+                    const stem = tm[1], prefix = stem + "-module__" + tm[2], local = tm[3];
+                    let tb = idx.turbo[prefix];
+                    if (!tb) {
+                      tb = { stem, locals: mkDict() };
+                      idx.turbo[prefix] = tb;
+                    }
+                    tb.locals[local] = tok;
+                  }
+                } else {
+                  const vm = VITE_TOK_RE.exec(tok);
+                  if (vm) {
+                    const local = vm[1], hash = vm[2];
+                    let vb = idx.vite[hash];
+                    if (!vb) {
+                      vb = mkDict();
+                      idx.vite[hash] = vb;
+                    }
+                    let list = vb[local];
+                    if (!list) {
+                      list = [];
+                      vb[local] = list;
+                    }
+                    if (list.indexOf(tok) < 0)
+                      list.push(tok);
+                  } else if (tok.indexOf("__") > 0) {
+                    sheetWp[tok] = true;
+                    idx.webpackAll[tok] = true;
+                  }
+                }
+              }
+              const branch = {
+                toks: branchToks,
+                selector: branchSel,
+                condKey,
+                interactivePseudo: hasInteractivePseudo(branchSel),
+                order: branchOrder++,
+                rule
+              };
+              for (let k = 0;k < uniqToks.length; k++)
+                recordBranchTok(uniqToks[k], branch);
+            }
+          }
+          if (rule.cssRules && rule.cssRules.length > 0) {
+            const rc = ruleCondOf(rule);
+            const nextCond = rc ? condKey ? condKey + " && " + rc : rc : condKey;
+            walkRules(rule.cssRules, depth + 1, sheetWp, nextCond, effectiveSel || parentSel);
+          }
+        }
+      };
+      const walkSheetList = (list) => {
+        if (!list || list.length === 0 || idx.incomplete)
+          return;
+        for (let s = 0;s < list.length; s++) {
+          if (idx.incomplete)
+            return;
+          const sheet = list[s];
+          if (!sheet || sheet.disabled)
+            continue;
+          if (idx.readableRules >= MAX_RULES) {
+            idx.incomplete = true;
+            return;
+          }
+          if (visitedSheets.indexOf(sheet) >= 0)
+            continue;
+          visitedSheets.push(sheet);
+          let rules;
+          try {
+            rules = sheet.cssRules;
+          } catch {
+            const href = typeof sheet.href === "string" ? sheet.href : "";
+            const parsed = tryExtraSheet(href);
+            if (parsed && parsed.length > 0) {
+              const sheetWp = mkDict();
+              walkRules(parsed, 0, sheetWp, "", "");
+              if (Object.keys(sheetWp).length > 0)
+                idx.webpackSheets.push(sheetWp);
+            }
+            continue;
+          }
+          if (!rules) {
+            idx.incomplete = true;
+            return;
+          }
+          if (rules.length === 0)
+            continue;
+          const sheetWp = mkDict();
+          walkRules(rules, 0, sheetWp, "", "");
+          if (Object.keys(sheetWp).length > 0)
+            idx.webpackSheets.push(sheetWp);
+        }
+      };
+      walkSheetList(doc.styleSheets);
+      walkSheetList(doc.adoptedStyleSheets);
+      sheetIndex = idx;
+      return idx;
+    };
+    const exactSetMatch = (bucket, classes) => {
+      const keys = Object.keys(bucket);
+      if (keys.length !== classes.length)
+        return false;
+      for (let i = 0;i < classes.length; i++)
+        if (bucket[classes[i]] === undefined)
+          return false;
+      return true;
+    };
+    const canonicalMapKey = (map, classes) => {
+      const parts = [];
+      for (let i = 0;i < classes.length; i++) {
+        const c = classes[i];
+        const list = (map[c] || []).slice().sort();
+        parts.push(c + "=" + list.join(","));
+      }
+      return parts.join(`
+`);
+    };
+    const candidateHasBaseRule = (map, classes, idx) => {
+      for (let i = 0;i < classes.length; i++) {
+        const toks = map[classes[i]] || [];
+        for (let t = 0;t < toks.length; t++) {
+          const list = idx.branchesByTok[toks[t]];
+          if (!list)
+            continue;
+          for (let b = 0;b < list.length; b++) {
+            if (!list[b].interactivePseudo)
+              return true;
+          }
+        }
+      }
+      return false;
+    };
+    const findLightningCandidates = (classes, idx) => {
+      const out = [];
+      let anchor = classes[0];
+      for (let i = 1;i < classes.length; i++) {
+        if (classes[i].length > anchor.length)
+          anchor = classes[i];
+      }
+      const suf = "_" + anchor;
+      const classSet = mkDict();
+      for (let i = 0;i < classes.length; i++)
+        classSet[classes[i]] = true;
+      const triedHash = mkDict();
+      for (let i = 0;i < idx.allTokList.length; i++) {
+        const tok = idx.allTokList[i];
+        if (tok.length <= suf.length || tok.slice(-suf.length) !== suf)
+          continue;
+        if (tok.indexOf("-module__") >= 0 || VITE_TOK_RE.test(tok))
+          continue;
+        const rawHash = tok.slice(0, tok.length - suf.length);
+        if (triedHash[rawHash] || !isLightHash(rawHash))
+          continue;
+        triedHash[rawHash] = true;
+        const prefix = rawHash + "_";
+        let allPresent = true;
+        for (let j = 0;j < classes.length; j++) {
+          if (!idx.allToks[prefix + classes[j]]) {
+            allPresent = false;
+            break;
+          }
+        }
+        if (!allPresent)
+          continue;
+        let extraFound = false;
+        for (let k = 0;k < idx.allTokList.length; k++) {
+          const other = idx.allTokList[k];
+          if (other.length <= prefix.length || other.slice(0, prefix.length) !== prefix)
+            continue;
+          const rest = other.slice(prefix.length);
+          if (classSet[rest])
+            continue;
+          if (LOCAL_IDENT_RE.test(rest)) {
+            extraFound = true;
+            break;
+          }
+        }
+        if (extraFound)
+          continue;
+        const map = mkDict();
+        for (let j = 0;j < classes.length; j++)
+          map[classes[j]] = [prefix + classes[j]];
+        out.push({ map, bundler: "lightning", hashPrefix: rawHash });
+      }
+      return out;
+    };
+    const matchWebpackPool = (pool, classes, mode, mod) => {
+      const byLocal = mkDict();
+      const toks = Object.keys(pool);
+      for (let i = 0;i < toks.length; i++) {
+        const tok = toks[i];
+        const sep = tok.lastIndexOf("__");
+        if (sep <= 0)
+          continue;
+        const left = tok.slice(0, sep);
+        const wHash = tok.slice(sep + 2);
+        if (!/^[A-Za-z0-9_-]{1,16}$/.test(wHash))
+          continue;
+        let local = "";
+        if (mode === "named") {
+          if (!mod || left.length <= mod.length + 1 || left.slice(0, mod.length + 1) !== mod + "_")
+            continue;
+          local = left.slice(mod.length + 1);
+        } else {
+          if (classes.length === 1 && /^[a-z-]+$/.test(wHash))
+            continue;
+          local = left;
+        }
+        if (!LOCAL_IDENT_RE.test(local))
+          continue;
+        let list = byLocal[local];
+        if (!list) {
+          list = [];
+          byLocal[local] = list;
+        }
+        if (list.indexOf(tok) < 0)
+          list.push(tok);
+      }
+      if (!exactSetMatch(byLocal, classes))
+        return null;
+      for (let i = 0;i < classes.length; i++)
+        if (byLocal[classes[i]].length !== 1)
+          return null;
+      return byLocal;
+    };
+    const cssomAvailable = hasBrowserCssom();
+    const entryCache = mkDict();
+    const resolveEntry = (entry) => {
+      const cached = entryCache[entry.path];
+      if (cached !== undefined)
+        return cached;
+      const classes = entry.classes;
+      if (!classes || classes.length === 0) {
+        entryCache[entry.path] = null;
+        return null;
+      }
+      if (entry.repoUnique === "indistinguishable" || entry.hasBaseDecl === false) {
+        entryCache[entry.path] = null;
+        return null;
+      }
+      const idx = getSheetIndex();
+      if (idx.incomplete || idx.readableRules === 0) {
+        entryCache[entry.path] = null;
+        return null;
+      }
+      const candidates = [];
+      const seenKeys = mkDict();
+      const addCandidate = (cand) => {
+        if (!candidateHasBaseRule(cand.map, classes, idx))
+          return;
+        const hasPlainCss = typeof entry.headCss === "string" && entry.headCss.length > 0;
+        const requireDeclsForPlainCss = hasPlainCss && (cand.bundler === "webpack" || classes.length <= 2);
+        const skipDecls = entry.repoUnique === "unique" && !requireDeclsForPlainCss;
+        if (!skipDecls) {
+          if (entry.headCss === null)
+            return;
+          const hasTwins = Boolean(entry.twinHeadCss && entry.twinHeadCss.length > 0);
+          let declOk = false;
+          if (cssomAvailable && hasPlainCss) {
+            declOk = verifyCssomBothWays(entry, cand, idx);
+          } else if (!hasTwins && entry.rules && entry.rules.length > 0) {
+            declOk = verifyCandidateDeclsFallback(entry.rules, cand.map, idx);
+          }
+          if (!declOk)
+            return;
+        }
+        const k = canonicalMapKey(cand.map, classes);
+        if (!seenKeys[k]) {
+          seenKeys[k] = true;
+          candidates.push(cand.map);
+        }
+      };
+      const lightCands = findLightningCandidates(classes, idx);
+      for (let i = 0;i < lightCands.length; i++)
+        addCandidate(lightCands[i]);
+      const viteHashes = Object.keys(idx.vite);
+      for (let i = 0;i < viteHashes.length; i++) {
+        const h = viteHashes[i];
+        const vb = idx.vite[h];
+        if (exactSetMatch(vb, classes)) {
+          const map = mkDict();
+          for (let j = 0;j < classes.length; j++)
+            map[classes[j]] = vb[classes[j]].slice();
+          addCandidate({ map, bundler: "vite", hashPrefix: h });
+        }
+      }
+      const turboPrefixes = Object.keys(idx.turbo);
+      for (let i = 0;i < turboPrefixes.length; i++) {
+        const prefix = turboPrefixes[i];
+        const tb = idx.turbo[prefix];
+        let modOk = false;
+        for (let m = 0;m < entry.mods.length; m++) {
+          const mod = entry.mods[m];
+          if (tb.stem === mod || tb.stem.length > mod.length && tb.stem.slice(-(mod.length + 1)) === "-" + mod) {
+            modOk = true;
+            break;
+          }
+        }
+        if (modOk && exactSetMatch(tb.locals, classes)) {
+          const map = mkDict();
+          for (let j = 0;j < classes.length; j++)
+            map[classes[j]] = [tb.locals[classes[j]]];
+          addCandidate({ map, bundler: "turbo", hashPrefix: prefix });
+        }
+      }
+      for (let m = 0;m < entry.mods.length; m++) {
+        const mod = entry.mods[m];
+        let anySheet = false;
+        for (let s = 0;s < idx.webpackSheets.length; s++) {
+          const hit = matchWebpackPool(idx.webpackSheets[s], classes, "named", mod);
+          if (hit) {
+            anySheet = true;
+            addCandidate({ map: hit, bundler: "webpack", mod });
+          }
+        }
+        if (!anySheet) {
+          const hit = matchWebpackPool(idx.webpackAll, classes, "named", mod);
+          if (hit)
+            addCandidate({ map: hit, bundler: "webpack", mod });
+        }
+      }
+      let anyBareSheet = false;
+      for (let s = 0;s < idx.webpackSheets.length; s++) {
+        const hit = matchWebpackPool(idx.webpackSheets[s], classes, "bare");
+        if (hit) {
+          anyBareSheet = true;
+          addCandidate({ map: hit, bundler: "webpack" });
+        }
+      }
+      if (!anyBareSheet) {
+        const hit = matchWebpackPool(idx.webpackAll, classes, "bare");
+        if (hit)
+          addCandidate({ map: hit, bundler: "webpack" });
+      }
+      const winner = candidates.length === 1 ? candidates[0] : null;
+      entryCache[entry.path] = winner;
+      return winner;
+    };
+    const markerToEntries = mkDict();
+    const allHeads = [];
+    if (Array.isArray(heads)) {
+      for (let i = 0;i < heads.length; i++) {
+        const h = heads[i];
+        if (!h || !h.path)
+          continue;
+        allHeads.push(h);
+        if (Array.isArray(h.markers)) {
+          for (let j = 0;j < h.markers.length; j++) {
+            const mk = h.markers[j];
+            let list = markerToEntries[mk];
+            if (!list) {
+              list = [];
+              markerToEntries[mk] = list;
+            }
+            if (list.indexOf(h) < 0)
+              list.push(h);
+          }
+        }
+      }
+    }
+    const parseGroups = (sel) => {
+      const out = [];
+      if (sel.indexOf(":is(.") < 0)
+        return out;
+      IS_GROUP_RE.lastIndex = 0;
+      let m;
+      while ((m = IS_GROUP_RE.exec(sel)) !== null) {
+        const name = m[1];
+        const full = m[0];
+        const modSuffix = "_" + name + '__"]';
+        const mods = [];
+        const parts = full.slice(4, -1).split(",");
+        for (let p = 0;p < parts.length; p++) {
+          const a = parts[p];
+          if (a.indexOf('[class^="') === 0 && a.slice(-modSuffix.length) === modSuffix) {
+            mods.push(a.slice(9, -modSuffix.length));
+          }
+        }
+        out.push({ index: m.index, len: full.length, name, mods });
+      }
+      return out;
+    };
+    const hasModuleGroup = (sel) => parseGroups(sel).length > 0;
+    const entriesFor = (sel, groups, marker) => {
+      if (marker && markerToEntries[marker])
+        return markerToEntries[marker];
+      if (markerToEntries["&" + sel])
+        return markerToEntries["&" + sel];
+      if (marker)
+        return [];
+      const matched = [];
+      for (let i = 0;i < allHeads.length; i++) {
+        const h = allHeads[i];
+        let ok = true;
+        for (let g = 0;g < groups.length; g++) {
+          const grp = groups[g];
+          if (grp.mods.length > 0) {
+            let anyMod = false;
+            for (let k = 0;k < grp.mods.length; k++)
+              if (h.mods.indexOf(grp.mods[k]) >= 0) {
+                anyMod = true;
+                break;
+              }
+            if (!anyMod) {
+              ok = false;
+              break;
+            }
+          }
+          if (h.classes && h.classes.indexOf(grp.name) < 0) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok)
+          matched.push(h);
+      }
+      return matched;
+    };
+    const expandForEntry = (sel, groups, map) => {
+      const perGroup = [];
+      for (let g = 0;g < groups.length; g++) {
+        const toks = map[groups[g].name];
+        if (!toks || toks.length === 0)
+          return null;
+        const alts = [];
+        for (let t = 0;t < toks.length; t++)
+          alts.push(cssIdent(toks[t]));
+        perGroup.push(alts);
+      }
+      let combos = [[]];
+      for (let g = 0;g < perGroup.length; g++) {
+        const alts = perGroup[g];
+        const next = [];
+        for (let c = 0;c < combos.length && next.length < MAX_COMBOS; c++) {
+          for (let a = 0;a < alts.length && next.length < MAX_COMBOS; a++) {
+            next.push(combos[c].concat([alts[a]]));
+          }
+        }
+        combos = next;
+      }
+      const out = [];
+      for (let c = 0;c < combos.length; c++) {
+        const choice = combos[c];
+        let built = "";
+        let cursor = 0;
+        for (let g = 0;g < groups.length; g++) {
+          const grp = groups[g];
+          built += sel.slice(cursor, grp.index) + choice[g];
+          cursor = grp.index + grp.len;
+        }
+        built += sel.slice(cursor);
+        if (out.indexOf(built) < 0)
+          out.push(built);
+      }
+      return out;
+    };
+    const resolveSelector = (sel, marker) => {
+      const groups = parseGroups(sel);
+      if (groups.length === 0)
+        return [sel];
+      const entries = entriesFor(sel, groups, marker);
+      if (entries.length !== 1)
+        return null;
+      const map = resolveEntry(entries[0]);
+      if (!map)
+        return null;
+      const expanded = expandForEntry(sel, groups, map);
+      return expanded && expanded.length > 0 ? expanded : null;
+    };
+    const resolveCombined = (sel, marker) => {
+      const list = resolveSelector(sel, marker);
+      return list && list.length > 0 ? list.join(", ") : null;
+    };
+    const normSel = (s) => s.replace(/\.\\(3[0-9])[ \t\n]?([A-Za-z0-9_-]*)/g, (_m, hex, rest) => '[class~="' + String.fromCodePoint(parseInt(hex, 16)) + rest + '"]').replace(/'/g, '"').replace(/\s+/g, " ").trim();
+    const matchesScope = (compiledSel, rawScope, marker) => {
+      const verified = resolveSelector(rawScope, marker);
+      if (!verified || verified.length === 0)
+        return false;
+      const normVerified = [];
+      for (let i = 0;i < verified.length; i++)
+        normVerified.push(normSel(verified[i]));
+      const ns = normSel(compiledSel);
+      if (normVerified.indexOf(ns) >= 0)
+        return true;
+      if (ns.indexOf(",") >= 0) {
+        const branches = splitTopBranches(ns);
+        for (let b = 0;b < branches.length; b++)
+          if (normVerified.indexOf(normSel(branches[b])) >= 0)
+            return true;
+      }
+      return false;
+    };
+    return { hasModuleGroup, resolveSelector, resolveCombined, matchesScope };
+  }
+  const modResolver = createCssModulePageResolver(doc, cssModuleHeads, extraSheets);
   const resolveVarElements = createCssVarPageResolver(doc, g, {
     maxPerRule: 200,
     maxMatched: Math.max(perMarker * 4, 64),
+    modResolver,
     acceptOwner: inView ? (el) => {
       const raw = el.getBoundingClientRect();
       if (raw.width <= 0 || raw.height <= 0 || shutAbove(el))
@@ -5156,44 +7019,8 @@ function locateChange(markers, perMarker, reveal = false, inView = false, observ
         const selector = m.charAt(0) === "&" ? m.slice(1) : m.charAt(0) === "=" ? m.slice(1).split(" ").map(function(c) {
           return "." + g.CSS.escape(c);
         }).join("") : m.charAt(0) === "." ? "." + g.CSS.escape(m.slice(1)) : "#" + g.CSS.escape(m.slice(1));
-        let found = doc.querySelectorAll(selector);
-        if (found.length === 0 && m.charAt(0) === "&" && selector.indexOf(":is(.") >= 0) {
-          let anyHashed = false;
-          const hashedSel = selector.replace(/:is\(\.(-?[A-Za-z_][A-Za-z0-9_-]*)(?:,\[class[\^*]="[^"]+"\])+\)/g, function(full, name) {
-            const modSuffix = "_" + name + '__"]';
-            const mods = full.slice(4, -1).split(",").filter(function(a) {
-              return a.indexOf('[class^="') === 0 && a.slice(-modSuffix.length) === modSuffix;
-            }).map(function(a) {
-              return a.slice(9, -modSuffix.length);
-            });
-            const filePrefix = mods.length > 0 ? "(?:[A-Za-z0-9_-]+-)?(?:" + mods.join("|") + ")" : "[A-Za-z0-9_-]+";
-            const cands = doc.querySelectorAll('[class^="_' + name + '_"],[class*=" _' + name + '_"],[class*="-module__"][class*="__' + name + '"]');
-            const viteRe = new RegExp("^_" + name + "_[A-Za-z0-9-]{3,10}_\\d+$");
-            const turboRe = new RegExp("^" + filePrefix + "-module__(?:[A-Za-z0-9-]|_(?!_[A-Za-z0-9-])){3,16}__" + name + "$");
-            const seen = {};
-            const tokens = [];
-            for (let j = 0;j < cands.length && tokens.length < 16; j++) {
-              const cls = cands[j].getAttribute ? cands[j].getAttribute("class") || "" : "";
-              const parts = cls.split(/\s+/);
-              for (let k = 0;k < parts.length; k++) {
-                const tok = parts[k];
-                if ((viteRe.test(tok) || turboRe.test(tok)) && !seen[tok]) {
-                  seen[tok] = true;
-                  tokens.push(tok);
-                }
-              }
-            }
-            if (tokens.length === 0)
-              return full;
-            anyHashed = true;
-            const asSel = function(t) {
-              return /^\d/.test(t) ? '[class~="' + t + '"]' : "." + g.CSS.escape(t);
-            };
-            return tokens.length === 1 ? asSel(tokens[0]) : ":is(" + tokens.map(asSel).join(",") + ")";
-          });
-          if (anyHashed)
-            found = doc.querySelectorAll(hashedSel);
-        }
+        const effectiveSel = m.charAt(0) === "&" && modResolver.hasModuleGroup(selector) ? modResolver.resolveCombined(selector, m) : selector;
+        const found = effectiveSel ? doc.querySelectorAll(effectiveSel) : [];
         let visibleHits = 0;
         let hiddenHits = 0;
         for (let i = 0;i < found.length && visibleHits < perMarker && i < 2000; i++) {
@@ -6391,7 +8218,14 @@ function readPageInView(cap, budgetMs) {
   };
   const groups = new Map;
   const sizes = new Set, colours = new Set, blocks = new Set;
-  let words = 0;
+  let words = 0, uncoveredWords = 0;
+  const onTop = (el, rect) => {
+    if (typeof doc.elementFromPoint !== "function")
+      return false;
+    const x = Math.min(W - 1, Math.max(0, rect.left + rect.width / 2)), y = Math.min(H - 1, Math.max(0, rect.top + rect.height / 2));
+    const hit = doc.elementFromPoint(x, y);
+    return hit !== null && (hit === el || el.contains(hit) || hit.contains(el));
+  };
   const addText = (el, value, rect, shown = 1) => {
     const t = clean(value);
     if (!t || rect.width <= 1 || rect.height <= 1 || !inView(rect))
@@ -6425,7 +8259,10 @@ function readPageInView(cap, budgetMs) {
         }
       blocks.add(b);
     }
-    words += Math.round(t.split(" ").filter((w) => /[\p{L}\p{N}]/u.test(w)).length * shown);
+    const counted = Math.round(t.split(" ").filter((w) => /[\p{L}\p{N}]/u.test(w)).length * shown);
+    words += counted;
+    if (onTop(el, rect))
+      uncoveredWords += counted;
   };
   const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|OPTGROUP|TITLE|TEXTAREA|SELECT)$/;
   const walker = doc.createTreeWalker(doc.body ?? doc.documentElement, 4);
@@ -6464,7 +8301,7 @@ function readPageInView(cap, budgetMs) {
     complete,
     text: [...groups.values()].sort((a, b) => a.px - b.px || (a.contrast ?? 1 / 0) - (b.contrast ?? 1 / 0)),
     controls,
-    counts: { controls: found.length, words, textBlocks: blocks.size, headings, textSizes: sizes.size, colours: colours.size }
+    counts: { controls: found.length, words, uncoveredWords, textBlocks: blocks.size, headings, textSizes: sizes.size, colours: colours.size }
   };
 }
 
@@ -6717,10 +8554,10 @@ export const pageWorld = Object.freeze(["readConsentState","consentSeen","markCo
 export const newDocument = Object.freeze(["browserLanguage","installSystemFace","loadConsent"]);
 
 /** The helpers that find what lies at a point: the badge hides while one runs, so it is never what they find. */
-export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldReads","scrollBy","readCover","armPress"]);
+export const atAPoint = Object.freeze(["clickByText","confirmingControl","fieldReads","scrollBy","readCover","armPress","readPageInView"]);
 
 /** Each helper's `noSecrets` argument, which this extension always sets: no password, card or one-time-code field is typed into or read. */
 export const noSecrets = Object.freeze({"typeInto":3,"fieldReads":1});
 
 /** This file's and consent-rules.js's hash (sha-256 of the two, this line left out): the hello says it. */
-export const HASH = '8dc43e2df4c1e596';
+export const HASH = '43870b034f3db569';
