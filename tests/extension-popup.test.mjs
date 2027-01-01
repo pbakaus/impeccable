@@ -635,6 +635,28 @@ test('the side panel’s steps list keeps its rows as a step comes, and the curr
     [before.length + 1, true, ['7']]);
 });
 
+// Catches a journey nothing works in looking like one going well: no mark on the tries, the same calm face, and an end
+// that gives no reason or no way on. A page that only has no more to scroll is no trouble.
+test('the side panel shows a persona who is stuck, as it happens and at the end', async () => {
+  const { reduce } = await import('../extension/walks/view.js');
+  const h = await sidePanel({ view: STUBS.stuck, status: signedIn });
+  const live = () => [h.app.querySelector('.walk-head').className.includes('is-stuck'), h.app.querySelectorAll('.missed').length];
+  assert.deepEqual(live(), [true, 3]);
+  await h.show(reduce(STUBS.stuck, { type: 'step', step: { n: 4, did: 'Clicked “Menu”' } }));
+  assert.deepEqual(live(), [false, 3], 'one that worked ends it');
+  const scrolls = [1, 2].map((n) => ({ type: 'step', step: { n, did: 'Tried to scroll down', missed: true } }));
+  await h.show(scrolls.reduce(reduce, { ...STUBS.stuck, steps: [] }));
+  assert.deepEqual(live(), [false, 2]);
+
+  const { stuck, ...outcome } = STUBS['stuck-end'].outcome;
+  const said = () => [...h.app.querySelector('div.stuck').nodes()].map((node) => node.textContent).join(' ');
+  await h.show({ ...STUBS['stuck-end'], tab: 1 });
+  assert.ok(said().includes(stuck.why));
+  assert.equal(h.app.querySelector('div.stuck mark').textContent, 'Claude artifact');
+  await h.show({ ...STUBS['stuck-end'], tab: 1, outcome: { ...outcome, stuck: { why: stuck.why, fix: '' } } });
+  assert.ok(said().includes('Nothing on this page works.'), 'with nothing to do, why the persona left');
+});
+
 test('the side panel’s Sees tips give the figure for the picked persona’s age band, and name them only when the card gives an age', async () => {
   const personas = [{ name: 'Zoe', role: 'A 24-year-old design student', slug: 'zoe' }, { name: 'Ben', role: 'A 70-year-old retired builder', slug: 'ben' }, { name: 'Ada', role: 'A mum with a 3-year-old', slug: 'ada' }];
   const h = await sidePanel({ view: STUBS.idle, status: signedIn, personas });
@@ -1043,7 +1065,8 @@ for (const [label, outcome, mood, heading] of [['got through', { finished: true,
   // The server's ending wins over what the panel would work out; one it doesn't know is read as before.
   ['ran out of time, by the server', { finished: false, issues: [], ending: { outcome: 'out-of-time' } }, 'confused', / ran out of time\.$/],
   ['said No, by the server', { finished: true, issues: [], ending: { outcome: 'said-no' } }, 'confused', / got partway\.$/],
-  ['got through, by an ending it doesn\u2019t know', { finished: true, issues: [], ending: { outcome: 'stuck' } }, 'delighted', / got through\.$/]]) {
+  ['got stuck, by the server', { finished: false, issues: [], ending: { outcome: 'stuck' } }, 'frustrated', / got stuck\.$/],
+  ['got through, by an ending it doesn\u2019t know', { finished: true, issues: [], ending: { outcome: 'some-day' } }, 'delighted', / got through\.$/]]) {
   test(`the side panel's ending shows ${mood} when the persona ${label}`, async () => {
     const { reduce } = await import('../extension/walks/view.js');
     const ended = [{ type: 'opened', name: 'Mira', tab: 7 }, { type: 'finish', outcome }].reduce(reduce, STUBS.waiting);

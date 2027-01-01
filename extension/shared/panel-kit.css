@@ -11,6 +11,9 @@
   --gold: oklch(84% .19 80.46); --gold-pale: oklch(86% .07 84); --gold-rich: oklch(77% .13 82); --gold-deep: oklch(61% .085 78); --on-gold: oklch(14% .018 95);
   --gold-wash: oklch(96.5% .025 84);
   --vermilion: oklch(52% .16 35);
+  --vermilion-wash: oklch(96.5% .018 35);
+  --vermilion-tint: oklch(91% .045 35);
+  --vermilion-ink: oklch(40% .14 35);
   --inst-text: oklch(93% 0 0);
   --lacquer: oklch(20% .01 85); --lacquer-edge: oklch(74% .09 82 / .6);
   --font: "Albert Sans", "Avenir Next", "Helvetica Neue", Arial, system-ui, sans-serif;

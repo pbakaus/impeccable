@@ -827,7 +827,7 @@ describe('account worker', () => {
     globalThis.fetch = async (url) => {
       if (url === `${ISSUER}/.well-known/oauth-authorization-server`) return json(200, META);
       if (url === META.token_endpoint) return json(200, { token_type: 'Bearer', access_token: 'access-history', refresh_token: 'refresh-walk', expires_in: 900 });
-      if (url === `${ISSUER}/extension/v1/journeys`) return json(200, { ok: true, journeys: [row('o7', 'https://app.impeccable.style/app/acme/outings/o7', { outcome: 'said-no', words: 'You said No' }, 'acme/web'), row('o8', 'https://evil.example.com/app/acme/outings/o8'), row('o9', 'https://app.impeccable.style/app/acme/outings/o9', { outcome: 'stuck' }, 'acme/web\u202e')] });
+      if (url === `${ISSUER}/extension/v1/journeys`) return json(200, { ok: true, journeys: [row('o7', 'https://app.impeccable.style/app/acme/outings/o7', { outcome: 'said-no', words: 'You said No' }, 'acme/web'), row('o8', 'https://evil.example.com/app/acme/outings/o8'), row('o9', 'https://app.impeccable.style/app/acme/outings/o9', { outcome: 'some-day' }, 'acme/web\u202e')] });
       // The end screen's re-read: its one journey, by id; one whose review didn't finish says so.
       if (url === `${ISSUER}/extension/v1/journeys?id=o7`) return json(200, { ok: true, journeys: [{ ...row('o7', 'https://app.impeccable.style/app/acme/outings/o7'), reviewIncomplete: true }] });
       return json(404, {});

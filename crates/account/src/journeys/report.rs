@@ -28,7 +28,15 @@ pub(super) fn step(say: &Say, io: &mut Io, step: &Step) {
 /// what the persona thought there and their mood, as `--json` has them.
 pub(super) fn step_read(say: &Say, io: &mut Io, step: &Step, read: &Value) {
     let n = say.dim(&format!("{:>2}", step.n));
-    say.out(io, &format!("  {n}  {}", plain(&step.did)));
+    let did = plain(&step.did);
+    // What the step did, then what came of it, where the service says both.
+    let (what, came) = did.split_once(" → ").map_or((did.as_str(), None), |(what, came)| (what, Some(came)));
+    if step.missed {
+        let came = came.map_or(String::new(), |c| format!(" {}", say.dim(&format!("→ {c}"))));
+        say.out(io, &format!("  {n}  {} {what}{came}", say.red("✗")));
+    } else {
+        say.out(io, &format!("  {n}  {did}"));
+    }
     if say.steps {
         let said = one_line(step.said.as_deref().unwrap_or(""), MAX_ANSWER);
         if !said.is_empty() {
@@ -60,7 +68,8 @@ pub(super) fn step_read(say: &Say, io: &mut Io, step: &Step, read: &Value) {
             }
         }
     }
-    if let Some(issue) = &step.issue {
+    // A miss that says what came of it says it once.
+    if let Some(issue) = step.issue.as_ref().filter(|_| !step.missed || came.is_none()) {
         let issue = say.yellow(&format!("⚠ {}", plain(issue)));
         say.out(io, &format!("      {issue}"));
     }
@@ -226,7 +235,7 @@ fn at(i: &Value) -> String {
 /// (`ending.outcome`). `None` from an older service or a value this CLI
 /// doesn't know, which keep the reading from the verdict and the state.
 pub(super) fn ending(raw: &Value) -> Option<&str> {
-    const ENDINGS: [&str; 8] = ["through", "friction", "partway", "out-of-time", "said-no", "stopped", "not-started", "failed"];
+    const ENDINGS: [&str; 9] = ["through", "friction", "partway", "stuck", "out-of-time", "said-no", "stopped", "not-started", "failed"];
     raw["ending"]["outcome"].as_str().filter(|how| ENDINGS.contains(how))
 }
 
@@ -262,6 +271,7 @@ pub(super) fn headline(
         Some("through") => ended(who, "Got through", &format!("{on}: {took}.")),
         Some("friction") => ended(who, "With friction", &format!("{on}: {took}.")),
         Some("partway") => ended(who, "Got partway", &format!("{on}: {took}.")),
+        Some("stuck") => ended(who, "Got stuck", &format!("{on}: {took}.")),
         Some("said-no") => ended(who, "Got partway", &format!("{on}: you said No{no}. {took}.")),
         Some("out-of-time") => ended(who, "Ran out of time", &format!("{on}: {took}.")),
         // Stopped by the person, their agent, or journeys switched off: said without naming who.
@@ -325,8 +335,17 @@ pub(super) fn print(
         say.out(io, "");
     }
     let (line, through) = headline(status, outcome, code, device);
-    let line = if through { say.green(&line) } else { line };
+    let stuck = ending(raw) == Some("stuck");
+    let line = if through {
+        say.green(&line)
+    } else if stuck {
+        say.red(&format!("✗ {line}"))
+    } else {
+        line
+    };
     say.out(io, &say.bold(&line));
+    // Why nothing worked, and what to do where the service knows; said in place of why the persona left.
+    let way_on = stuck && stuck_lines(outcome, say, io);
     task_and_scores(raw, say, io);
     if let Some(failure) = failure {
         // Chrome never taking it says why, when the service knows.
@@ -354,12 +373,15 @@ pub(super) fn print(
         };
         say.out(io, &format!("  {mark} {}", plain(d["text"].as_str().unwrap_or(""))));
     }
-    things_to_fix(raw, outcome, Some(&status.issuer), say, io);
+    // Nobody could look for issues on a page nothing worked on: none found is not none there.
+    if !(stuck && counted(raw, issues_and_stop(outcome).0.len()) == Some(0)) {
+        things_to_fix(raw, outcome, Some(&status.issuer), say, io);
+    }
     if say.steps {
         map(raw, say, io);
         notes(raw, say, io);
     }
-    if let Some(stop) = &stop {
+    if let Some(stop) = stop.as_ref().filter(|_| !way_on) {
         let what = plain(stop["what"].as_str().unwrap_or(""));
         let line = match (what.strip_prefix("Left: "), who) {
             (Some(why), Some(name)) => format!("{name} left at {}: {why}", at(stop)),
@@ -384,6 +406,20 @@ pub(super) fn print(
         let line = format!("Journey id: {}. Every step: `{steps_cmd}`", status.id);
         say.out(io, &say.dim(&line));
     }
+}
+
+/// A stuck journey's `outcome.stuck`: what happened and what to do, with the
+/// Claude artifact it was in standing out. Whether it said what to do.
+fn stuck_lines(outcome: &Map<String, Value>, say: &Say, io: &mut Io) -> bool {
+    let part = |k: &str| one_line(outcome.get("stuck").and_then(|s| s[k].as_str()).unwrap_or(""), MAX_ANSWER);
+    let (why, fix) = (part("why"), part("fix"));
+    if why.is_empty() {
+        return false;
+    }
+    let artifact = "Claude artifact";
+    let marked = fix.replace(artifact, &say.bold(&say.red(artifact)));
+    say.out(io, format!("{} {marked}", say.bold(&why)).trim_end());
+    !fix.is_empty()
 }
 
 /// The issues, worst first with each one's fix, when the service sends the
@@ -478,6 +514,7 @@ pub(super) fn shared(read: &Value, issuer: &str, say: &Say, io: &mut Io) -> i32 
                 still: s["still"].as_str().and_then(|u| super::own_page(issuer, u)),
                 after_still: None,
                 issue: None,
+                missed: false,
                 said_no: false,
             };
             step(say, io, &one);
