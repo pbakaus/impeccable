@@ -1080,6 +1080,137 @@ describe('walk worker', () => {
     }
   });
 
+  // A site shown inside another site's page (a Claude artifact): the one frame that fills the window is the page the
+  // person sees, so the walk looks and presses there. Everything else on another site stays refused, that frame too once
+  // it goes elsewhere.
+  it('reads and presses in the frame that fills the window, in the page’s own points, and in no other', async () => {
+    const { ops } = await walked();
+    page.seen = {};
+    const names = ['DOM.getNodeForLocation', 'DOM.describeNode', 'Page.getFrameTree', 'DOM.getFrameOwner', 'DOM.getBoxModel', 'Runtime.evaluate', 'Page.getLayoutMetrics', 'Page.createIsolatedWorld', 'Input.dispatchMouseEvent'];
+    const kept = Object.fromEntries(names.map((name) => [name, answers[name]]));
+    const site = { id: 'site-1', url: 'https://site.example/' };
+    let height = 555, top = 45, scrolls = 0, meanwhile = null, linksIn = null, stale = false, over = false, zoom = 1;
+    const ran = [], hand = [];
+    Object.assign(answers, {
+      'Page.getFrameTree': (_params, target) => ({ frameTree: { frame: target?.sessionId === 'st1' ? { ...site, securityOrigin: new URL(site.url).origin } : { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' } } }),
+      'Input.dispatchMouseEvent': ({ type, x, y, button }, target) => { hand.push([target?.sessionId ?? 'tab', type, x, y, button]); return {}; },
+      'DOM.getFrameOwner': ({ frameId }) => { if (frameId !== 'site-1') throw new Error('not here'); return { backendNodeId: 70 }; },
+      'DOM.getBoxModel': () => ({ model: { content: [0, top, 800, top, 800, top + height, 0, top + height] } }),
+      'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 70 ? { nodeName: 'IFRAME', frameId: 'site-1', backendNodeId: 70 } : { nodeName: 'BUTTON' } }),
+      'DOM.getNodeForLocation': ({ x }, target) => (target?.sessionId ? { backendNodeId: 500, frameId: 'site-1' } : { backendNodeId: over && x === 100 ? 71 : 70, frameId: 'main' }),
+      'Page.getLayoutMetrics': (_params, target) => ({ cssLayoutViewport: { clientWidth: 800, clientHeight: target?.sessionId ? height : 600 }, cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 }, visualViewport: { clientWidth: 800 } }),
+      'Page.createIsolatedWorld': ({ worldName }, target) => {
+        if (target?.sessionId && worldName === 'impeccable-walk-read') { const now = meanwhile; meanwhile = null; now?.(); }
+        return { executionContextId: target?.sessionId ? 900 : worldName === 'impeccable-walk-read' ? 2 : 1 };
+      },
+      'Runtime.evaluate': ({ expression, contextId }, target) => {
+        const inside = Boolean(target?.sessionId);
+        // What the stage runs asks first where its document is.
+        const asks = /^self\.origin !== ("[^"]+") \? ("[^"]+") : /.exec(expression);
+        if (asks && JSON.parse(asks[1]) !== new URL(site.url).origin) return { result: { value: JSON.parse(asks[2]) } };
+        if (asks) expression = expression.slice(asks[0].length);
+        if (!inside && /^\(function pageLinks/.test(expression)) {
+          if (stale) { stale = false; throw new Error('Cannot find context with specified id'); }
+          linksIn = contextId;
+        }
+        if (/^\(\{ width: innerWidth/.test(expression)) return { result: { value: { width: 800, height: inside ? height : 600, ...(inside ? {} : { zoom }) } } };
+        if (/^\(function clickByText/.test(expression)) { ran.push(inside ? 'stage' : 'page'); if (inside) top -= scrolls; return { result: { value: inside ? { clicked: 'pricing', href: 'https://site.example/pricing', point: { x: 100, y: 20 }, target: { x: 80, y: 10, width: 40, height: 20 }, view: { width: 800, height } } : null } }; }
+        if (/^\(function pageLinks/.test(expression)) return { result: { value: inside ? ['https://site.example/pricing'] : ['http://localhost:3000/'] } };
+        if (/^\(function (?:arm|read)Press/.test(expression)) return { result: { value: inside ? 'stage' : 'page' } };
+        return { result: { value: page.seen } };
+      },
+    });
+    const find = () => ops.evaluate({ helper: 'clickByText', args: ['Pricing', { locateOnly: true }] });
+    const click = async () => {
+      const from = sent.length;
+      const done = await ops.mouse({ action: 'click', x: 100, y: 65 }).then(() => 'pressed', (err) => err.name);
+      return [done, args.slice(from).filter((a, i) => sent[from + i] === 'Input.dispatchMouseEvent').length];
+    };
+    try {
+      fire('Target.attachedToTarget', { sessionId: 'st1', targetInfo: { type: 'iframe', targetId: 'site-1', url: site.url }, waitingForDebugger: true });
+      await settle(5);
+      // Pressed first on the document: its world is not made yet.
+      assert.deepEqual(await click(), ['pressed', 3]);
+      // Sent to the frame itself, at its own point: Chrome gives what is sent to a tab behind another to the page round it.
+      assert.deepEqual(hand.splice(0).map((e) => e.join(' ')), ['st1 mouseMoved 100 20 none', 'st1 mousePressed 100 20 left', 'st1 mouseReleased 100 20 left']);
+      // A press the walk was stopped in is let go where it was made.
+      await ops.mouse({ action: 'down' });
+      await (await import('../extension/walks/driver.js')).releaseMouse();
+      assert.deepEqual(hand.map((e) => e.join(' ')), ['st1 mousePressed 100 20 left', 'st1 mouseReleased 100 20 none']);
+      // Gone to another site while the button is held: let go there, and nothing more reaches it, whatever is under the pointer.
+      await ops.mouse({ action: 'move', x: 100, y: 65 });
+      await ops.mouse({ action: 'down' });
+      const under = answers['DOM.getNodeForLocation'];
+      [hand.length, site.url] = [0, 'https://elsewhere.example/'];
+      answers['DOM.getNodeForLocation'] = () => ({ backendNodeId: 12, frameId: 'main' });
+      await assert.rejects(ops.mouse({ action: 'move', x: 100, y: 90 }), { name: 'NotAllowed' });
+      assert.deepEqual(hand.map((e) => `${e[1]} ${e[4]}`), ['mouseReleased none']);
+      [site.url, answers['DOM.getNodeForLocation']] = ['https://site.example/', under];
+      // The frame can't be read for a moment: a password on the page round it still keeps scripts off.
+      const evaluate = answers['Runtime.evaluate'];
+      answers['Runtime.evaluate'] = (params, target) => { if (target?.sessionId && params.expression.includes('function lookInPage')) throw new Error('gone'); return evaluate(params, target); };
+      page.seen = { filled: true };
+      assert.equal(await (await import('../extension/walks/driver.js')).passwordIn(), true);
+      [page.seen, answers['Runtime.evaluate']] = [{}, evaluate];
+      // A page drawn at half its size, as one not made for phones is on a phone.
+      [zoom, hand.length] = [0.5, 0];
+      await click();
+      assert.deepEqual(hand[1], ['st1', 'mousePressed', 200, 40, 'left']);
+      zoom = 1;
+      const { value } = await find();
+      assert.deepEqual([value.point, value.target, value.view, value.href], [{ x: 100, y: 65 }, { x: 80, y: 55, width: 40, height: 20 }, { width: 800, height: 600 }, '/pricing']);
+      assert.deepEqual((await ops.evaluate({ helper: 'pageLinks', args: [] })).value, ['https://site.example/pricing', 'http://localhost:3000/']);
+      // Never in the world that hears the person's own input (1).
+      assert.equal(linksIn, 2);
+      // The page round the frame changed document under that world: read again in a new one.
+      stale = true;
+      assert.equal((await ops.evaluate({ helper: 'pageLinks', args: [] })).value.length, 2);
+      // The page draws over the control: a press still to come is told so, one already made is not.
+      over = true;
+      const covered = async (options) => Boolean((await ops.evaluate({ helper: 'clickByText', args: ['Pricing', options] })).value.covered);
+      assert.deepEqual([await covered({ locateOnly: true }), await covered({})], [true, false]);
+      over = false;
+      // Finding it scrolled the page round the frame by 20: the point is where the control is now.
+      scrolls = 20;
+      assert.deepEqual((await find()).value.point, { x: 100, y: 45 });
+      [scrolls, top] = [0, 45];
+      const press = (helper) => ops.evaluate({ helper, args: helper === 'armPress' ? [{ x: 100, y: 65 }] : [] }).then((r) => r.value);
+      assert.deepEqual([await press('armPress'), await press('readPress')], ['stage', 'stage']);
+      height = 300;
+      const armed = await press('armPress');
+      height = 555;
+      assert.deepEqual([armed, await press('readPress')], ['page', 'page']);
+      // Paused while the frame gets ready: pressed once, after. Stopped then: never.
+      const driver = await import('../extension/walks/driver.js');
+      const late = async (happens) => {
+        meanwhile = happens;
+        ran.length = 0;
+        await ops.evaluate({ helper: 'clickByText', args: ['Pricing', {}] }).catch(() => undefined);
+        driver.walk.ending = false;
+        return ran.length;
+      };
+      assert.deepEqual([await late(() => driver.fence()), await late(() => { driver.walk.ending = true; })], [1, 0]);
+      // Gone to another site just then: never pressed there.
+      await late(() => { site.url = 'https://elsewhere.example/'; });
+      assert.deepEqual(ran, ['page']);
+      site.url = 'https://site.example/';
+      // A payment box, a sign-in, an ad: a frame that fills less of the window is out of reach, and never read.
+      height = 300;
+      ran.length = 0;
+      await find();
+      assert.deepEqual([ran, await click()], [['page'], ['NotAllowed', 0]]);
+      // The same frame gone to another site since.
+      height = 555;
+      site.url = 'https://elsewhere.example/';
+      ran.length = 0;
+      await find();
+      assert.deepEqual([ran, await click()], [['page'], ['NotAllowed', 0]]);
+    } finally {
+      fire('Target.detachedFromTarget', { sessionId: 'st1' });
+      Object.assign(answers, kept);
+    }
+  });
+
   it('never reaches into a frame on another site, as Chrome hit-tests it and where the frame is now', async () => {
     const { ops } = await walked();
     const kept = { at: answers['DOM.getNodeForLocation'], node: answers['DOM.describeNode'], tree: answers['Page.getFrameTree'] };

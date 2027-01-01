@@ -345,6 +345,9 @@ export const COPY = {
   walking: {
     line: (name) => `${name || 'Your persona'} is on the way`,
     first: (name) => `${name || 'Your persona'} is taking a first look.`,
+    stuck: (name) => `${name || 'Your persona'} looks stuck`,
+    /** On a step that was tried and did nothing. */
+    missed: 'Didn’t work',
   },
   /** `signedIn`: Continue at a sign-in pause. */
   controls: { resume: 'Continue', signedIn: 'I’ve signed in', handback: 'Hand back', stop: 'Stop' },
@@ -406,6 +409,7 @@ export const COPY = {
     through: (name) => `${name || 'Your persona'} got through.`,
     friction: (name) => `${name || 'Your persona'} got through, with friction.`,
     partway: (name) => `${name || 'Your persona'} got partway.`,
+    stuck: (name) => `${name || 'Your persona'} got stuck.`,
     outOfTime: (name) => `${name || 'Your persona'} ran out of time.`,
     stopped: (name) => `You stopped ${name || 'the journey'}.`,
     failed: 'The journey ended.',
@@ -456,6 +460,7 @@ export const COPY = {
       through: (name) => `${name} got through`,
       friction: (name, n) => (n ? `${name} got through, with ${issues(n)}` : `${name} got through, with friction`),
       partway: (name) => `${name} got partway`,
+      stuck: (name) => `${name} got stuck`,
       'out-of-time': (name) => `${name} ran out of time`,
       'said-no': (name) => `You said No, so ${name} got partway`,
       stopped: (name) => `${name}’s journey stopped`,

@@ -209,6 +209,15 @@ export const PRE = {
   personas: { personas: FULL, yours: FULL, screen: 'personas', here: 'https://shop.example/' },
   'personas-sure': { personas: FULL, yours: FULL, screen: 'personas', sure: 'theo', here: 'https://shop.example/' },
 };
+// Nothing the persona tries works, on a site shown inside a Claude artifact: as it happens, and once the journey is over.
+STUBS.stuck = run(STUBS.waiting, [
+  { type: 'opened', name: 'Mira', site: 'https://claude.ai' },
+  { type: 'step', step: { n: 1, did: 'Tried to scroll down', said: 'Let me see what else is here.', missed: true } },
+  { type: 'step', step: { n: 2, did: 'Tried to click “Pricing”', said: 'The price first.', issue: 'Couldn’t find that on the page', missed: true } },
+  { type: 'step', step: { n: 3, did: 'Tried to click “the Pricing link in the header”', said: 'Pricing is right there at the top.', issue: 'Couldn’t find that on the page', missed: true } },
+]);
+STUBS['stuck-end'] = run(STUBS.stuck, [{ type: 'finish', outcome: { finished: false, steps: 4, issues: [], ending: { outcome: 'stuck' }, stop: { step: 4, page: '/artifact/shop', what: 'Left: Nothing on this page works.' },
+  stuck: { why: 'No click or scroll worked.', fix: 'Your site is open inside a Claude artifact. Publish it at its own web address, open that link in Chrome, and start again.' } } }]);
 PRE['done-settled'] = { ...PRE.home, settled: { issues: 1, ending: 'friction' } };
 STUBS.before = STUBS.idle;
 STUBS['tab-group'] = STUBS.idle;

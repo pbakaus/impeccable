@@ -1404,6 +1404,34 @@ fn why_a_journey_stopped_partway_is_said_but_never_counted_as_an_issue() {
 }
 
 #[test]
+fn a_journey_nothing_worked_in_reads_as_stuck_with_its_way_on() {
+    // Catches: a journey whose every try missed reading like one that got somewhere, with no mark on the tries, no word
+    // on what to do, or "No issues." as if the page had been looked over.
+    let (fake, env) = signed_in("journeys-stuck");
+    for fix in [Some("It is inside a Claude artifact. Publish it."), None] {
+        let mut end = status("done", json!({
+            "finished": false, "steps": 2, "ms": 9000, "replayUrl": null, "doneWhen": [], "issues": [],
+            "stuck": { "why": "Nothing worked.", "fix": fix },
+            "stop": { "step": 2, "page": "/", "what": "Left: The link was dead." },
+        }));
+        end["ending"] = json!({ "outcome": "stuck", "words": "Stuck" });
+        end["issueCount"] = json!(0);
+        end["reviewing"] = json!(true);
+        end["steps"] = json!([
+            { "n": 1, "did": "tried to click “Pricing” → Nothing by that name.", "said": "", "issue": "Not found", "missed": true },
+            { "n": 2, "did": "done", "said": "" },
+        ]);
+        answer(&fake, "GET", ONE, 200, end);
+        let out = impeccable(&env, &["journeys", "status", "j1", "--steps"]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(said.contains("✗ tried to click “Pricing”") && said.contains("Got stuck") && said.contains("Nothing worked."), "{said}");
+        assert!(!said.contains("No issues.") && !said.contains("Not found") && said.contains("review is still running"), "{said}");
+        // What to do stands in for why the persona left; with nothing to do, that is the reason there is.
+        assert_eq!((said.contains("Publish it."), said.contains("The link was dead.")), (fix.is_some(), fix.is_none()), "{said}");
+    }
+}
+
+#[test]
 fn a_journey_nobody_reviewed_says_nothing_of_issues_and_a_counted_zero_still_does() {
     // Catches: a journey that stopped before anyone looked for issues (`issueCount: null`) reading "No issues.", like a
     // clean result, in its status and beside another device's; a real 0 losing that line; --json turning null into 0.

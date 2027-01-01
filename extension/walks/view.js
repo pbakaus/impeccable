@@ -12,7 +12,7 @@ export const ON_TAB = ['walking', 'paused', 'takeover'];
 /** Why a walk failed, as the panel shows it. */
 export const FAILURES = ['tab-closed', 'connection', 'left-site', 'unguarded', 'switched-off', 'unanswered', 'held-too-long', 'walk-paused'];
 /** How a journey ended, from the one list the server sends on every door: the end screen and History say it by this. */
-export const ENDINGS = ['through', 'friction', 'partway', 'out-of-time', 'said-no', 'stopped', 'not-started', 'failed'];
+export const ENDINGS = ['through', 'friction', 'partway', 'stuck', 'out-of-time', 'said-no', 'stopped', 'not-started', 'failed'];
 
 const STEPS_KEPT = 200;
 const NOTES_KEPT = 20;
@@ -115,7 +115,7 @@ function step(view, action) {
       // `refused`: not done, as the server marks it. `no`, the person said No to it or to one before it; `held`, it needed a Yes it could not ask for.
       const refused = ['no', 'held'].includes(action.step.refused) ? { refused: action.step.refused } : {};
       const mood = MOODS.includes(action.step.mood) ? { mood: action.step.mood } : {};
-      const step = { n: action.step.n, did: text(action.step.did, 400), said: text(action.step.said, 600), ...(action.step.issue ? { issue: text(action.step.issue, 400) } : {}), ...refused, ...mood };
+      const step = { n: action.step.n, did: text(action.step.did, 400), said: text(action.step.said, 600), ...(action.step.issue ? { issue: text(action.step.issue, 400) } : {}), ...(action.step.missed === true ? { missed: true } : {}), ...refused, ...mood };
       return { ...view, steps: [...view.steps.filter((kept) => kept.n !== step.n), step].slice(-STEPS_KEPT) };
     }
     case 'checks':
@@ -181,6 +181,8 @@ function step(view, action) {
           replayUrl: typeof action.replayUrl === 'string' ? action.replayUrl : null,
           // The journey's time limit ended it before it got there.
           ...(outcome.outOfTime === true && outcome.finished !== true ? { outOfTime: true } : {}),
+          // Nothing the persona tried worked: what happened, and what to do where the server knows.
+          ...(typeof outcome.stuck?.why === 'string' ? { stuck: { why: text(outcome.stuck.why, 200), fix: text(outcome.stuck.fix, 400) } } : {}),
           // How it ended, from the one list the server sends on every door.
           ...(ENDINGS.includes(outcome.ending?.outcome) ? { ending: outcome.ending.outcome } : {}),
         },

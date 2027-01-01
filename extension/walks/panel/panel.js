@@ -1709,18 +1709,23 @@ function held() {
   return null;
 }
 
+/** The last two tries did nothing, one of them more than a scroll (a page that fits the window scrolls nowhere, and is no issue). */
+const looksStuck = () => view.steps.length > 1 && view.steps.slice(-2).every((step) => step.missed) && view.steps.slice(-2).some((step) => step.issue);
+
 function walkingScreen() {
+  const stuck = looksStuck();
   const steps = [...view.steps].reverse();
   const compactPrompt = sitePrompt && view.ask?.kind === 'site';
   const avatarSize = compactPrompt ? 76 : 112;
   return [
     compactPrompt ? null : top(view.site ?? hereUrl),
-    el('div', { class: 'walk-head' }, view.agent ? agentFace(walking(), avatarSize) : face(walking(), avatarSize, moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: !view.agent ? COPY.walking.line(name()) : view.state === 'waiting' ? COPY.yourAgent.wants(name()) : COPY.yourAgent.line(name()) })),
+    el('div', { class: stuck ? 'walk-head is-stuck' : 'walk-head' }, view.agent ? agentFace(walking(), avatarSize) : face(walking(), avatarSize, stuck ? 'frustrated' : moodOf(view.steps.at(-1))), el('h2', { class: 'hd', role: 'status', text: !view.agent ? (stuck ? COPY.walking.stuck : COPY.walking.line)(name()) : view.state === 'waiting' ? COPY.yourAgent.wants(name()) : COPY.yourAgent.line(name()) })),
     question(),
     compactPrompt ? null : held(),
-    compactPrompt ? null : steps.length > 0 ? el('ol', { class: 'sofar scrolls' }, steps.map((step, i) => el('li', { class: i === 0 ? 'now' : '', 'data-n': step.n, 'data-issue': step.issue ? 'yes' : undefined },
+    compactPrompt ? null : steps.length > 0 ? el('ol', { class: 'sofar scrolls' }, steps.map((step, i) => el('li', { class: i === 0 ? 'now' : '', 'data-n': step.n, 'data-issue': step.issue ? 'yes' : undefined, 'data-missed': step.missed ? 'yes' : undefined },
       el('span', { class: 'n', text: String(step.n) }),
-      el('span', { class: 't' }, i === 0 ? el('b', { text: step.did }) : step.did, i === 0 && step.said ? el('q', { text: step.said }) : null)))) : view.agent && view.state === 'waiting' ? null : el('p', { class: 'task', text: view.agent ? COPY.yourAgent.first(name()) : COPY.walking.first(name()) }),
+      el('span', { class: 't' }, i === 0 ? el('b', { text: step.did }) : step.did, i === 0 && step.said ? el('q', { text: step.said }) : null),
+      step.missed ? el('span', { class: 'missed', text: COPY.walking.missed }) : null))) : view.agent && view.state === 'waiting' ? null : el('p', { class: 'task', text: view.agent ? COPY.yourAgent.first(name()) : COPY.walking.first(name()) }),
     compactPrompt ? null : el('span', { class: 'grow' }),
     compactPrompt ? null : el('div', { class: 'bar' }, el('button', { type: 'button', 'data-act': 'stop', onclick: () => act('stop') }, COPY.controls.stop)),
   ];
@@ -1741,7 +1746,10 @@ function keepSteps(list, drawn) {
     const kept = had.get(row.getAttribute('data-n'));
     if (!kept) return row;
     kept.className = row.className;
-    if (row.getAttribute('data-issue')) kept.setAttribute('data-issue', 'yes');
+    for (const mark of ['data-issue', 'data-missed']) {
+      if (row.getAttribute(mark)) kept.setAttribute(mark, 'yes');
+      else kept.removeAttribute(mark);
+    }
     kept.replaceChildren(...row.children);
     return kept;
   }));
@@ -1810,7 +1818,7 @@ const resultsUrl = () => view.outcome?.replayUrl ?? walkUrl;
  * The end screen's face: got through is delighted; got through with friction is calm (confident), never the frown
  * that reads as a crash; got partway or out of time is confused. No verdict (no boolean `finished`) is no mood.
  */
-const ENDING_MOOD = { through: 'delighted', friction: 'confident' };
+const ENDING_MOOD = { through: 'delighted', friction: 'confident', stuck: 'frustrated' };
 function mood(state) {
   if (state === 'failed') return 'confused';
   const ending = state === 'done' ? verdict() : null;
@@ -1818,7 +1826,7 @@ function mood(state) {
 }
 
 /** The end screen's line for each ending the server sends (view.js `ENDINGS`): a No says itself on the line below. */
-const ENDED = { through: 'through', friction: 'friction', partway: 'partway', 'said-no': 'partway', 'out-of-time': 'outOfTime' };
+const ENDED = { through: 'through', friction: 'friction', partway: 'partway', stuck: 'stuck', 'said-no': 'partway', 'out-of-time': 'outOfTime' };
 
 /**
  * A finished walk's outcome: the server's ending when it sends one, else as the web names it: through, friction or
@@ -1833,8 +1841,9 @@ function verdict() {
   return !finished ? (view.outcome.outOfTime ? 'outOfTime' : 'partway') : found() ? 'friction' : 'through';
 }
 
-/** Why it broke and what to do, in the error's colours. */
-const stuckBox = (why, lines) => el('div', { class: 'stuck', role: 'alert' }, icon('warn'), el('div', {}, el('b', { text: why }), ...lines.map((text) => el('p', { text }))));
+/** Why it broke, or why nothing worked, and what to do, in the error's colours; the Claude artifact it was in stands out. */
+const stuckBox = (why, lines) => el('div', { class: 'stuck', role: 'alert' }, icon('warn'), el('div', {}, el('b', { text: why }), ...lines.filter(Boolean).map((text) => (!text.includes('Claude artifact') ? el('p', { text })
+  : el('p', {}, text.split(/(Claude artifact)/).map((part) => el(part === 'Claude artifact' ? 'mark' : 'span', { text: part })))))));
 
 function end() {
   const state = view.state;
@@ -1853,6 +1862,10 @@ function end() {
   // The first deed the person said No to (a walk with no plan): the walk's page says it in these words. `held` is not a No.
   const saidNo = view.outcome && !view.outcome.finished ? view.steps.find((step) => step.refused === 'no')?.n : undefined;
   const head = state === 'done' ? COPY.end[verdict() ?? 'done'](name()) : state === 'stopped' ? COPY.end.stopped(name()) : COPY.end.failed;
+  const stuck = state === 'done' && verdict() === 'stuck';
+  // With no way on, the persona's own words for leaving.
+  const held = stuck ? view.outcome.stuck : null;
+  const box = more.length ? stuckBox(why, more) : held?.why ? stuckBox(held.why, [held.fix || (view.outcome.stop?.what ?? '').replace(/^Left: /, '')]) : null;
   const label = n > 0 ? COPY.end.found(name(), n) : COPY.end.see(name());
   // No results page to open (a walk from the terminal that ended early): the way home instead.
   const results = link ? el('button', { class: 'btn btn-gold btn-big', type: 'button', 'data-act': 'results', 'data-issues': String(n),
@@ -1862,10 +1875,10 @@ function end() {
   return [
     // The way back to the home, in the top row as on every other screen; the results stay one press away below.
     top(view.site ?? hereUrl, { back: () => { ended = true; render(); } }),
-    el('div', { class: `end${more.length ? ' is-stuck' : state === 'done' ? '' : ' is-still'}` },
+    el('div', { class: `end${more.length || stuck ? ' is-stuck' : state === 'done' ? '' : ' is-still'}` },
       face(walking(), 132, mood(state)),
       el('h2', { class: 'hd', role: 'status', text: head }),
-      more.length ? stuckBox(why, more) : why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null,
+      box ?? (why ? el('p', { class: 'err', role: 'alert', text: why }) : saidNo ? el('p', { class: 'line task', text: COPY.end.saidNo(name(), saidNo) }) : view.workflow?.goal ? el('q', { class: 'task', text: view.workflow.goal }) : null),
       // What it left typed: the tab is the person's now, and the page may save that text on its own (8 Dec ruling).
       view.left?.length ? el('p', { class: 'line task', 'data-left': '', text: COPY.end.leftTyped(name(), view.left, view.leftMore === true) }) : null,
       Object.hasOwn(COPY.end.kept, view.kept ?? '') ? el('p', { class: 'line task', 'data-kept': '', text: COPY.end.kept[view.kept](name()) }) : null,
@@ -1935,7 +1948,7 @@ function history() {
   // With no app page to open (the store reviewer), a row says how the journey went and opens nothing.
   const noApp = account?.noApp === true;
   const row = (one, i) => el('li', {},
-    el(noApp ? 'div' : 'button', { ...(noApp ? {} : { type: 'button', onclick: () => { void chrome.tabs.create({ url: one.url, active: true }).catch(() => undefined); } }), class: 'hist-row', 'data-act': `journey-${i}`, 'data-outcome': one.outcome },
+    el(noApp ? 'div' : 'button', { ...(noApp ? {} : { type: 'button', onclick: () => { void chrome.tabs.create({ url: one.url, active: true }).catch(() => undefined); } }), class: 'hist-row', 'data-act': `journey-${i}`, 'data-outcome': one.outcome, 'data-ending': one.ending ?? undefined },
     face(one.persona, 40),
     el('span', { class: 'hist-t' },
       el('span', { class: 'hist-task', text: one.task }),
