@@ -241,7 +241,8 @@ fn refresh_inner(focus: Option<&str>, io: &Io, background: bool) -> Result<Value
         return Err(login_needed(&io.env));
     }
     // Another issuer under this home shares the file: order with its changes.
-    let taste_lock = Store::taste_lock_for(&account.home, std::time::Duration::from_secs(3))?;
+    let taste_lock = Store::taste_lock_for(&account.home, std::time::Duration::from_secs(3))
+        .map_err(|e| if crate::codex::home_denied(&io.env, "taste.lock") { crate::codex::BLOCKED.into() } else { e })?;
     if !reply_is_current(snapshot.as_ref(), taste::read(&path).as_ref()) {
         return Err(format!(
             "Taste changed while reading; run {} again.",
@@ -418,14 +419,21 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 /// Prints the error and exits [`crate::next_step::SIGNED_OUT`] when its line
 /// says to sign in, else 1.
 fn failed(message: &str, io: &mut Io) -> i32 {
-    let sign_in = message == login_needed(&io.env);
-    // With taste access, a read takes the sign-in's lock next, so a folder Codex denies is what stopped it.
+    io.err(&format!("{message}\n"));
+    if message == login_needed(&io.env) { crate::next_step::SIGNED_OUT } else { 1 }
+}
+
+/// [`failed`] for a read. With taste access, it takes the sign-in's lock next, so a folder Codex denies is what
+/// stopped it, not the sign-in.
+fn read_failed(message: &str, io: &mut Io) -> i32 {
     let has_access = || {
         Account::from_env(&io.env).is_ok_and(|a| Store::new(&a).state().is_some_and(|s| s.signed_in && s.taste))
     };
-    let blocked = sign_in && has_access() && crate::codex::folder_denied(&io.env);
-    io.err(&format!("{}\n", if blocked { crate::codex::BLOCKED } else { message }));
-    if sign_in { crate::next_step::SIGNED_OUT } else { 1 }
+    if message == login_needed(&io.env) && has_access() && crate::codex::folder_denied(&io.env) {
+        io.err(&format!("{}\n", crate::codex::BLOCKED));
+        return crate::next_step::SIGNED_OUT;
+    }
+    failed(message, io)
 }
 
 fn run_read(args: &[String], io: &mut Io) -> i32 {
@@ -464,7 +472,7 @@ fn run_read(args: &[String], io: &mut Io) -> i32 {
             }
             0
         }
-        Err(message) => failed(&message, io),
+        Err(message) => read_failed(&message, io),
     }
 }
 

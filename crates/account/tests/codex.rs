@@ -118,3 +118,19 @@ fn taste_in_codexs_sandbox_never_asks_a_signed_in_person_to_sign_in() {
     std::fs::write(&state, stored.to_string()).unwrap();
     assert_eq!(run(read, &env, &["CODEX_SANDBOX"]), run(read, &env, &[]));
 }
+
+#[test]
+fn taste_says_codex_when_only_the_sign_ins_folder_is_allowed() {
+    // SAFETY: as above.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (_fake, env) = signed_in("codex-taste-copy");
+    let lock = Account::from_env(&env).unwrap().home.join("taste.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let read: fn(&mut Io) -> i32 = |io| taste::run(&["--focus".into(), "web".into()], io);
+    let (plain, plain_code) = run(read, &env, &[]);
+    assert!(!plain.contains(BLOCKED), "{plain}");
+    assert_eq!(run(read, &env, &["CODEX_SANDBOX"]), (format!("{BLOCKED}\n"), plain_code));
+}

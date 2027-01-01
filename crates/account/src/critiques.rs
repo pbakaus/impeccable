@@ -453,7 +453,7 @@ pub(crate) fn send(
         let Ok(_admission) =
             crate::store::Store::critique_lock_for(&account.home, Duration::ZERO)
         else {
-            return Err(Stop::Busy);
+            return Err(if crate::codex::home_denied(&io.env, "critiques.lock") { Stop::Codex } else { Stop::Busy });
         };
         // Under the lock turning critiques off waits for, so a save never starts after it returns.
         if !enabled(io)
