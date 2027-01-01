@@ -2871,7 +2871,7 @@ function watch() {
 
 function setUrl(url) {
   if (!walk || walk.url === url) return;
-  walk.url = url;
+  moved(() => { walk.url = url; });
   // Another page: a sign-in on it pauses again.
   if (walk.past && walk.past !== url) walk.past = null;
   say({ event: 'url', url });
@@ -3008,7 +3008,7 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       for (const [id, loader] of walk.inflight) if (loader !== params.frame.loaderId) walk.inflight.delete(id);
       if (walk.requests) for (const [id, req] of walk.requests) if (req.loaderId !== params.frame.loaderId) walk.requests.delete(id);
       if (walk.inflight.size === 0) walk.quietSince = Date.now();
-      moved(() => setUrl(params.frame.url + (params.frame.urlFragment ?? '')));
+      setUrl(params.frame.url + (params.frame.urlFragment ?? ''));
       tell({ kind: 'navigated', type: params.type, loaderId: params.frame.loaderId });
       break;
     case 'Page.navigatedWithinDocument':
