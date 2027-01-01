@@ -291,6 +291,12 @@ body.is-site-prompt .ask { margin-top: 16px; gap: 14px; padding: 18px; }
 .end .face { margin-bottom: 14px; }
 .end.is-still .face { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--gray-2); }
 .end .hd { font-size: 3rem; }
+/* A journey that broke, in the error's colours. */
+.end.is-stuck .face { box-shadow: 0 0 0 4px var(--paper-raised), 0 0 0 6px var(--vermilion); }
+.stuck { align-self: stretch; display: flex; margin-bottom: 14px; gap: 10px; padding: 13px 14px; border: 1px solid oklch(52% .16 35 / .45); border-radius: 12px; background: var(--vermilion-wash); color: var(--text); font-size: 14px; line-height: 1.45; text-align: left; overflow-wrap: anywhere; }
+.stuck .ic { flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--vermilion); }
+.stuck b { display: block; margin-bottom: 2px; color: var(--ink); font-weight: 600; }
+.stuck p + p { margin-top: 8px; }
 .end-issues { width: 100%; max-width: 34ch; margin: 4px 0 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 10px; text-align: left; font-size: 14px; line-height: 1.45; }
 .end-issues b { font-weight: 600; }
 .end-issues span { color: var(--muted); }

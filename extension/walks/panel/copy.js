@@ -425,6 +425,8 @@ export const COPY = {
       'sign-in': (name) => `${name ? `${name}’s` : 'The'} tab paused for your sign-in, so it stays open for you.`,
     },
     home: 'Done',
+    again: 'Try again',
+    write: 'Write to us',
     /** The list of what a persona ran into, shown in the panel where the account has no app page to open (the store reviewer). */
     issues: (name) => `What ${name || 'your persona'} ran into`,
     see: (name) => `See ${name ? `${name}’s` : 'the'} journey`,
@@ -481,6 +483,7 @@ export const COPY = {
     unguarded: 'The journey couldn’t run its safety checks on this page, so it stopped. Try again.',
     unanswered: (site, name) => told('ended', 'unanswered', { persona: name }),
     'held-too-long': told('ended', 'held-too-long'),
+    'walk-paused': told('ended', 'walk-paused'),
   },
 
   badge: {

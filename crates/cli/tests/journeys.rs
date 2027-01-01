@@ -851,6 +851,13 @@ fn an_answer_from_todays_service_still_reads_whole() {
     for error in ["left-site", "tab-closed", "browser-gone"] {
         assert_ne!(line(error), unknown, "{error}");
     }
+    // Chrome dropped it: it reads as an error, never "No issues." over pages nobody finished looking at.
+    let mut dropped = status("failed", json!({ "finished": false, "steps": 3, "ms": 9000, "replayUrl": null, "doneWhen": [], "issues": [] }));
+    dropped["error"] = json!("walk-paused");
+    answer(&fake, "GET", ONE, 200, dropped);
+    let out = impeccable(&env, &["journeys", "status", "j1"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(said.starts_with('✗') && !said.contains("No issues."), "{said}");
 }
 
 #[test]
