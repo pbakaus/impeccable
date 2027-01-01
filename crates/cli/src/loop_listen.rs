@@ -9,6 +9,7 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use impeccable_account::config::Account;
+use impeccable_account::codex;
 use impeccable_account::http::ApiError;
 use impeccable_account::session::{Session, SessionError};
 use impeccable_common::Io;
@@ -609,7 +610,7 @@ pub(crate) fn run(args: &[String], io: &mut Io) -> i32 {
     let _listener = match claim_listener(&account) {
         Ok(f) => f,
         Err(e) => {
-            io.err(&format!("{e}\n"));
+            io.err(&format!("{}\n", if codex::folder_denied(&io.env) { codex::BLOCKED } else { &e }));
             return 1;
         }
     };
@@ -660,6 +661,7 @@ fn format_session_error(err: SessionError) -> (String, bool) {
             "Loop delivery listener is not enabled on this server.".into(),
             true,
         ),
+        other if codex::blocked(&impeccable_common::process_env(), &other) => (codex::BLOCKED.into(), false),
         other => (format!("Loop listener error: {other:?}"), false),
     }
 }

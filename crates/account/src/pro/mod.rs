@@ -1275,6 +1275,9 @@ pub fn report(io: &mut Io, outcome: &Refreshed) {
     match outcome {
         Refreshed::Ready { .. } => io.err("Pro rules: ready.\n"),
         Refreshed::NotEntitled => io.err("Pro rules: not included with this account.\n"),
+        Refreshed::Unavailable(_) | Refreshed::Failed(_) if crate::codex::blocks(&io.env) => {
+            io.err(&format!("{}\n", crate::codex::BLOCKED))
+        }
         other => io.err(&format!("Pro rules: not ready ({other}).\n")),
     }
 }

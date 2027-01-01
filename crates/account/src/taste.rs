@@ -269,6 +269,7 @@ fn refresh_inner(focus: Option<&str>, io: &Io, background: bool) -> Result<Value
             if background { write_bg_paused(&account, state.login, "keychain"); }
             return Err(error.clone());
         }
+        Err(ref error) if crate::codex::blocked(&io.env, error) => return Err(crate::codex::BLOCKED.into()),
         Err(SessionError::Busy(ref error)) => return Err(error.clone()),
         Err(error) => return Err(error.to_string()),
         _ => return Err("The account service returned invalid taste.".into()),
@@ -417,8 +418,14 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
 /// Prints the error and exits [`crate::next_step::SIGNED_OUT`] when its line
 /// says to sign in, else 1.
 fn failed(message: &str, io: &mut Io) -> i32 {
-    io.err(&format!("{message}\n"));
-    if message == login_needed(&io.env) { crate::next_step::SIGNED_OUT } else { 1 }
+    let sign_in = message == login_needed(&io.env);
+    // With taste access, a read takes the sign-in's lock next, so a folder Codex denies is what stopped it.
+    let has_access = || {
+        Account::from_env(&io.env).is_ok_and(|a| Store::new(&a).state().is_some_and(|s| s.signed_in && s.taste))
+    };
+    let blocked = sign_in && has_access() && crate::codex::folder_denied(&io.env);
+    io.err(&format!("{}\n", if blocked { crate::codex::BLOCKED } else { message }));
+    if sign_in { crate::next_step::SIGNED_OUT } else { 1 }
 }
 
 fn run_read(args: &[String], io: &mut Io) -> i32 {
@@ -567,6 +574,7 @@ fn note(args: &[String], io: &Io) -> Result<Value, String> {
     let account = Account::from_env(&io.env)?;
     let mut session = Session::load_quietly(&account).map_err(|e| match e {
         SessionError::NotSignedIn | SessionError::Expired => login.clone(),
+        ref e if crate::codex::blocked(&io.env, e) => crate::codex::BLOCKED.into(),
         _ => e.to_string(),
     })?;
     if !session.state.scopes.iter().any(|s| s == "taste:write") { return Err(login); }
@@ -575,6 +583,7 @@ fn note(args: &[String], io: &Io) -> Result<Value, String> {
     let value = session.call(|c, token| c.post_json(&url, token, body.clone())).map_err(|e| match e {
         SessionError::Api(ref api) if api.not_entitled() => TASTE_IS_PRO.to_string(),
         SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401 | 403, .. }) => login.to_string(),
+        ref e if crate::codex::blocked(&io.env, e) => crate::codex::BLOCKED.into(),
         _ => e.to_string(),
     })?;
     if !matches!(value["outcome"].as_str(), Some("recorded" | "duplicate" | "paused" | "full")) {

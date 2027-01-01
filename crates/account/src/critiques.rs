@@ -218,6 +218,8 @@ pub(crate) enum Stop {
     Expired,
     Switched,
     Busy,
+    /// Codex's sandbox kept the sign-in from being read or renewed.
+    Codex,
     /// This sign-in lacks `critiques:write` and signing in again would grant it.
     NoScope,
 }
@@ -385,7 +387,8 @@ pub(crate) fn send(
             .filter(|d| !d.is_zero())
     };
     let wait = left().ok_or(Stop::Slow)?.min(local_budget);
-    let session = Session::load_for_upload(&account, wait).ok_or(Stop::Unreadable)?;
+    let or_codex = |stop, env| if crate::codex::blocks(env) { Stop::Codex } else { stop };
+    let session = Session::load_for_upload(&account, wait).ok_or_else(|| or_codex(Stop::Unreadable, &io.env))?;
     let has_scope =
         |s: &crate::store::State| s.scopes.iter().any(|s| s == crate::oauth::CRITIQUES_SCOPE);
     // A service that does not take critiques at all has nothing to sign in for.
@@ -428,9 +431,9 @@ pub(crate) fn send(
             Some(fresh) => fresh,
             // Out of time, the refresh carries on and may still succeed.
             None if renew_start.elapsed() >= local_budget || left().is_none() => {
-                return Err(Stop::Slow);
+                return Err(or_codex(Stop::Slow, &io.env));
             }
-            None => return Err(Stop::Expired),
+            None => return Err(or_codex(Stop::Expired, &io.env)),
         }
     } else {
         session
@@ -438,7 +441,7 @@ pub(crate) fn send(
     if !session.matches_upload(&state) {
         return Err(Stop::Switched);
     }
-    let token = session.existing_access_token().ok_or(Stop::Expired)?;
+    let token = session.existing_access_token().ok_or_else(|| or_codex(Stop::Expired, &io.env))?;
     let url = format!("{}{path}", account.issuer);
     for attempt in 0..2 {
         // Re-check the server-controlled critique-uploads gate before every attempt (including
@@ -547,6 +550,7 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         Stop::Unreadable => not_saved(format!("your sign-in couldn't be read; {relogin}")),
         Stop::Expired => not_saved(format!("your sign-in expired; {relogin}")),
         Stop::Switched => not_saved("you signed in or out while it was saving; save the critique again"),
+        Stop::Codex => not_saved(crate::codex::BLOCKED_LINE),
         Stop::Busy => not_saved("another critique was uploading; save this one again to upload it"),
         Stop::NoScope => {
             Some(format!("Not saved to Impeccable: this sign-in can't save critiques; {relogin}\n"))
@@ -591,6 +595,9 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
         return not_saved(crate::uploads::sign_in_again(&io.env));
     }
     if crate::uploads::subjectless(&signed_in.0) {
+        if crate::codex::blocks(&io.env) {
+            return not_saved(crate::codex::BLOCKED_LINE);
+        }
         // The renewal that learns the subject timed out (it carries on) or failed (no marker is
         // set, so the next save tries again). Either way, saving again is the step.
         return not_saved("your sign-in couldn't be renewed in time; save the critique again to retry");
@@ -700,6 +707,7 @@ fn upload(io: &mut Io, snapshot: &SavedReport, report: Report, quiet: bool) -> O
             ))
         }
         Err(ApiError::Status { .. }) => not_saved("Impeccable had a problem; the report is saved locally. Run it again to save it.".to_string()),
+        Err(ApiError::Network(_)) if crate::codex::network_off(&io.env) => not_saved(crate::codex::BLOCKED_LINE),
         Err(ApiError::Network(_)) => not_saved("Impeccable couldn't be reached; the report is saved locally. Run it again to save it.".to_string()),
     }
 }
@@ -786,6 +794,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         Ok(ref answer) if answer.get("forgot").and_then(Value::as_u64).is_some() => {
             io.out("Critique history deleted; sync is off.\n");
             0
+        }
+        Err(ref e) if crate::codex::blocked(&io.env, e) => {
+            io.err(&format!("Critique sync is off, but deleting your history couldn't be confirmed. {}\n", crate::codex::BLOCKED_LINE));
+            1
         }
         _ => {
             let forget_cmd = crate::next_step::command(&io.env, "critiques forget");

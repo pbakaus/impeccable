@@ -537,6 +537,7 @@ pub(crate) fn failure(id: &str, e: &SessionError, env: &std::collections::HashMa
         // The service answered, but not with JSON: the same advice as a seed
         // whose shape this CLI can't read, never "couldn't reach".
         SessionError::Api(ApiError::Network(m)) if m == crate::http::NOT_JSON => UNREADABLE.into(),
+        e if crate::codex::blocked(env, e) => format!("{}\n", crate::codex::BLOCKED),
         e => format!("Couldn't reach your Impeccable account: {e}.\n"),
     }
 }

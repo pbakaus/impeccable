@@ -523,6 +523,7 @@ pub fn run_with(
             io.err(&format!("{msg}\n"));
             return crate::next_step::SIGNED_OUT;
         }
+        Err(e) if crate::codex::blocked(&io.env, &e) => return fail(io, crate::codex::BLOCKED),
         Err(e) => return fail(io, &format!("Couldn't read your setup: {e}.")),
     };
     if json {

@@ -476,6 +476,11 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
             return Stop::Because(code.clone(), why.clone());
         }
     }
+    // The codes and exits each had before, with what stopped them said instead.
+    if crate::codex::blocked(env, &e) {
+        let line = crate::codex::BLOCKED.to_string();
+        return if matches!(e, SessionError::Api(_)) { Stop::Said("unreachable", line) } else { Stop::SignIn(line) };
+    }
     match e {
         SessionError::NotSignedIn => Stop::SignIn(signed_out(env)),
         SessionError::Expired | SessionError::Api(ApiError::Status { status: 401, .. }) => {

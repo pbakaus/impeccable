@@ -159,6 +159,8 @@ fn why_nothing(io: &Io, has_origin: bool, answered: bool) -> String {
             "Not signed in to {service}: run {}\n",
             impeccable_account::login_command(&io.env)
         )
+    } else if !answered && impeccable_account::codex::blocks(&io.env) {
+        format!("{}\n", impeccable_account::codex::BLOCKED)
     } else if !answered {
         format!("Couldn't reach {service} just now. Try again in a moment.\n")
     } else if !has_origin {
