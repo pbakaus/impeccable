@@ -74,6 +74,19 @@ pub fn annotation_file(file: &str, cwd: &str, workspace: Option<&str>) -> String
         if let Some(rel) = strip_root(&abs, Path::new(ws)) {
             return rel;
         }
+        if let Ok(canon_ws) = std::fs::canonicalize(ws) {
+            if let Ok(canon_abs) = std::fs::canonicalize(&abs) {
+                if let Some(rel) = strip_root(&canon_abs, &canon_ws) {
+                    return rel;
+                }
+            } else if !file_path.is_absolute() {
+                if let Ok(canon_cwd) = std::fs::canonicalize(cwd) {
+                    if let Some(rel) = strip_root(&canon_cwd.join(file_path), &canon_ws) {
+                        return rel;
+                    }
+                }
+            }
+        }
     }
     if let Some(rel) = strip_root(&abs, Path::new(cwd)) {
         return rel;
