@@ -1546,7 +1546,7 @@ async function lookOnStage(seen) {
   const stage = await stageNow();
   if (!stage) return seen;
   const inside = await onStage(stage, `(${lookInPage})()`);
-  if (!inside?.value) return signInShows(walk, seen) || mayRead(walk, seen) ? seen : null;
+  if (!inside?.value) return signInShows(walk, seen) ? seen : null;
   const own = inside.value;
   const focus = seen.focus === 'frame' && (await focusOnStage(stage)) ? own.focus : seen.focus;
   return { ...seen, password: seen.password || own.password, filled: seen.filled || own.filled, maybe: seen.maybe || own.maybe, focus };
