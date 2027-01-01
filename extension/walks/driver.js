@@ -1483,6 +1483,14 @@ export const passwordIn = async () => mayRead(walk, await look());
  * wherever the page's CSP lets it.
  */
 const READER = 'impeccable-walk-read';
+/** That world on the page itself, made once a document. */
+async function readerWorld(tab) {
+  if (tab.reader?.loader === tab.loader) return tab.reader.context;
+  const { loader } = tab;
+  const { executionContextId } = await cmd('Page.createIsolatedWorld', { frameId: tab.mainFrame, worldName: READER });
+  tab.reader = { loader, context: executionContextId };
+  return executionContextId;
+}
 /**
  * The one read that needs the page's own world, from an older server that sends code: the consent rules it loads into
  * each document (`loadConsent`) keep their state there, and `readConsentState`, `consentSeen` and `markConsentSeen`
@@ -3369,7 +3377,7 @@ async function evaluateOnStage(req, at) {
   // What the page draws over the stage there takes the press: said as a control covered in the page is.
   if (req.helper === 'clickByText' && value.point && !value.covered && !(await pointOnStage(stage, value.point.x, value.point.y).catch(() => false))) value = { ...value, covered: 'the page around it' };
   if (route === 'both') {
-    const outside = await cmd('Runtime.evaluate', { expression: await serverExpression(req), contextId: tab.lookout.context, returnByValue: true });
+    const outside = await cmd('Runtime.evaluate', { expression: await serverExpression(req), contextId: await readerWorld(tab), returnByValue: true });
     value = together(req.helper, value, outside.result?.value);
   }
   if (tab.secretStoreFull) throw fail('NotAllowed', 'too many secrets in this walk to read the page safely');
@@ -3995,11 +4003,8 @@ async function hearTree() {
 /** The top document's element that has focus, by number (a frame, where focus is inside one), or null. Read in the walk's own reading world. */
 async function focusedNode() {
   const tab = walk;
-  if (tab.reader?.loader !== tab.loader) {
-    const { executionContextId } = await cmd('Page.createIsolatedWorld', { frameId: tab.mainFrame, worldName: READER });
-    tab.reader = { loader: tab.loader, context: executionContextId };
-  }
-  const { result } = await cmd('Runtime.evaluate', { expression: 'document.activeElement', contextId: tab.reader.context }).catch(() => ({}));
+  const contextId = await readerWorld(tab);
+  const { result } = await cmd('Runtime.evaluate', { expression: 'document.activeElement', contextId }).catch(() => ({}));
   if (!result?.objectId) return null;
   const id = (await cmd('DOM.describeNode', { objectId: result.objectId }).catch(() => null))?.node?.backendNodeId ?? null;
   await cmd('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
@@ -4477,11 +4482,7 @@ export const ops = {
       let world = {};
       // A helper names its world; an older server's code is matched for the consent rules' mark.
       if (req.helper !== undefined ? !pageWorld.includes(req.helper) : !PAGE_WORLD.test(source)) {
-        if (tab.reader?.loader !== tab.loader) {
-          const { executionContextId } = await cmd('Page.createIsolatedWorld', { frameId: tab.mainFrame, worldName: READER });
-          tab.reader = { loader: tab.loader, context: executionContextId };
-        }
-        world = { contextId: tab.reader.context };
+        world = { contextId: await readerWorld(tab) };
       }
       return cmd('Runtime.evaluate', { expression: source, returnByValue: true, awaitPromise: true, userGesture: true, ...world });
     };

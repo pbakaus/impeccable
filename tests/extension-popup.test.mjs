@@ -646,8 +646,12 @@ test('the side panel shows a persona who is stuck, as it happens and at the end'
   assert.deepEqual(live(), [true, 3]);
   await h.show(reduce(STUBS.stuck, { type: 'step', step: { n: 4, did: 'Clicked “Menu”' } }));
   assert.deepEqual(live(), [false, 3], 'one that worked ends it');
-  await h.show([{ n: 4, did: 'Tried to click “Menu”', missed: true }, { n: 4, did: 'Clicked “Menu”' }].reduce((view, step) => reduce(view, { type: 'step', step }), STUBS.stuck));
-  assert.equal(h.app.querySelectorAll('[data-missed]').length, 3, 'a step told again keeps no mark it lost');
+  const marked = [];
+  for (const step of [{ n: 4, did: 'Tried to click “Menu”', missed: true }, { n: 4, did: 'Clicked “Menu”' }]) {
+    await h.show(reduce(STUBS.stuck, { type: 'step', step }));
+    marked.push(h.app.querySelectorAll('[data-missed]').length);
+  }
+  assert.deepEqual(marked, [4, 3], 'a step told again keeps no mark it lost');
   const scrolls = [1, 2].map((n) => ({ type: 'step', step: { n, did: 'Tried to scroll down', missed: true } }));
   await h.show(scrolls.reduce(reduce, { ...STUBS.stuck, steps: [] }));
   assert.deepEqual(live(), [false, 2]);

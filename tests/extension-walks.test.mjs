@@ -1089,7 +1089,7 @@ describe('walk worker', () => {
     const names = ['DOM.getNodeForLocation', 'DOM.describeNode', 'Page.getFrameTree', 'DOM.getFrameOwner', 'DOM.getBoxModel', 'Runtime.evaluate', 'Page.getLayoutMetrics', 'Page.createIsolatedWorld'];
     const kept = Object.fromEntries(names.map((name) => [name, answers[name]]));
     const site = { id: 'site-1', url: 'https://site.example/' };
-    let height = 555, top = 45, scrolls = 0, meanwhile = null;
+    let height = 555, top = 45, scrolls = 0, meanwhile = null, linksIn = null;
     const ran = [];
     const size = (width, h) => ({ result: { value: { width, height: h } } });
     Object.assign(answers, {
@@ -1101,10 +1101,11 @@ describe('walk worker', () => {
       'Page.getLayoutMetrics': (_params, target) => ({ cssLayoutViewport: { clientWidth: 800, clientHeight: target?.sessionId ? height : 600 }, cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 }, visualViewport: { clientWidth: 800 } }),
       'Page.createIsolatedWorld': ({ worldName }, target) => {
         if (target?.sessionId && worldName === 'impeccable-walk-read') { const now = meanwhile; meanwhile = null; now?.(); }
-        return { executionContextId: target?.sessionId ? 900 : 1 };
+        return { executionContextId: target?.sessionId ? 900 : worldName === 'impeccable-walk-read' ? 2 : 1 };
       },
-      'Runtime.evaluate': ({ expression }, target) => {
+      'Runtime.evaluate': ({ expression, contextId }, target) => {
         const inside = Boolean(target?.sessionId);
+        if (!inside && /^\(function pageLinks/.test(expression)) linksIn = contextId;
         if (/^\(\{ width: innerWidth/.test(expression)) return size(800, inside ? height : 600);
         if (/^\(function clickByText/.test(expression)) { ran.push(inside ? 'stage' : 'page'); if (inside) top -= scrolls; return { result: { value: inside ? { clicked: 'pricing', href: 'https://site.example/pricing', point: { x: 100, y: 20 }, target: { x: 80, y: 10, width: 40, height: 20 }, view: { width: 800, height } } : null } }; }
         if (/^\(function pageLinks/.test(expression)) return { result: { value: inside ? ['https://site.example/pricing'] : ['http://localhost:3000/'] } };
@@ -1126,6 +1127,8 @@ describe('walk worker', () => {
       const { value } = await find();
       assert.deepEqual([value.point, value.target, value.view, value.href], [{ x: 100, y: 65 }, { x: 80, y: 55, width: 40, height: 20 }, { width: 800, height: 600 }, '/pricing']);
       assert.deepEqual((await ops.evaluate({ helper: 'pageLinks', args: [] })).value, ['https://site.example/pricing', 'http://localhost:3000/']);
+      // Never in the world that hears the person's own input (1).
+      assert.equal(linksIn, 2);
       // Finding it scrolled the page round the frame by 20: the point is where the control is now.
       scrolls = 20;
       assert.deepEqual((await find()).value.point, { x: 100, y: 45 });
