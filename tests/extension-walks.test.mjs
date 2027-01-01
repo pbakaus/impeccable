@@ -3347,6 +3347,12 @@ describe('walk worker', () => {
       for (const listener of listeners['debugger-event']) listener({ tabId: 11, sessionId: 'left' }, 'Page.frameNavigated', { frame: { id: 'left', parentId: 'main', url: 'https://elsewhere.example/' } });
       await settle(20);
       assert.equal(await asked('https://left.frame.claudeusercontent.com/_t'), false, 'nor one its frame has left');
+      // Or is swapped for another target of its own, elsewhere.
+      for (const [sessionId, url] of [['was', 'https://left.frame.claudeusercontent.com/'], ['is', 'https://elsewhere.example/']]) fire('Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: 'swapped', url }, waitingForDebugger: false });
+      await settle(20);
+      fire('Target.detachedFromTarget', { sessionId: 'was' });
+      await settle(20);
+      assert.equal(await asked('https://left.frame.claudeusercontent.com/_t'), false, 'nor one whose frame was swapped');
       // The page goes: Chrome's own rule goes with it, not at the next check.
       fire('Page.frameNavigated', { frame: { id: 'main', loaderId: 'next', url: 'https://claude.ai/next' } });
       await settle(20);

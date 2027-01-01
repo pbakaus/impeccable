@@ -753,6 +753,8 @@ async function armFrame(tab, { sessionId, targetInfo, waitingForDebugger }) {
   // is turned on, are heard and guarded too (cross-model floor read on #1950). Its top frame is the target itself.
   (tab.frames ??= new Set()).add(sessionId);
   (tab.frameTargets ??= new Map()).set(sessionId, { targetId: targetInfo.targetId, url: targetInfo.url });
+  // Before any await, so what is heard of the frame later always has the last word. A target with no page yet says nothing.
+  if (hostOf(targetInfo.url)) void artifactAt(tab, targetInfo.targetId, targetInfo.url);
   if (lookOnly()) (tab.lookedAt ??= new Set()).add(targetInfo.targetId);
   try {
     await to('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
@@ -764,10 +766,6 @@ async function armFrame(tab, { sessionId, targetInfo, waitingForDebugger }) {
     // Its host is held before it runs (one already running, from now): what its workers start too (cross-model read).
     await frameLoads(tab, targetInfo.url);
     if (walk !== tab) return;
-    // One already there when the walk came: its page was never asked for here. Where it is by now, unless it has asked
-    // for an artifact since.
-    const own = tab.frameTargets?.get(sessionId);
-    if (own && !tab.artifacts?.has(own.targetId)) await artifactAt(tab, own.targetId, own.url);
     if (waitingForDebugger !== false) await to('Runtime.runIfWaitingForDebugger');
   } catch {
     // One waiting is left waiting: it never runs. One already running when handed over can't be left unguarded: the
@@ -812,6 +810,7 @@ function frameEvent(sessionId, method, params) {
       const atSignIn = driver.by === 'sign-in';
       // A frame inside it, before its page loads: its host joins the network rules first, as on the page.
       const ready = params.resourceType === 'Document' ? frameLoads(tab, url) : Promise.resolve();
+      if (params.resourceType === 'Document' && params.frameId === tab.frameTargets?.get(sessionId)?.targetId) void artifactAt(tab, params.frameId, url);
       void ready.then(() => (walk !== tab || (tab.ending && !tab.emptying) ? undefined : held(sendTo(tab.tabId, sessionId), params, null, allowed, writable, (refused) => say({ event: 'blocked', what: 'frame', url: refused }), holds, tab.agent).then((became) => {
         // Counted as the page's are, and a write held at a sign-in tells the panel so (cross-model read).
         if (became === 'refused' && !reads(params)) tab.refusedWrites = (tab.refusedWrites ?? 0) + 1;
@@ -3018,7 +3017,8 @@ chrome.debugger?.onEvent.addListener((source, method, params) => {
       if (params.reason !== 'swap') void artifactAt(walk, params.frameId);
       break;
     case 'Page.frameNavigated':
-      if (params.frame.parentId) break;
+      // A frame in the page's own process: where it is now, a page that asked for nothing (about:blank) included.
+      if (params.frame.parentId) { void artifactAt(walk, params.frame.id, params.frame.url); break; }
       noArtifacts(walk);
       if (lookOnly()) walk.leftAt = Date.now();
       walk.mainFrame = params.frame.id;
