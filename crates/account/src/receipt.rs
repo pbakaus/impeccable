@@ -61,6 +61,10 @@ pub fn failed(io: &mut Io, what: &str, quiet: bool) {
 pub fn failed_upload(io: &mut Io, what: &str, error: &crate::http::ApiError, quiet: bool) {
     if quiet || error.not_entitled() { return; }
     use crate::http::ApiError::{Network, Status};
+    if matches!(error, Network(_)) && crate::codex::network_off(&io.env) {
+        io.err(&format!("{what} not saved to Impeccable: {}\n", crate::codex::BLOCKED_LINE));
+        return;
+    }
     let login = format!("Run {}.", crate::next_step::login_command(&io.env));
     let (why, step) = match error {
         Network(_) => ("Impeccable couldn't be reached", "Run it again to save it."),

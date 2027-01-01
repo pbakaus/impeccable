@@ -241,7 +241,8 @@ fn refresh_inner(focus: Option<&str>, io: &Io, background: bool) -> Result<Value
         return Err(login_needed(&io.env));
     }
     // Another issuer under this home shares the file: order with its changes.
-    let taste_lock = Store::taste_lock_for(&account.home, std::time::Duration::from_secs(3))?;
+    let taste_lock = Store::taste_lock_for(&account.home, std::time::Duration::from_secs(3))
+        .map_err(|e| if crate::codex::home_denied(&io.env, "taste.lock") { crate::codex::BLOCKED.into() } else { e })?;
     if !reply_is_current(snapshot.as_ref(), taste::read(&path).as_ref()) {
         return Err(format!(
             "Taste changed while reading; run {} again.",
@@ -269,6 +270,7 @@ fn refresh_inner(focus: Option<&str>, io: &Io, background: bool) -> Result<Value
             if background { write_bg_paused(&account, state.login, "keychain"); }
             return Err(error.clone());
         }
+        Err(ref error) if crate::codex::blocked(&io.env, error) => return Err(crate::codex::BLOCKED.into()),
         Err(SessionError::Busy(ref error)) => return Err(error.clone()),
         Err(error) => return Err(error.to_string()),
         _ => return Err("The account service returned invalid taste.".into()),
@@ -421,6 +423,19 @@ fn failed(message: &str, io: &mut Io) -> i32 {
     if message == login_needed(&io.env) { crate::next_step::SIGNED_OUT } else { 1 }
 }
 
+/// [`failed`] for a read. With taste access, it takes the sign-in's lock next, so a folder Codex denies is what
+/// stopped it, not the sign-in.
+fn read_failed(message: &str, io: &mut Io) -> i32 {
+    let has_access = || {
+        Account::from_env(&io.env).is_ok_and(|a| Store::new(&a).state().is_some_and(|s| s.signed_in && s.taste))
+    };
+    if message == login_needed(&io.env) && has_access() && crate::codex::folder_denied(&io.env) {
+        io.err(&format!("{}\n", crate::codex::BLOCKED));
+        return crate::next_step::SIGNED_OUT;
+    }
+    failed(message, io)
+}
+
 fn run_read(args: &[String], io: &mut Io) -> i32 {
     let result = read_command(args, io);
     match result {
@@ -457,7 +472,7 @@ fn run_read(args: &[String], io: &mut Io) -> i32 {
             }
             0
         }
-        Err(message) => failed(&message, io),
+        Err(message) => read_failed(&message, io),
     }
 }
 
@@ -567,6 +582,7 @@ fn note(args: &[String], io: &Io) -> Result<Value, String> {
     let account = Account::from_env(&io.env)?;
     let mut session = Session::load_quietly(&account).map_err(|e| match e {
         SessionError::NotSignedIn | SessionError::Expired => login.clone(),
+        ref e if crate::codex::blocked(&io.env, e) => crate::codex::BLOCKED.into(),
         _ => e.to_string(),
     })?;
     if !session.state.scopes.iter().any(|s| s == "taste:write") { return Err(login); }
@@ -575,6 +591,7 @@ fn note(args: &[String], io: &Io) -> Result<Value, String> {
     let value = session.call(|c, token| c.post_json(&url, token, body.clone())).map_err(|e| match e {
         SessionError::Api(ref api) if api.not_entitled() => TASTE_IS_PRO.to_string(),
         SessionError::NotSignedIn | SessionError::Expired | SessionError::Api(ApiError::Status { status: 401 | 403, .. }) => login.to_string(),
+        ref e if crate::codex::blocked(&io.env, e) => crate::codex::BLOCKED.into(),
         _ => e.to_string(),
     })?;
     if !matches!(value["outcome"].as_str(), Some("recorded" | "duplicate" | "paused" | "full")) {

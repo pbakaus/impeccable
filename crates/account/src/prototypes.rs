@@ -17,7 +17,8 @@ pub fn after_accept(io: &mut Io, session_id: &str, root: &Path, target: &str, va
 
 pub fn after_accept_quiet(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u64, accepted_at: (&str, i64), quiet: bool) {
     if let Some(reason) = upload(io, session_id, root, target, variants, accepted_at, quiet).filter(|_| !quiet) {
-        io.err(&format!("Not saved to Impeccable: {reason}. Run it again to save it.\n"));
+        let again = if reason == crate::codex::BLOCKED_LINE { "" } else { ". Run it again to save it." };
+        io.err(&format!("Not saved to Impeccable: {reason}{again}\n"));
     }
 }
 
@@ -99,6 +100,7 @@ fn upload(io: &mut Io, session_id: &str, root: &Path, target: &str, variants: u6
         Err(ApiError::Status { status: 429, .. }) => "you've reached the upload limit".into(),
         Err(ApiError::Status { status: 400 | 413, .. }) => "the account service refused it; update with npx impeccable update".into(),
         Err(ApiError::Status { .. }) => "Impeccable had a problem".into(),
+        Err(ApiError::Network(_)) if crate::codex::network_off(&io.env) => crate::codex::BLOCKED_LINE.into(),
         Err(ApiError::Network(_)) => "Impeccable couldn't be reached".into(),
     })
 }
@@ -111,6 +113,7 @@ fn stopped(stop: Stop, relogin: &str) -> Option<String> {
         Stop::Unreadable => format!("your sign-in couldn't be read; {relogin}"),
         Stop::Expired => format!("your sign-in expired; {relogin}"),
         Stop::Switched => "you signed in or out while it was saving".into(),
+        Stop::Codex => crate::codex::BLOCKED_LINE.into(),
         Stop::Busy => "another upload was running".into(),
         Stop::NoScope => format!("this sign-in can't save prototypes; {relogin}"),
     })

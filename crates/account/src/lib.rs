@@ -10,6 +10,7 @@ extern crate self as impeccable_account;
 #[path = "../tests/support/fake.rs"]
 mod test_fake;
 
+pub mod codex;
 pub mod config;
 pub mod critique_run;
 pub mod critiques;
@@ -576,6 +577,9 @@ fn sign_in_with_options(
 
 /// A failed sign-in, ending with the command that tries again.
 pub(crate) fn sign_in_failed(env: &HashMap<String, String>, e: &str) -> String {
+    if Account::from_env(env).is_ok() && codex::blocks(env) {
+        return codex::BLOCKED.into();
+    }
     format!("Sign-in failed: {}. {}", e.trim_end_matches('.'), next_step::run_login(env))
 }
 
@@ -701,6 +705,10 @@ pub fn run_logout(args: &[String], io: &mut Io) -> i32 {
             io.err("Not signed in.\n");
             0
         }
+        Err(_) if codex::folder_denied(&io.env) => {
+            io.err(&format!("{}\n", codex::BLOCKED));
+            1
+        }
         Err(e) => {
             io.err(&format!("Sign-out failed: {e}.\n"));
             1
@@ -732,10 +740,14 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
                     "account_url": account.issuer,
                     "signed_in": false,
                     "sign_in_needed": reason.as_str(),
-                    "error": format!(
-                        "Sign-in stored in macOS Keychain needs re-authentication. {}",
-                        next_step::run_login(&io.env)
-                    ),
+                    "error": if codex::folder_denied(&io.env) {
+                        codex::BLOCKED.to_string()
+                    } else {
+                        format!(
+                            "Sign-in stored in macOS Keychain needs re-authentication. {}",
+                            next_step::run_login(&io.env)
+                        )
+                    },
                 });
                 io.out(&format!("{v}\n"));
                 return next_step::SIGNED_OUT;
@@ -794,7 +806,7 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
             }
             Err(e) => {
                 v["signed_in"] = true.into();
-                v["error"] = e.to_string().into();
+                v["error"] = if codex::blocked(&io.env, e) { codex::BLOCKED.into() } else { e.to_string().into() };
             }
         }
         io.out(&format!("{v}\n"));
@@ -835,6 +847,10 @@ pub fn run_whoami(args: &[String], io: &mut Io) -> i32 {
         Err(SessionError::KeychainMigrationRefused(msg)) => {
             io.err(&format!("{msg}\n"));
             next_step::SIGNED_OUT
+        }
+        Err(e) if codex::blocked(&io.env, &e) => {
+            io.err(&format!("{}\n", codex::BLOCKED));
+            1
         }
         Err(e) => {
             io.err(&format!(

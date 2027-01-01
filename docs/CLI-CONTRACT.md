@@ -3582,6 +3582,20 @@ connect (429) waits at least its `Retry-After` in seconds (30 when it gives
 none, at most 3600) plus up to a fifth more, and prints `loop listen: the service
 asked this sign-in to slow down; connecting again in <n>s`.
 
+## Blocked by Codex's sandbox
+
+Codex runs commands in a sandbox with no network (`CODEX_SANDBOX` and
+`CODEX_SANDBOX_NETWORK_DISABLED` are set) or, with network on, no writes to the
+sign-in's folder, which renewing a sign-in needs. When `CODEX_SANDBOX` is set
+and one of those is what failed, commands that need the account print
+`Codex is blocking Impeccable from going online.` and the lines to add to
+`~/.codex/config.toml`, in place of the outage or sign-in line. An upload that
+didn't land says the first sentence alone after `Not saved to Impeccable:`. Only the words change: the exit
+codes and the `--json` shapes and codes are the ones each failure had, so
+`taste` and journeys still exit 4 for a folder they can't write. An outage with
+network on, and a sign-in that is missing, expired or refused, read as they do
+outside Codex.
+
 ## DESIGN.md sync
 
 There is no `impeccable health` verb and no `impeccable uploads` verb any more:

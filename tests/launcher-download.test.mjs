@@ -29,7 +29,7 @@ const HOSTILE_PATH = `")do,echo,pwned>${MARKER}${INJECT}("%comspec%!comspec!^;=`
 // The release asset this host's launcher asks for (the cmd tests pin AMD64).
 const ASSET = `impeccable-${WINDOWS ? 'windows' : process.platform === 'darwin' ? 'darwin' : 'linux'}-${!WINDOWS && process.arch === 'arm64' ? 'arm64' : 'x64'}${WINDOWS ? '.exe' : ''}`;
 
-async function exercise(t, scenario, planted = [], reported = '') {
+async function exercise(t, scenario, planted = [], reported = '', extraEnv = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'impeccable-launcher-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const scripts = path.join(root, 'skill scripts');
@@ -260,6 +260,7 @@ async function exercise(t, scenario, planted = [], reported = '') {
     HOME: home, USERPROFILE: home, TEMP: root, TMP: root,
     IMPECCABLE_HOME: cache,
     IMPECCABLE_DOWNLOAD_BASE: `http://127.0.0.1:${server.address().port}`,
+    ...extraEnv,
     ...(WINDOWS ? { SystemRoot: process.env.SystemRoot, ComSpec: COMSPEC, PROCESSOR_ARCHITECTURE: scenario === 'arm64-fallback' ? 'ARM64' : 'AMD64' } : {}),
   };
   const run = () => new Promise((resolve, reject) => {
@@ -298,6 +299,23 @@ async function exercise(t, scenario, planted = [], reported = '') {
   assert.equal(requests.length, noDownload ? 0 : scenario.startsWith('outage-') ? 3 : 1,
     'cache failures, a missing digest and a verified cache make no request; other scenarios download once');
   return { ...result, survivors, files: fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).sort() : [], requests, cacheDir, root };
+}
+
+// In Codex's sandbox the setup advice shrinks to who is blocking and the one command that works.
+for (const [scenario, network, blocked] of [
+  ['cache-directory-failure', 'on', true],
+  ['cache-write-failure', 'on', true],
+  ['transport-failure', 'off', true],
+  ['transport-failure', 'on', false],
+]) {
+  test(`launcher ${blocked ? 'names' : 'does not blame'} Codex for ${scenario} with its network ${network}`, { skip: WINDOWS ? 'POSIX launcher' : false }, async t => {
+    const result = await exercise(t, scenario, [], '', { CODEX_SANDBOX: 'seatbelt', ...(network === 'off' ? { CODEX_SANDBOX_NETWORK_DISABLED: '1' } : {}) });
+    assert.equal(result.status, 127, JSON.stringify(result));
+    assert.equal(/Codex/.test(result.stderr), blocked, result.stderr);
+    if (!blocked) return;
+    assert.ok(result.stderr.includes(`"${result.root}/skill scripts/impeccable" engine-probe`), result.stderr);
+    assert.doesNotMatch(result.stderr, /IMPECCABLE_HOME|IMPECCABLE_BIN|curl exit/);
+  });
 }
 
 for (const scenario of ['cache-directory-failure', 'cache-write-failure', 'download-failure', 'transport-failure']) {
