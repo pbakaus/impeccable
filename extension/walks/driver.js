@@ -317,8 +317,13 @@ export function releaseMouse(tab = walk) {
   const m = tab?.mouse;
   if (!m?.down || tab.lost) return Promise.resolve();
   m.down = false;
-  return sendTo(tab.tabId)('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
+  return sendTo(tab.tabId, m.on?.session)('Input.dispatchMouseEvent', { type: 'mouseReleased', ...pointOf(m), button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
 }
+/**
+ * The pointer's point for the target it is on: the window's, or the stage's own (`stageUnder`). Chrome makes a point sent
+ * to a frame smaller by the page's zoom, as a page not made for phones is drawn on one, so it is made that much bigger.
+ */
+const pointOf = ({ x, y, on }) => (on ? { x: (x - on.x) / on.zoom, y: (y - on.y) / on.zoom } : { x, y });
 
 export function fence() {
   fences += 1;
@@ -2569,7 +2574,7 @@ const reachable = () => (walk.goes && !lookOnly() ? walk.writable : walk.allowed
  * that is no sign-in and no page of ours, and that is what the window shows at its middle. Only on a site the walk may
  * change things on, never one it only looks at, and never for the person's own agent, whose reach is agent.js's. Its site
  * is settled the first time it is seen on a document: a frame that then goes to another site is a stage no more.
- * `{ frameId, origin, to, session, owner, x, y, view }`: `to` sends to the target it runs in, `x` and `y` its corner.
+ * `{ frameId, origin, to, session, owner, x, y, view, zoom }`: `to` sends to the target it runs in, `x` and `y` its corner.
  */
 async function stageNow() {
   const tab = walk;
@@ -2580,8 +2585,8 @@ async function stageNow() {
     const frames = [...(frameTree.childFrames ?? []).map(({ frame }) => ({ frameId: frame.id, session: null, frame })), ...held];
     if (!frames.length) return null;
     // In the walk's own world, made again where the document has changed since.
-    const view = (await inLookout('({ width: innerWidth, height: innerHeight })'))?.value;
-    if (!view || walk !== tab) return null;
+    const { zoom = 1, ...view } = (await inLookout('({ width: innerWidth, height: innerHeight, zoom: visualViewport.scale })'))?.value ?? {};
+    if (!view.width || walk !== tab) return null;
     await cmd('DOM.getDocument', { depth: 0 });
     for (const { frameId, session, frame } of frames) {
       // Owned by an element of the page itself: a frame inside another frame has no owner here.
@@ -2605,7 +2610,7 @@ async function stageNow() {
       if (mid.backendNodeId !== owner && mid.frameId !== frameId) continue;
       if (tab.stage?.loader !== tab.loader) tab.stage = { loader: tab.loader, frameId, origin };
       if (tab.stage.frameId !== frameId || tab.stage.origin !== origin || walk !== tab) return null;
-      return { frameId, origin, to, session, owner, ...at, view };
+      return { frameId, origin, to, session, owner, ...at, view, zoom };
     }
   } catch { /* between documents: none */ }
   return null;
@@ -2626,6 +2631,15 @@ async function onStage(stage, expression) {
 async function pointOnStage(stage, x, y) {
   const hit = await nodeAt(x, y);
   return hit.backendNodeId === stage.owner || hit.frameId === stage.frameId;
+}
+/**
+ * The stage at window point (x, y) when it runs in a process of its own, else null: the pointer's events go straight to
+ * it. Sent to the tab, they reach the frame only while the tab shows: in one behind another tab, Chrome gives them to
+ * the page round the frame, so nothing in it was clicked (measured on Chrome for Testing 158). Keys follow focus there.
+ */
+async function stageUnder(x, y) {
+  const stage = await stageNow();
+  return stage?.session && (await pointOnStage(stage, x, y).catch(() => false)) ? stage : null;
 }
 /** Whether focus is in the stage: the page's own focus is then the frame's element, through open shadow roots. */
 const PAGE_FOCUS = '(() => { let el = document.activeElement; while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement; return el; })()';
@@ -4641,20 +4655,23 @@ export const ops = {
         overtaken(at);
         return hit.node;
       };
+      // What a press began on has the pointer until it is let go, as Chrome itself has it.
+      const hand = (event) => (m.on?.to ?? cmd)('Input.dispatchMouseEvent', { ...event, ...pointOf(m) });
       // A wheel turned where the pointer is: the page scrolls as it would for a person.
       if (action === 'wheel') {
         const [wx, wy] = Number.isFinite(x) && Number.isFinite(y) ? [x, y] : [m.x, m.y];
+        const on = m.down ? m.on : await stageUnder(wx, wy);
         await onOwnSite(wx, wy);
-        [m.x, m.y] = [wx, wy];
-        await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x: m.x, y: m.y, deltaX: Number(dx) || 0, deltaY: Number(dy) || 0 });
+        [m.x, m.y, m.on] = [wx, wy, on];
+        await hand({ type: 'mouseWheel', deltaX: Number(dx) || 0, deltaY: Number(dy) || 0 });
         return {};
       }
       let aimed;
       if (action === 'move' || action === 'click') {
+        const on = m.down ? m.on : await stageUnder(x, y);
         aimed = await onOwnSite(x, y);
-        m.x = x;
-        m.y = y;
-        await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: m.down ? 'left' : 'none', buttons: m.down ? 1 : 0 });
+        [m.x, m.y, m.on] = [x, y, on];
+        await hand({ type: 'mouseMoved', button: m.down ? 'left' : 'none', buttons: m.down ? 1 : 0 });
       }
       // A native list is focused, never opened (`focusListAt`).
       if (action === 'click') {
@@ -4666,12 +4683,14 @@ export const ops = {
       if (action === 'down' || action === 'click') {
         // Checked again just before the press: what the page moved under the pointer since is not pressed. Chrome gives no
         // way to check and press as one, so the network boundary is what holds a frame that slips in between (net-hold.js).
+        const on = await stageUnder(m.x, m.y);
         const under = await onOwnSite(m.x, m.y);
         if (aimed !== undefined && under !== aimed) throw fail('NotAllowed', 'what was under the pointer changed');
         overtaken(at);
         m.down = true;
+        m.on = on;
         walk.lastInputAt = Date.now();
-        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: m.x, y: m.y, button: 'left', buttons: 1, clickCount: 1 }));
+        await pressing(req, () => hand({ type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1 }));
       }
       if (action === 'up' || action === 'click') {
         if (action === 'up') {
@@ -4683,14 +4702,14 @@ export const ops = {
             // neither mouseup nor click, and the next move holds no button (Greptile on #1932).
             if (m.down) {
               m.down = false;
-              await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
+              await hand({ type: 'mouseReleased', button: 'none', buttons: 0, clickCount: 0 }).catch(() => undefined);
             }
             throw err;
           }
         }
         // A button pressed is let go of whatever came meanwhile: a pause never leaves it held down.
         m.down = false;
-        await pressing(req, () => cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: m.x, y: m.y, button: 'left', buttons: 0, clickCount: 1 }));
+        await pressing(req, () => hand({ type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1 }));
       }
       return {};
     });

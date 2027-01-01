@@ -1086,14 +1086,14 @@ describe('walk worker', () => {
   it('reads and presses in the frame that fills the window, in the page’s own points, and in no other', async () => {
     const { ops } = await walked();
     page.seen = {};
-    const names = ['DOM.getNodeForLocation', 'DOM.describeNode', 'Page.getFrameTree', 'DOM.getFrameOwner', 'DOM.getBoxModel', 'Runtime.evaluate', 'Page.getLayoutMetrics', 'Page.createIsolatedWorld'];
+    const names = ['DOM.getNodeForLocation', 'DOM.describeNode', 'Page.getFrameTree', 'DOM.getFrameOwner', 'DOM.getBoxModel', 'Runtime.evaluate', 'Page.getLayoutMetrics', 'Page.createIsolatedWorld', 'Input.dispatchMouseEvent'];
     const kept = Object.fromEntries(names.map((name) => [name, answers[name]]));
     const site = { id: 'site-1', url: 'https://site.example/' };
-    let height = 555, top = 45, scrolls = 0, meanwhile = null, linksIn = null, stale = false, over = false;
-    const ran = [];
-    const size = (width, h) => ({ result: { value: { width, height: h } } });
+    let height = 555, top = 45, scrolls = 0, meanwhile = null, linksIn = null, stale = false, over = false, zoom = 1;
+    const ran = [], hand = [];
     Object.assign(answers, {
       'Page.getFrameTree': (_params, target) => ({ frameTree: { frame: target?.sessionId === 'st1' ? { ...site, securityOrigin: new URL(site.url).origin } : { id: 'main', loaderId: 'l1', url: 'http://localhost:3000/' } } }),
+      'Input.dispatchMouseEvent': ({ type, x, y, button }, target) => { hand.push([target?.sessionId ?? 'tab', type, x, y, button]); return {}; },
       'DOM.getFrameOwner': ({ frameId }) => { if (frameId !== 'site-1') throw new Error('not here'); return { backendNodeId: 70 }; },
       'DOM.getBoxModel': () => ({ model: { content: [0, top, 800, top, 800, top + height, 0, top + height] } }),
       'DOM.describeNode': ({ backendNodeId }) => ({ node: backendNodeId === 70 ? { nodeName: 'IFRAME', frameId: 'site-1', backendNodeId: 70 } : { nodeName: 'BUTTON' } }),
@@ -1113,7 +1113,7 @@ describe('walk worker', () => {
           if (stale) { stale = false; throw new Error('Cannot find context with specified id'); }
           linksIn = contextId;
         }
-        if (/^\(\{ width: innerWidth/.test(expression)) return size(800, inside ? height : 600);
+        if (/^\(\{ width: innerWidth/.test(expression)) return { result: { value: { width: 800, height: inside ? height : 600, ...(inside ? {} : { zoom }) } } };
         if (/^\(function clickByText/.test(expression)) { ran.push(inside ? 'stage' : 'page'); if (inside) top -= scrolls; return { result: { value: inside ? { clicked: 'pricing', href: 'https://site.example/pricing', point: { x: 100, y: 20 }, target: { x: 80, y: 10, width: 40, height: 20 }, view: { width: 800, height } } : null } }; }
         if (/^\(function pageLinks/.test(expression)) return { result: { value: inside ? ['https://site.example/pricing'] : ['http://localhost:3000/'] } };
         if (/^\(function (?:arm|read)Press/.test(expression)) return { result: { value: inside ? 'stage' : 'page' } };
@@ -1131,6 +1131,17 @@ describe('walk worker', () => {
       await settle(5);
       // Pressed first on the document: its world is not made yet.
       assert.deepEqual(await click(), ['pressed', 3]);
+      // Sent to the frame itself, at its own point: Chrome gives what is sent to a tab behind another to the page round it.
+      assert.deepEqual(hand.splice(0).map((e) => e.join(' ')), ['st1 mouseMoved 100 20 none', 'st1 mousePressed 100 20 left', 'st1 mouseReleased 100 20 left']);
+      // A press the walk was stopped in is let go where it was made.
+      await ops.mouse({ action: 'down' });
+      await (await import('../extension/walks/driver.js')).releaseMouse();
+      assert.deepEqual(hand.map((e) => e.join(' ')), ['st1 mousePressed 100 20 left', 'st1 mouseReleased 100 20 none']);
+      // A page drawn at half its size, as one not made for phones is on a phone.
+      [zoom, hand.length] = [0.5, 0];
+      await click();
+      assert.deepEqual(hand[1], ['st1', 'mousePressed', 200, 40, 'left']);
+      zoom = 1;
       const { value } = await find();
       assert.deepEqual([value.point, value.target, value.view, value.href], [{ x: 100, y: 65 }, { x: 80, y: 55, width: 40, height: 20 }, { width: 800, height: 600 }, '/pricing']);
       assert.deepEqual((await ops.evaluate({ helper: 'pageLinks', args: [] })).value, ['https://site.example/pricing', 'http://localhost:3000/']);
