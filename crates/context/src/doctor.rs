@@ -153,8 +153,18 @@ fn apply_fixes(report: &Report) -> Fixes {
                 skipped.push((entry.id.clone(), format!("{} already exists; not overwriting", rel(canonical, &report.project_root))));
                 continue;
             }
-            let _ = std::fs::create_dir_all(jsp::dirname(canonical));
-            let _ = std::fs::rename(present, canonical);
+            let dir = jsp::dirname(canonical);
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                skipped.push((entry.id.clone(), format!("could not create {}: {}", rel(&dir, &report.project_root), e)));
+                continue;
+            }
+            if let Err(e) = std::fs::rename(present, canonical) {
+                skipped.push((
+                    entry.id.clone(),
+                    format!("could not move {} to {}: {}", rel(present, &report.project_root), rel(canonical, &report.project_root), e),
+                ));
+                continue;
+            }
             applied.push(format!("Moved {} to {}.", rel(present, &report.project_root), rel(canonical, &report.project_root)));
             continue;
         }
@@ -189,8 +199,10 @@ fn apply_fixes(report: &Report) -> Fixes {
             && read_product_schema_version(product).is_none()
             && !report.findings.iter().any(|f| f.id == "product-schema-legacy")
         {
-            let _ = std::fs::write(pp, stamp_product_schema(product, PRODUCT_SCHEMA_VERSION));
-            applied.push(format!("Stamped {} as product-schema {}.", rel(pp, &report.project_root), PRODUCT_SCHEMA_VERSION));
+            match std::fs::write(pp, stamp_product_schema(product, PRODUCT_SCHEMA_VERSION)) {
+                Ok(_) => applied.push(format!("Stamped {} as product-schema {}.", rel(pp, &report.project_root), PRODUCT_SCHEMA_VERSION)),
+                Err(e) => skipped.push(("product-schema-stamp".to_string(), format!("could not write {}: {}", rel(pp, &report.project_root), e))),
+            }
         }
     }
     Fixes { applied, skipped }
@@ -464,6 +476,64 @@ mod tests {
         assert!(fixed.contains("<!-- impeccable:product-schema 1 -->\r\n"), "{fixed:?}");
         assert!(!fixed.replace("\r\n", "").contains('\n'), "doctor --fix must preserve pure CRLF: {fixed:?}");
 
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_fix_filesystem_operations_are_skipped_not_applied() {
+        let root = std::env::temp_dir().join(format!(
+            "impeccable-doctor-fix-fail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        // A file where the sidecar's directory belongs makes create_dir_all fail deterministically.
+        std::fs::write(root.join(".impeccable"), "blocker\n").unwrap();
+        std::fs::write(root.join("DESIGN.json"), "{}\n").unwrap();
+        std::fs::write(root.join("PRODUCT.md"), "# Title\n\n## Positioning\n\nClear.\n").unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        let env = Env::new();
+        let (mut io, cap) = Io::captured("", root.clone(), env.clone());
+        let args = vec!["--fix".into(), "--json".into()];
+        assert_eq!(run(&args, &mut io), 0, "{}", String::from_utf8_lossy(&cap.stderr.borrow()));
+        let json: Value = serde_json::from_str(&String::from_utf8(cap.stdout.borrow().clone()).unwrap()).unwrap();
+        let fixes = &json["fixes"];
+        let applied = fixes["applied"].as_array().unwrap();
+        let skipped = fixes["skipped"].as_array().unwrap();
+        assert!(
+            !applied.iter().any(|a| a.as_str().unwrap_or_default().starts_with("Moved DESIGN.json")),
+            "failed move must not be reported as applied: {fixes:?}"
+        );
+        assert!(
+            skipped.iter().any(|s| s["id"] == "design-sidecar-legacy-path" && s["reason"].as_str().unwrap_or_default().contains(".impeccable")),
+            "failed move must be skipped with a path error: {fixes:?}"
+        );
+        assert!(root.join("DESIGN.json").is_file(), "DESIGN.json must stay in place");
+        assert!(!root.join(".impeccable").is_dir(), ".impeccable must remain the blocking file");
+        std::fs::remove_dir_all(root).unwrap();
+
+        // A directory where PRODUCT.md belongs makes the stamp write fail deterministically.
+        let root = std::env::temp_dir().join(format!(
+            "impeccable-doctor-fix-product-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("PRODUCT.md"), "# Title\n\n## Positioning\n\nClear.\n").unwrap();
+        let target = crate::target_args::parse_target_options(&[], true).unwrap();
+        let provider = crate::provider::detect(&env, &cwd);
+        let report = collect(&root.to_string_lossy(), &target, &env, &provider);
+        std::fs::remove_file(root.join("PRODUCT.md")).unwrap();
+        std::fs::create_dir(root.join("PRODUCT.md")).unwrap();
+        let fixes = apply_fixes(&report);
+        assert!(!fixes.applied.iter().any(|a| a.starts_with("Stamped")), "failed stamp must not be applied: {:?}", fixes.applied);
+        let skipped_product = fixes.skipped.iter().find(|(id, _)| id == "product-schema-stamp");
+        assert!(
+            skipped_product.is_some_and(|(_, reason)| reason.contains("could not write PRODUCT.md")),
+            "failed stamp must be skipped with the path: {:?}",
+            fixes.skipped
+        );
+        assert!(root.join("PRODUCT.md").is_dir(), "PRODUCT.md must remain the blocking directory");
         std::fs::remove_dir_all(root).unwrap();
     }
 }
