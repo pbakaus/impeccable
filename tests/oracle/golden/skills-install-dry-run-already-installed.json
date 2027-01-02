@@ -1,0 +1,9 @@
+{
+  "stdout": "Dry run: nothing will be written.\n\nScope:  project\nRoot:   <WS>\n\nSkills already present:\n  skip   .claude/skills/impeccable\n\nWould not download the skill bundle.\n\nRe-run with --force to reinstall, or omit --dry-run to apply.\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {
+    ".claude/skills/impeccable/SKILL.md": "---\nname: impeccable\nversion: 3.9.1\n---\n"
+  }
+}

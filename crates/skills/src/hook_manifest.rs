@@ -81,6 +81,26 @@ fn hook_artifacts_for_install(sys: &Sys, bundle_dir: &str, root: &str, home_root
     hook_artifacts_for_provider(bundle_dir, root, provider)
 }
 
+/// Destinations a hook install would write for `provider`, without reading the
+/// bundle. Hermes and Pi land plugin/extension trees instead of a JSON manifest.
+pub fn planned_hook_dests(sys: &Sys, hook_root: &str, skill_root: &str, provider: &str, user_scope: bool) -> Vec<String> {
+    if provider == ".hermes" {
+        return vec![hermes_plugin_dir(sys)];
+    }
+    if provider == ".pi" {
+        let scope = if user_scope { Some(Scope::User) } else { Some(Scope::Project) };
+        return sys
+            .provider_skills_dir_candidates(skill_root, ".pi", scope)
+            .into_iter()
+            .map(|dir| pi::extension_dir(&dir))
+            .collect();
+    }
+    hook_artifacts_for_install(sys, "", hook_root, skill_root, provider, user_scope)
+        .into_iter()
+        .map(|a| a.dest)
+        .collect()
+}
+
 /// Where a user-scope (global) install puts a provider's hook manifest when
 /// the harness loads one from the user's home (#1190): Claude's
 /// `~/.claude/settings.json`, Codex's `$CODEX_HOME/hooks.json` (else

@@ -13,6 +13,9 @@ npx impeccable install
 # Non-interactive install for a specific scope
 npx impeccable install -y --providers=claude,codex --scope=project
 
+# Preview an install without writing files
+npx impeccable install --dry-run
+
 # First command to run inside your AI harness
 /impeccable init
 

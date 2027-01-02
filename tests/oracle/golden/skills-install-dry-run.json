@@ -1,0 +1,7 @@
+{
+  "stdout": "Dry run: nothing will be written.\n\nScope:  project\nRoot:   <WS>\n\nSkills:\n  copy   .claude/skills/impeccable\n\nWould download the skill bundle.\n\nRe-run without --dry-run to install.\n",
+  "stderr": "",
+  "exit": 0,
+  "signal": null,
+  "files": {}
+}
