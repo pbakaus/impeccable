@@ -37,6 +37,9 @@ pub struct Metadata {
     pub worlds: bool,
     /// `journeys:start`, for `impeccable journeys` (`crate::journeys`).
     pub journeys: bool,
+    /// `journeys:share`, for `impeccable journeys share` to make a link. The
+    /// consent page leaves it unticked, so the person chooses it.
+    pub journeys_share: bool,
     /// The MCP scopes this sign-in also asks for, so `impeccable mcp` serves an
     /// agent's MCP tools under it: empty unless the service says its CLI sign-in
     /// serves `/mcp` (`impeccable_cli_mcp`), and then only those it lists.
@@ -144,6 +147,10 @@ fn metadata_inner(client: &Client, account: &Account) -> Result<(Metadata, bool)
                     .get("scopes_supported")
                     .and_then(|v| v.as_array())
                     .is_some_and(|a| a.iter().any(|s| s == JOURNEYS_SCOPE)),
+                journeys_share: doc
+                    .get("scopes_supported")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|s| s == JOURNEYS_SHARE_SCOPE)),
                 mcp: if doc.get("impeccable_cli_mcp") == Some(&serde_json::Value::Bool(true)) {
                     let listed = doc.get("scopes_supported").and_then(|v| v.as_array());
                     MCP_SCOPES
@@ -180,6 +187,9 @@ pub const WORLDS_SCOPE: &str = "worlds:read";
 /// Starting and following journeys (`crate::journeys`).
 pub const JOURNEYS_SCOPE: &str = "journeys:start";
 
+/// Making a journey's public share link (`journeys share`).
+pub const JOURNEYS_SHARE_SCOPE: &str = "journeys:share";
+
 /// Request feature scopes only where the service advertises them.
 pub(crate) fn scopes(meta: &Metadata) -> String {
     let mut scopes = SCOPES.to_string();
@@ -191,6 +201,7 @@ pub(crate) fn scopes(meta: &Metadata) -> String {
         (meta.taste, TASTE_READ_SCOPE),
         (meta.worlds, WORLDS_SCOPE),
         (meta.journeys, JOURNEYS_SCOPE),
+        (meta.journeys_share, JOURNEYS_SHARE_SCOPE),
     ] {
         if offered {
             scopes.push(' ');
@@ -770,6 +781,7 @@ mod scope_tests {
             taste_beta: false,
             worlds: false,
             journeys: false,
+            journeys_share: false,
             mcp,
         };
         let asked = |m: &Metadata| scopes(m).split(' ').map(str::to_string).collect::<Vec<_>>();
@@ -783,7 +795,7 @@ mod scope_tests {
     #[test]
     fn feature_scopes_compose_only_when_advertised() {
         // Design health and Foundations uploads left the CLI (REN-3177): their scopes are never asked for.
-        for mask in 0..256 {
+        for mask in 0..512 {
             let meta = Metadata {
                 authorization_endpoint: String::new(),
                 token_endpoint: String::new(),
@@ -796,6 +808,7 @@ mod scope_tests {
                 taste_beta: false,
                 worlds: mask & 64 != 0,
                 journeys: mask & 128 != 0,
+                journeys_share: mask & 256 != 0,
                 mcp: Vec::new(),
             };
             let requested = scopes(&meta);
@@ -810,6 +823,7 @@ mod scope_tests {
                 (32, TASTE_READ_SCOPE),
                 (64, WORLDS_SCOPE),
                 (128, JOURNEYS_SCOPE),
+                (256, JOURNEYS_SHARE_SCOPE),
             ] {
                 assert_eq!(requested.contains(&scope), mask & bit != 0);
             }
@@ -876,6 +890,7 @@ mod omitted_scope_regressions {
             design_read: false,
             worlds: false,
             journeys: false,
+            journeys_share: false,
             mcp: vec![],
         };
         let plain = start(&account, &meta, "impeccable login").unwrap();
@@ -906,6 +921,7 @@ mod omitted_scope_regressions {
             design_read: false,
             worlds: false,
             journeys: false,
+            journeys_share: false,
             mcp: vec![],
         };
         let pending = start(&account, &meta, "impeccable login").unwrap();
