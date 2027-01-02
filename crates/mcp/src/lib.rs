@@ -638,6 +638,12 @@ fn started(request: &Value, upstream: &Arc<dyn Upstream>, wait: Duration) -> Val
             None => json!({ "protocolVersion": asked }),
         },
     };
+    // Where Loop's tools are, this proxy lists `loop.attach` too (`listed`): say when to use it, once.
+    if cfg!(unix) {
+        if let Some(text) = result["instructions"].as_str().filter(|t| t.contains("loop.post") && !t.contains(attach::NAME)) {
+            result["instructions"] = json!(format!("{text}\n\n{}", attach::INSTRUCTION));
+        }
+    }
     result["serverInfo"] = json!({ "name": "Impeccable", "version": env!("CARGO_PKG_VERSION") });
     result["capabilities"] = json!({ "tools": { "listChanged": true } });
     if result.get("protocolVersion").is_none() {

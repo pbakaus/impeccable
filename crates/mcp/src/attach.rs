@@ -14,6 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const NAME: &str = "loop.attach";
 pub const FOLDER_NAME: &str = "attachments";
+/// The one line the agent reads at start (beside the service's Loop instructions) so it declares its work unasked.
+pub const INSTRUCTION: &str =
+    "When your work has a window (a file, deck or page you're changing), call loop.attach once with it.";
 pub const CURRENT_VERSION: u32 = 1;
 pub const MAX_ENTRIES_PER_FIELD: usize = 32;
 pub const MAX_ENTRY_LEN: usize = 1_024;
