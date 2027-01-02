@@ -74,6 +74,24 @@ pub fn annotation_file(file: &str, cwd: &str, workspace: Option<&str>) -> String
         if let Some(rel) = strip_root(&abs, Path::new(ws)) {
             return rel;
         }
+        if let Ok(canon_ws) = std::fs::canonicalize(ws) {
+            if let Some(rel) = strip_root(&abs, &canon_ws) {
+                return rel;
+            }
+            if !file_path.is_absolute() {
+                if let Ok(canon_cwd) = std::fs::canonicalize(cwd) {
+                    if let Some(rel) = strip_root(&canon_cwd.join(file_path), &canon_ws) {
+                        return rel;
+                    }
+                }
+            } else if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) {
+                if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+                    if let Some(rel) = strip_root(&canon_parent.join(name), &canon_ws) {
+                        return rel;
+                    }
+                }
+            }
+        }
     }
     if let Some(rel) = strip_root(&abs, Path::new(cwd)) {
         return rel;
@@ -242,5 +260,53 @@ mod tests {
         assert!(lines[1].starts_with("::notice "));
         assert!(text.ends_with('\n'));
         assert_eq!(format_github_annotations(&[], "/x", None), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_workspace_relativizes_existing_missing_and_symlinked_files() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!(
+            "impeccable_ws_symlink_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let real_ws = base.join("real_ws");
+        let nested_cwd = real_ws.join("packages").join("web");
+        let src_dir = nested_cwd.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let real_file = src_dir.join("card.html");
+        std::fs::write(&real_file, "<div></div>").unwrap();
+        let linked_file = src_dir.join("alias.html");
+        symlink(&real_file, &linked_file).unwrap();
+
+        let ws_link = base.join("ws_link");
+        symlink(&real_ws, &ws_link).unwrap();
+
+        let cwd_str = nested_cwd.to_str().unwrap();
+        let ws_str = ws_link.to_str().unwrap();
+
+        // Existing finding file under physical nested cwd
+        assert_eq!(
+            annotation_file(real_file.to_str().unwrap(), cwd_str, Some(ws_str)),
+            "packages/web/src/card.html"
+        );
+        // Missing relative path under physical nested cwd
+        assert_eq!(
+            annotation_file("src/missing.html", cwd_str, Some(ws_str)),
+            "packages/web/src/missing.html"
+        );
+        // In-repo symlinked source file preserves the scanned symlink path
+        assert_eq!(
+            annotation_file(linked_file.to_str().unwrap(), cwd_str, Some(ws_str)),
+            "packages/web/src/alias.html"
+        );
+        assert_eq!(
+            annotation_file("src/alias.html", cwd_str, Some(ws_str)),
+            "packages/web/src/alias.html"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
