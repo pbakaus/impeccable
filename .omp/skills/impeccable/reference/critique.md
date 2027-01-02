@@ -1,6 +1,6 @@
 ### Purpose
 
-Resolve one stable target, run two independent assessments, synthesize a design critique, persist a snapshot, and offer to fix what it found. The chat reply is the deliverable, written for a person: plain words, every finding, no codes. The snapshot archives it with a reference block of IDs and scores for polish and the next critique.
+Resolve one stable target, run two independent assessments, synthesize a design critique, persist a snapshot, and offer to fix what it found. The chat reply is the deliverable, written for a person: plain words, every finding, no codes.
 
 ### Hard Invariants
 
@@ -165,10 +165,10 @@ Save the report to `.impeccable/critique/` so `/impeccable polish` can inherit i
 1. Write the full delivered report (including Since last time, stopping before the closing offer) followed by the reference block to a temp file.
 2. Write the metadata JSON below to a second temp file with your file tool (with shell only, use a quoted heredoc; never put page text in a shell command), then run the write command:
    ```
-   {"target":"<user phrasing>","title":"<page title, or empty>","url":"<http(s) URL you viewed, or empty>","pr":"<PR number checked out, or empty>","heuristics":[{"n":<1-10>,"score":<0-4>}],"total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>}
+   {"target":"<user phrasing>","title":"<page title, or empty>","url":"<http(s) URL you viewed, or empty>","pr":"<PR number checked out, or empty>","heuristics":[{"n":<1-10>,"score":<0-4>}],"total_score":<n>,"max_score":<n>,"na_heuristics":"<comma-separated numbers, or empty>","p0_count":<n>,"p1_count":<n>,"p2_count":<n>,"p3_count":<n>,"marks":{"<F id>":"<selector>"}}
    .omp/skills/impeccable/scripts/impeccable critique-storage write '<resolved target>' <body-file> --meta <meta-file>
    ```
-   Use the observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score` to the applicable maximum, and count `p*_count` from the reference block's All Findings. For local files the helper records an exact content fingerprint so polish detects edits. Leave the saved file open on disk (polish closes it). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or the Pro history line (including detect's `savedTo`) word for word; `REPORTS OFF:` skips trend reading.
+   Use the observed `<title>` or first h1 for `title`, omit N/A heuristics, set `max_score` to the applicable maximum, and count `p*_count` from the reference block's All Findings. With a `url`, map in `marks` each finding you can point to on the page, even one cited by file and line, to a CSS selector matching only its element, or the first of several (no `:has` or `\`); else `{}`. Leave the saved file open on disk (polish closes it). Echo any `Saved to Impeccable: <link>`, `Not saved to Impeccable: <reason>`, or the Pro history line (including detect's `savedTo`) word for word; `REPORTS OFF:` skips trend reading.
 3. Delete both temp files regardless of outcome (report `temp-file cleanup failed: <reason>` if deletion fails, without blocking).
 4. **Read the trend** for context:
    ```bash
@@ -192,8 +192,6 @@ Fix what the person chose, Fix first before the rest, through the matching comma
 ---
 
 ## Reference Material
-
-Assessment A scores against [critique-rubric.md](critique-rubric.md).
 
 ### Scoring the report
 
