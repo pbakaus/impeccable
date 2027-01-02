@@ -4,8 +4,11 @@
 //! reported as current.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
+use impeccable_common::Io;
 use impeccable_skills::bundle::{copy_provider_commands, is_up_to_date};
+use impeccable_skills::engine_binary::platform_tag;
 use impeccable_skills::providers::{Scope, Sys};
 
 fn temp_root(name: &str) -> String {
@@ -194,4 +197,135 @@ fn is_up_to_date_tracks_the_command_bridge() {
     copy_provider_commands(&sys, &bundle, &project, &["opencode"], Some(Scope::Project));
     write(&format!("{project}/.opencode/commands/impeccable-polish.md"), "pinned\n");
     assert!(is_up_to_date(&sys, &project, &[".opencode"], &bundle, Some(Scope::Project), Some(Scope::Project)).unwrap());
+}
+
+#[test]
+fn implicit_scope_from_home_writes_commands_beside_detected_opencode_installs() {
+    let skill = "---\nname: impeccable\nversion: 1.0.0\n---\n";
+
+    // Global-only install in ~/.config/opencode/skills: implicit update from $HOME
+    // must write ~/.config/opencode/commands and leave ~/.opencode untouched.
+    let root = temp_root("cmd-implicit-global");
+    let bundle = format!("{root}/bundle");
+    let home = format!("{root}/home");
+    bundle_with_skill(&bundle, ".opencode", skill);
+    bundle_with_commands(&bundle, ".opencode", &["impeccable"]);
+    write(&format!("{home}/.config/opencode/skills/impeccable/SKILL.md"), skill);
+    let sys = sys_with(&home, &[]);
+
+    assert!(!is_up_to_date(&sys, &home, &[".opencode"], &bundle, None, None).unwrap());
+    assert_eq!(copy_provider_commands(&sys, &bundle, &home, &[".opencode"], None), 1);
+    assert!(exists(&format!("{home}/.config/opencode/commands/impeccable.md")));
+    assert!(!exists(&format!("{home}/.opencode/commands/impeccable.md")));
+    assert!(is_up_to_date(&sys, &home, &[".opencode"], &bundle, None, None).unwrap());
+
+    // Coexisting global (~/.config/opencode/skills) and home-local (~/.opencode/skills)
+    // installs: implicit update must write commands beside both detected locations.
+    let root = temp_root("cmd-implicit-both");
+    let bundle = format!("{root}/bundle");
+    let home = format!("{root}/home");
+    bundle_with_skill(&bundle, ".opencode", skill);
+    bundle_with_commands(&bundle, ".opencode", &["impeccable"]);
+    write(&format!("{home}/.config/opencode/skills/impeccable/SKILL.md"), skill);
+    write(&format!("{home}/.opencode/skills/impeccable/SKILL.md"), skill);
+    let sys = sys_with(&home, &[]);
+
+    assert_eq!(copy_provider_commands(&sys, &bundle, &home, &[".opencode"], None), 2);
+    assert!(exists(&format!("{home}/.config/opencode/commands/impeccable.md")));
+    assert!(exists(&format!("{home}/.opencode/commands/impeccable.md")));
+    assert!(is_up_to_date(&sys, &home, &[".opencode"], &bundle, None, None).unwrap());
+
+    // OPENCODE_CONFIG_DIR override: implicit update from $HOME targets the override.
+    let root = temp_root("cmd-implicit-override");
+    let bundle = format!("{root}/bundle");
+    let home = format!("{root}/home");
+    let custom = format!("{root}/custom-opencode");
+    std::fs::create_dir_all(&home).unwrap();
+    bundle_with_skill(&bundle, ".opencode", skill);
+    bundle_with_commands(&bundle, ".opencode", &["impeccable"]);
+    write(&format!("{custom}/skills/impeccable/SKILL.md"), skill);
+    let sys = sys_with(&home, &[("OPENCODE_CONFIG_DIR", &custom)]);
+
+    assert_eq!(copy_provider_commands(&sys, &bundle, &home, &[".opencode"], None), 1);
+    assert!(exists(&format!("{custom}/commands/impeccable.md")));
+    assert!(!exists(&format!("{home}/.opencode/commands/impeccable.md")));
+    assert!(is_up_to_date(&sys, &home, &[".opencode"], &bundle, None, None).unwrap());
+
+    // XDG_CONFIG_HOME override: implicit update from $HOME targets $XDG_CONFIG_HOME/opencode.
+    let root = temp_root("cmd-implicit-xdg");
+    let bundle = format!("{root}/bundle");
+    let home = format!("{root}/home");
+    let xdg = format!("{root}/xdg");
+    std::fs::create_dir_all(&home).unwrap();
+    bundle_with_skill(&bundle, ".opencode", skill);
+    bundle_with_commands(&bundle, ".opencode", &["impeccable"]);
+    write(&format!("{xdg}/opencode/skills/impeccable/SKILL.md"), skill);
+    let sys = sys_with(&home, &[("XDG_CONFIG_HOME", &xdg)]);
+
+    assert_eq!(copy_provider_commands(&sys, &bundle, &home, &[".opencode"], None), 1);
+    assert!(exists(&format!("{xdg}/opencode/commands/impeccable.md")));
+    assert!(!exists(&format!("{home}/.opencode/commands/impeccable.md")));
+    assert!(is_up_to_date(&sys, &home, &[".opencode"], &bundle, None, None).unwrap());
+
+    // Home-local only (~/.opencode/skills): implicit update keeps writing to ~/.opencode/commands.
+    let root = temp_root("cmd-implicit-local-only");
+    let bundle = format!("{root}/bundle");
+    let home = format!("{root}/home");
+    bundle_with_skill(&bundle, ".opencode", skill);
+    bundle_with_commands(&bundle, ".opencode", &["impeccable"]);
+    write(&format!("{home}/.opencode/skills/impeccable/SKILL.md"), skill);
+    let sys = sys_with(&home, &[]);
+
+    assert_eq!(copy_provider_commands(&sys, &bundle, &home, &[".opencode"], None), 1);
+    assert!(exists(&format!("{home}/.opencode/commands/impeccable.md")));
+    assert!(!exists(&format!("{home}/.config/opencode/commands/impeccable.md")));
+    assert!(is_up_to_date(&sys, &home, &[".opencode"], &bundle, None, None).unwrap());
+}
+
+#[test]
+fn cli_update_from_home_writes_opencode_command_beside_global_install_and_check_is_current() {
+    let Some((os, arch)) = platform_tag() else { return };
+    let root = temp_root("cmd-cli-update-home");
+    let bundle = format!("{root}/bundle");
+    let home = format!("{root}/home");
+    let tmp = format!("{root}/tmp");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let skill = "---\nname: impeccable\nversion: 1.0.0\n---\n# impeccable\n";
+    bundle_with_skill(&bundle, ".opencode", skill);
+    bundle_with_commands(&bundle, ".opencode", &["impeccable"]);
+    write(&format!("{bundle}/.opencode/skills/impeccable/scripts/bin/{os}-{arch}/impeccable"), "#!/bin/sh\nexit 0\n");
+    write(&format!("{home}/.config/opencode/skills/impeccable/SKILL.md"), skill);
+
+    let env: HashMap<String, String> = [
+        ("HOME", home.as_str()),
+        ("USERPROFILE", home.as_str()),
+        ("TMPDIR", tmp.as_str()),
+        ("TEMP", tmp.as_str()),
+        ("IMPECCABLE_BUNDLE_PATH", bundle.as_str()),
+        ("IMPECCABLE_OFFLINE", "1"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+
+    let (mut io, captured) = Io::captured("", PathBuf::from(&home), env.clone());
+    let update_args: Vec<String> = ["update", "-y", "--providers=opencode", "--no-hooks"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let code = impeccable_skills::run(&update_args, &mut io);
+    let stdout = String::from_utf8_lossy(&captured.stdout.borrow()).into_owned();
+    let stderr = String::from_utf8_lossy(&captured.stderr.borrow()).into_owned();
+    assert_eq!(code, 0, "update failed.\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(exists(&format!("{home}/.config/opencode/commands/impeccable.md")));
+    assert!(!exists(&format!("{home}/.opencode/commands/impeccable.md")));
+
+    let (mut check_io, check_captured) = Io::captured("", PathBuf::from(&home), env);
+    let check_args: Vec<String> = ["check"].into_iter().map(String::from).collect();
+    let check_code = impeccable_skills::run(&check_args, &mut check_io);
+    let check_out = String::from_utf8_lossy(&check_captured.stdout.borrow()).into_owned();
+    let check_err = String::from_utf8_lossy(&check_captured.stderr.borrow()).into_owned();
+    assert_eq!(check_code, 0, "check failed.\nstdout:\n{check_out}\nstderr:\n{check_err}");
 }
