@@ -23,15 +23,20 @@ use impeccable_core::color::{
     parse_any_color, relative_luminance, split_top_level_commas, Rgba,
 };
 use impeccable_core::inline_ignores::{is_inline_ignored, IgnorableFinding, InlineIgnores};
+use impeccable_core::js;
+use impeccable_core::js_ext_b::utf16_len;
 use impeccable_html::adapters::{
     check_element_borders, check_element_glow, check_element_radial_spotlight, scoped_ignore_active,
 };
+use impeccable_html::background::sv_opt;
 use impeccable_html::background::{
     resolve_background, resolve_background_info, resolve_border_radius_scalar_px,
     resolve_side_accent_corners, sv,
 };
 use impeccable_html::dom::{StaticDocument, StaticElement};
-use impeccable_html::quality::pf0;
+use impeccable_html::quality::{
+    check_element_quality, collapse_ws, pf0, resolve_font_size_px,
+};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
@@ -10338,6 +10343,41 @@ fn check_rule_extreme_negative_tracking(
         }
         let tracking_em = ls_px / font_size;
         if !tracking_is_crushed(tracking_em, font_size) {
+            continue;
+        }
+
+        // Only rewrite a rule when at least one matched element actually
+        // qualifies for the detector finding at this tracking value, so an
+        // unrelated short heading never gets its own declaration rewritten.
+        let qualifies = matched_els.iter().any(|el| {
+            let style = el.style();
+            let el_fs = resolve_font_size_px(el).unwrap_or(font_size);
+            let el_ls = resolve_length_px(sv_opt(style, "letterSpacing"), el_fs);
+            let Some(el_ls) = el_ls.filter(|&v| v < 0.0 && el_fs > 0.0) else {
+                return false;
+            };
+            let el_tracking_em = el_ls / el_fs;
+            if !tracking_is_crushed(el_tracking_em, el_fs) {
+                return false;
+            }
+            if is_cjk_text(&collapse_ws(js::trim(&el.text_content()))) {
+                return false;
+            }
+            let findings = check_element_quality(el, style, &el.tag_lower());
+            let direct = collapse_ws(js::trim(&el.direct_text()));
+            findings.iter().any(|f| {
+                f.id == "extreme-negative-tracking"
+                    && el.has_direct_text_longer_than(10)
+                    && utf16_len(&direct) > 20
+            })
+        });
+        if !qualifies {
+            skipped.push(SkipRecord {
+                rule: "extreme-negative-tracking".to_string(),
+                line: d_line,
+                snippet: rule.selector.clone(),
+                reason: "no matched element qualifies for extreme-negative-tracking".to_string(),
+            });
             continue;
         }
 
