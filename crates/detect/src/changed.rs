@@ -10,9 +10,9 @@
 
 use std::process::{Command, Stdio};
 
-use crate::config::ExtensionEntry;
+use crate::config::{match_configured_extension, ExtensionEntry};
 use crate::file_system::{
-    has_scannable_extension_with, is_generated_path, HIDDEN_SOURCE_DIRS, SKIP_DIRS,
+    has_scannable_extension, is_generated_path, HIDDEN_SOURCE_DIRS, SKIP_DIRS,
 };
 use crate::jsp;
 
@@ -38,6 +38,14 @@ fn git(cwd: &str, args: &[&str]) -> Option<Vec<u8>> {
 /// The changed UI files under `cwd`, relative to it, sorted by path.
 /// `None` when `cwd` is not inside a git work tree.
 pub fn changed_ui_files(cwd: &str, extensions: &[ExtensionEntry]) -> Option<Vec<String>> {
+    changed_ui_files_with(cwd, |rel| match_configured_extension(rel, extensions).is_some())
+}
+
+/// Consult the target's project for extensions outside the built-in set.
+pub(crate) fn changed_ui_files_with(
+    cwd: &str,
+    mut matches_extension: impl FnMut(&str) -> bool,
+) -> Option<Vec<String>> {
     // `--show-prefix` is cwd's path inside the work tree ("" at the top,
     // "apps/web/" below it); it fails outside one and inside `.git`.
     let prefix = git(cwd, &["rev-parse", "--is-inside-work-tree", "--show-prefix"])?;
@@ -70,7 +78,7 @@ pub fn changed_ui_files(cwd: &str, extensions: &[ExtensionEntry]) -> Option<Vec<
         let Some(rel) = path.strip_prefix(prefix.as_str()) else {
             continue;
         };
-        if keep(rel, cwd, extensions) && !out.iter().any(|p| p == rel) {
+        if keep(rel, cwd, &mut matches_extension) && !out.iter().any(|p| p == rel) {
             out.push(rel.to_string());
         }
     }
@@ -83,7 +91,7 @@ pub fn changed_ui_files(cwd: &str, extensions: &[ExtensionEntry]) -> Option<Vec<
 /// Whether a directory scan of cwd would scan `rel`, it is not a generated
 /// path, and it is a regular file on disk (which drops deletions, modified
 /// submodules and nested repositories without decoding status letters).
-fn keep(rel: &str, cwd: &str, extensions: &[ExtensionEntry]) -> bool {
+fn keep(rel: &str, cwd: &str, matches_extension: &mut impl FnMut(&str) -> bool) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
     let Some((name, dirs)) = parts.split_last() else {
         return false;
@@ -91,12 +99,12 @@ fn keep(rel: &str, cwd: &str, extensions: &[ExtensionEntry]) -> bool {
     let skipped_dir = dirs.iter().any(|d| {
         SKIP_DIRS.contains(d) || (d.starts_with('.') && !HIDDEN_SOURCE_DIRS.contains(d))
     });
-    if skipped_dir || !has_scannable_extension_with(name, extensions) {
-        return false;
-    }
     // Leading slash so a directory name only matches inside cwd, never in
     // the path above it.
-    if is_generated_path(&format!("/{rel}")) {
+    if skipped_dir || is_generated_path(&format!("/{rel}")) {
+        return false;
+    }
+    if !has_scannable_extension(name) && !matches_extension(rel) {
         return false;
     }
     std::fs::metadata(jsp::resolve(cwd, &[rel]))
