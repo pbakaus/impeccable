@@ -15,7 +15,7 @@ Pass `--target <path>` for a named monorepo workspace, file, or route so it does
 ## Step 2: Act by severity
 
 Severity prescribes the action, not urgency; report all three groups in one pass (findings are not errors):
-- **`auto`**: run `{{scripts_path}}/impeccable doctor --fix` once without asking permission, then report what moved in one line.
+- **`auto`**: run `{{scripts_path}}/impeccable doctor --fix` (with Step 1's `--target`) once without asking permission, then report what moved in one line.
 - **`mention`**: state each finding in one sentence with its offered fix (no decision needed now).
 - **`route`**: name the target command and the exact gap it closes; run it only if asked in this turn (`init` and `document` are interactive, never unattended).
 
