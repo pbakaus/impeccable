@@ -1169,8 +1169,10 @@ fn expand_replace_range(
     if !is_jsx {
         return (block.start, block.end);
     }
-    let mut start = block.start;
-    let mut end = block.end;
+    // The markers sit inside the wrapper (engine scaffold) or around it
+    // (agent-driven fallback). Only the former needs the range widened: with
+    // no wrapper opening above the start marker, the markers are the range.
+    let mut start = None;
     let mut i = block.start as i64 - 1;
     while i >= 0 {
         let iu = i as usize;
@@ -1186,12 +1188,16 @@ fn expand_replace_range(
                 opener -= 1;
             }
             if DIV_OPEN_RE.is_match(&lines[opener]) {
-                start = opener;
+                start = Some(opener);
             }
             break;
         }
         i -= 1;
     }
+    let Some(start) = start else {
+        return (block.start, block.end);
+    };
+    let mut end = block.end;
     let joined = lines[start..].join("\n");
     let mut depth: i64 = 0;
     for m in DIV_TAG_RE.captures_iter(&joined) {
@@ -1705,6 +1711,34 @@ mod original_slot_tests {
         "  <!-- impeccable-variants-end ab12cd34 -->",
         "</main>",
     ];
+
+    // The agent-driven fallback puts the markers outside the wrapper (#2408).
+    #[test]
+    fn discard_with_markers_outside_the_wrapper_keeps_following_siblings() {
+        let src = [
+            "    <div className=\"toolbar\">",
+            "      {/* impeccable-variants-start ab12cd34 */}",
+            "      <div data-impeccable-variants=\"ab12cd34\" style={{ display: \"contents\" }}>",
+            "        <div data-impeccable-variant=\"original\">",
+            "          <Bar />",
+            "        </div>",
+            "        {/* Variants: insert below this line */}",
+            "      </div>",
+            "      {/* impeccable-variants-end ab12cd34 */}",
+            "      <button>",
+            "        Reset",
+            "      </button>",
+            "    </div>",
+        ];
+        let (dir, path, lines) = scratch("Screen.tsx", &src);
+        handle_discard_unlocked("ab12cd34", &lines, &path).unwrap();
+        let out = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            out,
+            "    <div className=\"toolbar\">\n      <Bar />\n      <button>\n        Reset\n      </button>\n    </div>"
+        );
+    }
 
     #[test]
     fn discard_without_an_original_slot_refuses_and_writes_nothing() {
