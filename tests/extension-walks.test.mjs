@@ -2264,6 +2264,33 @@ describe('walk worker', () => {
     });
   }
 
+  it('passes the exact decoded frame bytes to the bitmap for older eyes', async () => {
+    await walked();
+    const { seenAs } = await import('../extension/walks/sight.js');
+    const { handoff } = await chrome.storage.session.get('handoff');
+    await chrome.storage.session.set({ handoff: { ...handoff, sees: 'older' } });
+    const was = { bitmap: globalThis.createImageBitmap, canvas: globalThis.OffscreenCanvas };
+    let blob;
+    globalThis.createImageBitmap = async (input) => {
+      blob = input;
+      return { width: 1, height: 1, close() {} };
+    };
+    globalThis.OffscreenCanvas = class {
+      getContext() { return { drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(4) }), putImageData() {} }; }
+      async convertToBlob() { return new Blob(); }
+    };
+    try {
+      const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+      for (const frame of [bytes.slice(0, 0), bytes, bytes.slice(0, 255), bytes.slice(0, 254)]) {
+        await seenAs(btoa(String.fromCharCode(...frame)));
+        assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), frame);
+      }
+    } finally {
+      Object.assign(globalThis, { createImageBitmap: was.bitmap, OffscreenCanvas: was.canvas });
+      await chrome.storage.session.set({ handoff });
+    }
+  });
+
   // Each sign on a document of its own, as Chrome commits it: the still is taken once a document.
   const fresh = (loaderId) => fire('Page.frameNavigated', { frame: { id: 'main', loaderId, url: `http://localhost:3000/${loaderId}` } });
   // A sign-in page drawn for a persona's sight goes with the picture as taken, as WebP, while the message fits what the
