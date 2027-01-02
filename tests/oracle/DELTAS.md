@@ -7798,3 +7798,9 @@ The static HTML engine read every `<style>` element first and every local `<link
 ## Recorded 2026-12-22: signed-out `status` exits 4 with and without `--json`
 
 `whoami`, `world`, `taste`, `loop listen` and journeys exit 4 when they need a sign-in, while plain `status` signed out exited 0 and `status --json` exited 4 with nothing on stdout. Plain `status` now exits 4 too, with the same one line on stderr, and `--json` prints `{"signedIn":false}`. Re-recorded `status-signed-out-offered`, `status-signed-out-closed` (exit code only) and `status-signed-out-json` (stdout only).
+
+## Recorded 2026-12-01: `detect --changed` takes a base ref
+
+`impeccable detect --changed=<ref>` (and `impeccable detect --fix --changed=<ref>`) scans the UI files changed since `git merge-base <ref> HEAD`: commits on the branch, staged edits, unstaged edits, and untracked files. A clean CI checkout can scan a pull request instead of the whole tree. Only `--changed=<ref>` takes a ref; bare `--changed` still reads `git status` against HEAD and leaves any following positional argument as a target. An unknown ref, or a shallow clone with no merge base, exits 1, names the ref, and scans nothing; outside a work tree the error is still the not-a-repo line. `detect-help` gains the `[=<ref>]` form, two exit-status lines, an example with `origin/main`, and a note that fix mode accepts both forms.
+
+New cases, recorded from the binary and reviewed by hand: `detect-changed-base-json` (a clean feature branch, `--changed=main`, one `overused-font` on `src/branch.css`, exit 2) and `detect-changed-base-bad-ref` (`--changed=no-such-ref`, exit 1, the merge-base error on stderr, stdout empty). No other golden moved.
