@@ -38,6 +38,16 @@ fn git(cwd: &str, args: &[&str]) -> Option<Vec<u8>> {
 /// The changed UI files under `cwd`, relative to it, sorted by path.
 /// `None` when `cwd` is not inside a git work tree.
 pub fn changed_ui_files(cwd: &str, extensions: &[ExtensionEntry]) -> Option<Vec<String>> {
+    changed_ui_files_with(cwd, &mut |_| extensions.to_vec())
+}
+
+/// Like [`changed_ui_files`], but resolves the configured extensions for each changed
+/// file's own nearest project config, so custom extensions declared in a subproject are
+/// eligible when scanning from a parent directory.
+pub fn changed_ui_files_with(
+    cwd: &str,
+    extensions_for: &mut dyn FnMut(&str) -> Vec<ExtensionEntry>,
+) -> Option<Vec<String>> {
     // `--show-prefix` is cwd's path inside the work tree ("" at the top,
     // "apps/web/" below it); it fails outside one and inside `.git`.
     let prefix = git(cwd, &["rev-parse", "--is-inside-work-tree", "--show-prefix"])?;
@@ -70,7 +80,7 @@ pub fn changed_ui_files(cwd: &str, extensions: &[ExtensionEntry]) -> Option<Vec<
         let Some(rel) = path.strip_prefix(prefix.as_str()) else {
             continue;
         };
-        if keep(rel, cwd, extensions) && !out.iter().any(|p| p == rel) {
+        if keep(rel, cwd, extensions_for) && !out.iter().any(|p| p == rel) {
             out.push(rel.to_string());
         }
     }
@@ -83,7 +93,7 @@ pub fn changed_ui_files(cwd: &str, extensions: &[ExtensionEntry]) -> Option<Vec<
 /// Whether a directory scan of cwd would scan `rel`, it is not a generated
 /// path, and it is a regular file on disk (which drops deletions, modified
 /// submodules and nested repositories without decoding status letters).
-fn keep(rel: &str, cwd: &str, extensions: &[ExtensionEntry]) -> bool {
+fn keep(rel: &str, cwd: &str, extensions_for: &mut dyn FnMut(&str) -> Vec<ExtensionEntry>) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
     let Some((name, dirs)) = parts.split_last() else {
         return false;
@@ -91,7 +101,7 @@ fn keep(rel: &str, cwd: &str, extensions: &[ExtensionEntry]) -> bool {
     let skipped_dir = dirs.iter().any(|d| {
         SKIP_DIRS.contains(d) || (d.starts_with('.') && !HIDDEN_SOURCE_DIRS.contains(d))
     });
-    if skipped_dir || !has_scannable_extension_with(name, extensions) {
+    if skipped_dir || !has_scannable_extension_with(name, &extensions_for(rel)) {
         return false;
     }
     // Leading slash so a directory name only matches inside cwd, never in

@@ -147,6 +147,34 @@ fn honors_ignore_files_config() {
 }
 
 #[test]
+fn honors_custom_extensions_declared_in_a_subproject() {
+    let dir = tmp("nested-ext");
+    write(&dir, "README.md", "notes\n");
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "init"]);
+    write(&dir, "app/.impeccable/config.json", r#"{"detector":{"extensions":[{"ext":".html.erb","engine":"text"}]}}"#);
+    let template = "<style>.title { background: linear-gradient(90deg, #f472b6, #a78bfa); -webkit-background-clip: text; color: transparent; }</style><h1 class=\"title\">Hi</h1>\n";
+    write(&dir, "app/views/card.html.erb", template);
+    // The same suffix outside the declaring project is not a custom extension there.
+    write(&dir, "other/views/card.html.erb", template);
+
+    let (code, out, err) = run(&dir, &["--json", "--changed"]);
+    assert_eq!(code, 2, "{err}");
+    let got = files(&dir, &out);
+    assert!(got.contains("app/views/card.html.erb"), "untracked nested custom extension must be scanned: {got:?}");
+    assert!(!got.contains("other/views/card.html.erb"), "custom extension must stay scoped to its project: {got:?}");
+
+    // A staged template is eligible the same way.
+    git(&dir, &["add", "app/views/card.html.erb"]);
+    let (code, out, err) = run(&dir, &["--json", "--changed"]);
+    assert_eq!(code, 2, "{err}");
+    let got = files(&dir, &out);
+    assert!(got.contains("app/views/card.html.erb"), "staged nested custom extension must be scanned: {got:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_clean_tree_is_a_clean_scan() {
     let dir = tmp("clean");
     write(&dir, "src/a.css", FLAGGED);
