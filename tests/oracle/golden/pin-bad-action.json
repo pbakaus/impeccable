@@ -1,6 +1,6 @@
 {
   "stdout": "",
-  "stderr": "Unknown action: toggle. Use 'pin' or 'unpin'.\n",
+  "stderr": "Unknown action: toggle. Use 'pin', 'unpin', or 'list'.\n",
   "exit": 1,
   "signal": null,
   "files": {}
