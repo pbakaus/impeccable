@@ -250,6 +250,8 @@ struct Ctx {
     series: bool,
     /// How this run spells itself in the commands its lines name.
     cli: Option<String>,
+    /// Whether the journey was asked to run in the cloud (--cloud), which opens previews only.
+    cloud: bool,
 }
 
 impl Ctx {
@@ -342,7 +344,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         ("plan-page", PLAN_PAGE),
     ];
     // A --pr start has no address of its own to name: the refusal is of the pull request's preview.
-    let key = if code == "bad-url" && c.url.is_none() { "cli-pr" } else { "cli" };
+    let key = if code == "bad-url" && c.url.is_none() { "cli-pr" } else if code == "bad-url" && c.cloud { "cli-cloud" } else { "cli" };
     // Outside a repository the person's own space is asked: its rows have a `cli-own` line where they differ.
     let own = if c.repo.is_empty() { lines::line("refused", code, "cli-own", &vars) } else { None };
     own.or_else(|| lines::line("refused", code, key, &vars))
@@ -2242,6 +2244,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         persona: a.persona.clone(),
         save: a.save.clone(),
         cli: Some(crate::next_step::cli_prefix(&io.env)),
+        cloud: a.cloud,
         ..Ctx::default()
     };
     match go(&a, sub, &mut ctx, &say, io) {
@@ -2652,6 +2655,17 @@ mod tests {
         assert!(refusal_line("no-persona", &ctx).unwrap().contains("`/p/impeccable journeys personas --repo acme/web`"));
         assert!(refusal_line("no-github", &ctx).unwrap().contains("`/p/impeccable login`"));
         assert!(refusal_line("bad-request", &ctx).unwrap().contains("`npx impeccable@latest`"));
+    }
+
+    #[test]
+    fn a_cloud_journey_refused_an_address_says_it_opens_previews_only() {
+        // Catches: a --cloud start refused a public site told a journey opens public websites and localhost, which only
+        // a journey in the person's Chrome does.
+        let mut c = Ctx { repo: "acme/web".into(), url: Some("https://www.iana.org/".into()), ..Ctx::default() };
+        assert!(refusal_line("bad-url", &c).unwrap().contains("public websites"));
+        c.cloud = true;
+        let line = refusal_line("bad-url", &c).unwrap();
+        assert!(line.contains("https://www.iana.org/") && line.contains("previews only") && line.contains("leave out --cloud"), "{line}");
     }
 
     #[test]
