@@ -29,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTrustedKeys, signBundle, signaturePayload } from './sign-bundle.mjs';
 import { patchTgz, patchZip } from './lib/archive-patch.mjs';
+import { checkProRules, resolveCliBase } from './check-pro-rules.mjs';
 
 export const NEEDS_LOCAL_SIGNING = 3;
 export const NPM_NOT_PUBLISHED = 2;
@@ -154,6 +155,7 @@ export async function waitForNpmBetaTag(version, {
   timeoutMs = 5 * 60_000,
   intervalMs = 5_000,
   requestTimeoutMs = 15_000,
+  allowLatest = false,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now = Date.now,
   log = console.log,
@@ -205,7 +207,7 @@ export async function waitForNpmBetaTag(version, {
       const beta = tags.beta ?? '';
       const latest = tags.latest;
       lastBeta = beta;
-      if (latest === version) {
+      if (!allowLatest && latest === version) {
         throw new Error(`npm latest moved to ${version}; a beta release must not move it`);
       }
       if (beta === version) {
@@ -227,6 +229,66 @@ export async function waitForNpmBetaTag(version, {
     }
     await sleep(Math.min(intervalMs, left));
   }
+}
+
+/**
+ * Automated post-beta smoke check: before auto-promoting to stable,
+ * verify the live published beta bundle + signature, npm beta dist-tag,
+ * impeccable.style beta pointer, and production Pro rules endpoint agree.
+ */
+export async function betaSmokeCheck(version, {
+  repo = 'pbakaus/impeccable',
+  registry = NPM_REGISTRY,
+  siteUrl = 'https://impeccable.style/api/version',
+  root,
+  fetchImpl = fetch,
+  trustedKeys = readTrustedKeys(),
+  checkPro = (v, r) => checkProRules({ version: v, ...(r ? { root: r } : {}), base: resolveCliBase(process.env) }),
+  allowLatest = false,
+  timeoutMs = 30_000,
+  log = console.log,
+} = {}) {
+  if (!VERSION_RE.test(version ?? '')) throw new Error(`invalid version: ${version}`);
+  const releases = `https://github.com/${repo}/releases/download/skill-v${version}`;
+  const getBuf = async (url) => {
+    const { signal, clear } = withTimeoutSignal(timeoutMs);
+    try {
+      const res = await fetchImpl(url, { redirect: 'follow', signal, headers: { 'cache-control': 'no-cache' } });
+      if (!res.ok) throw new Error(`beta smoke download failed (${url}): HTTP ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    } finally {
+      clear();
+    }
+  };
+  const [zipBytes, sigBytes] = await Promise.all([
+    getBuf(`${releases}/universal.zip`),
+    getBuf(`${releases}/universal.zip.sig.json`),
+  ]);
+  const sig = JSON.parse(sigBytes.toString('utf8'));
+  const keyId = verifyEnvelope(zipBytes, sig, version, trustedKeys);
+  log(`✓ beta smoke: skill-v${version}/universal.zip signature valid (${keyId}, sha256 ${sig.sha256.slice(0, 12)}…)`);
+
+  const npmTags = await waitForNpmBetaTag(version, { registry, fetchImpl, timeoutMs, intervalMs: 2_000, allowLatest, log });
+  log(`✓ beta smoke: npm impeccable@beta is ${npmTags.beta} (latest ${npmTags.latest})`);
+
+  const { signal, clear } = withTimeoutSignal(timeoutMs);
+  let siteDoc;
+  try {
+    const res = await fetchImpl(`${siteUrl}?t=${Date.now()}`, { redirect: 'error', signal, headers: { 'cache-control': 'no-cache' } });
+    if (!res.ok) throw new Error(`beta smoke site pointer failed: HTTP ${res.status}`);
+    siteDoc = await readJsonWithSignal(res, signal);
+  } finally {
+    clear();
+  }
+  if (siteDoc?.beta !== version) {
+    throw new Error(`beta smoke: ${siteUrl} serves beta '${siteDoc?.beta ?? ''}', expected '${version}'`);
+  }
+  log(`✓ beta smoke: ${siteUrl} serves beta ${siteDoc.beta}`);
+
+  const pro = await checkPro(version, root);
+  if (!pro?.ok) throw new Error(`beta smoke: ${pro?.message || `Pro rules for ${version} not ready`}`);
+  log(`✓ beta smoke: ${pro.message}`);
+  return { version, sha256: sig.sha256, keyId, npm: npmTags, site: siteDoc };
 }
 
 async function main(argv) {
@@ -266,10 +328,18 @@ async function main(argv) {
     if (timeoutRaw !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) {
       throw new Error(`invalid --timeout-ms: ${timeoutRaw}`);
     }
-    const { beta, latest } = await waitForNpmBetaTag(version, timeoutMs === undefined ? {} : { timeoutMs });
-    console.log(`✓ npm beta tag is ${beta} (latest remains ${latest})`);
+    const allowLatest = rest.includes('--allow-latest');
+    const { beta, latest } = await waitForNpmBetaTag(version, { allowLatest, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+    console.log(`✓ npm beta tag is ${beta} (latest is ${latest})`);
+  } else if (command === 'smoke') {
+    const version = need('--version');
+    const rootArg = value('--root');
+    await betaSmokeCheck(version, {
+      ...(rootArg ? { root: path.resolve(rootArg) } : {}),
+      allowLatest: rest.includes('--allow-latest'),
+    });
   } else {
-    throw new Error('usage: release-publish-skill.mjs <patch|sign|verify|npm-published|wait-beta> …');
+    throw new Error('usage: release-publish-skill.mjs <patch|sign|verify|npm-published|wait-beta|smoke> …');
   }
   return 0;
 }

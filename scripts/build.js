@@ -24,7 +24,6 @@ import { readSourceFiles, readPatterns, stashPerProjectArtifacts, restorePerProj
 import { syncRootCommands } from './lib/root-commands-sync.mjs';
 import { createTransformer, PROVIDERS } from './lib/transformers/index.js';
 import { hooksJsonFor, buildClaudePluginHooksManifest } from './lib/transformers/hooks.js';
-import { createAllZips, createProviderZip } from './lib/zip.js';
 import { collectPluginVersions } from './lib/validate-plugin-versions.js';
 import { collectPluginManifestFindings } from './lib/validate-plugin-manifest.js';
 import {
@@ -687,8 +686,10 @@ const DIST_DIR = path.join(ROOT_DIR, 'dist');
 
 function parseBuildOptions(argv = process.argv.slice(2)) {
   const skipRootSync = argv.includes('--skip-root-sync') || argv.includes('--no-root-sync');
+  const skipZips = argv.includes('--no-zips') || argv.includes('--skip-zips');
   return {
     syncRootOutputs: !skipRootSync,
+    skipZips,
   };
 }
 
@@ -1048,7 +1049,10 @@ async function build() {
   const routerMatches = impeccableSkill?.body?.match(/^\| `[^`]+` \|/gm);
   const commandCount = routerMatches ? routerMatches.length : undefined;
   const openAiPluginRoot = stageOpenAIPlugin(ROOT_DIR, DIST_DIR, { commandCount });
-  await createProviderZip(openAiPluginRoot, DIST_DIR, 'openai-plugin');
+  if (!BUILD_OPTIONS.skipZips) {
+    const { createProviderZip } = await import('./lib/zip.js');
+    await createProviderZip(openAiPluginRoot, DIST_DIR, 'openai-plugin');
+  }
 
   const cursorPluginRoot = stageCursorPlugin(ROOT_DIR, DIST_DIR);
   if (BUILD_OPTIONS.syncRootOutputs) {
@@ -1076,8 +1080,11 @@ async function build() {
   // Assemble universal directory
   assembleUniversal(DIST_DIR);
 
-  // Create ZIP bundles (universal)
-  await createAllZips(DIST_DIR);
+  // Create ZIP bundles (universal) unless --no-zips was requested (pure-stdlib bookkeeping build)
+  if (!BUILD_OPTIONS.skipZips) {
+    const { createAllZips } = await import('./lib/zip.js');
+    await createAllZips(DIST_DIR);
+  }
 
   // Generate authoritative counts and validate references
   const countErrors = generateCounts(ROOT_DIR, skills, buildDir);

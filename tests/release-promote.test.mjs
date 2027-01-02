@@ -9,7 +9,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { gates, getJson, promotePr, runPromotion, npmTags, fullReleases, packageDiffOk, bunLockDiffOk, withoutPublishConfig, bookkeeping, generatedPaths } from '../scripts/release-promote.mjs';
 import { NeedsPerson } from '../scripts/release-pro.mjs';
 import { signBundle, publicKeyHex } from '../scripts/sign-bundle.mjs';
-import { movePointer, pointerJson } from '../scripts/release-finish.mjs';
+import { movePointer, pointerJson, SITE } from '../scripts/release-finish.mjs';
 
 const V = '4.14.0';
 const TAG_SHA = 't'.repeat(40);
@@ -99,7 +99,7 @@ describe('promotion gates', () => {
       [{ headPkg: `${JSON.stringify({ name: 'impeccable', version: '4.14.1' }, null, 2)}\n` }, ['branch-diff']],
       [{ engineMissing: true }, ['engine']],
       [{ proRulesMissing: true }, ['pro-rules']],
-      [{ missingRelease: `cli-v${V}` }, ['releases']],
+      [{ missingRelease: `engine-v${V}` }, ['releases']],
       [{ tampered: true }, ['bundle']],
       [{ npmBeta: '4.13.2' }, ['beta-agrees']],
       [{ stable: '4.15.0' }, ['not-older']],
@@ -209,7 +209,7 @@ function fakeImpeccable({ conflict = false, checks = 'success', extraFile, alrea
     locks: { [TAG_SHA]: LOCK_OLD, [PINNED]: headLock ?? LOCK_NEW, [OWN]: headLock ?? LOCK_NEW },
     head: alreadyDropped ? OWN : moved ? 'm'.repeat(40) : PINNED,
     merged: alreadyMerged, prs: [], patches: [], calls: [],
-    releases: { [`engine-v${V}`]: { id: 1, prerelease: true }, [`cli-v${V}`]: { id: 2, prerelease: true }, [`skill-v${V}`]: { id: 3, prerelease: true } },
+    releases: { [`engine-v${V}`]: { id: 1, prerelease: true }, [`skill-v${V}`]: { id: 3, prerelease: true } },
   };
   const api = async (method, route, body) => {
     s.calls.push(`${method} ${route.split('?')[0]}`);
@@ -341,10 +341,10 @@ describe('promotion run', () => {
     assert.equal(s.calls.length, 0);
   });
 
-  it('makes the three releases full, skill-v latest, and a rerun changes only skill-v', async () => {
+  it('makes engine-v and skill-v full releases (cli-v retired), skill-v latest, and a rerun changes only skill-v', async () => {
     const { api, s } = fakeImpeccable();
     await fullReleases(api, { version: V, engine: V, log: () => {} });
-    assert.deepEqual(s.patches, [[1, 'false'], [2, 'false'], [3, 'true']]);
+    assert.deepEqual(s.patches, [[1, 'false'], [3, 'true']]);
     s.patches.length = 0;
     await fullReleases(api, { version: V, engine: V, log: () => {} });
     assert.deepEqual(s.patches, [[3, 'true']]);
@@ -361,7 +361,7 @@ describe('stable pointer', () => {
       const c = route.match(/\/contents\/([^?]+)(?:\?ref=(.+))?$/);
       if (c && method === 'GET') {
         const ref = decodeURIComponent(c[2]);
-        const text = ref === 'main' ? files[c[1]] : branches[ref]?.[c[1]];
+        const text = (ref === 'main' || ref === 'm') ? files[c[1]] : (ref === 'p' ? Object.values(branches).at(-1)?.[c[1]] : branches[ref]?.[c[1]]);
         if (text === undefined) { const e = new Error('404'); e.status = 404; throw e; }
         return { content: Buffer.from(text).toString('base64'), sha: 'x' };
       }
@@ -369,9 +369,9 @@ describe('stable pointer', () => {
       if (route.endsWith('/git/ref/heads/main')) return { object: { sha: 'm' } };
       if (route.endsWith('/git/refs')) { branches[body.ref.replace('refs/heads/', '')] = {}; return {}; }
       if (route.includes('/pulls?')) return [];
-      if (method === 'POST' && route.endsWith('/pulls')) return { number: 5, head: { sha: 'p' } , branch: body.head, title: body.title };
-      if (route.endsWith('/pulls/5/files?per_page=100')) return [{ filename: 'published-skill.json' }];
-      if (route.endsWith('/pulls/5')) return { number: 5, node_id: 'S5', head: { sha: 'p' }, state: merged ? 'closed' : 'open', merged };
+      if (method === 'POST' && route.endsWith('/pulls')) return { number: 5, base: { sha: 'm', ref: 'main', repo: { full_name: SITE } }, head: { sha: 'p', repo: { full_name: SITE } }, branch: body.head, title: body.title };
+      if (route.includes('/compare/')) return { files: [{ filename: 'published-skill.json' }] };
+      if (route.endsWith('/pulls/5')) return { number: 5, node_id: 'S5', base: { sha: 'm', ref: 'main', repo: { full_name: SITE } }, head: { sha: 'p', repo: { full_name: SITE } }, state: merged ? 'closed' : 'open', merged };
       if (route.includes('/check-runs')) return { check_runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] };
       if (route.endsWith('/pulls/5/merge')) { merged = true; Object.assign(files, Object.values(branches).at(-1)); return {}; }
       throw new Error(`unexpected ${method} ${route}`);

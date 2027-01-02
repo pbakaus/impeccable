@@ -34,6 +34,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { ENGINE_TARGETS } from './fetch-engine.mjs';
+import { parseReleaseNotes, plainTextForGate } from './release-changelog.mjs';
 
 const ENGINE_PACKAGES = ENGINE_TARGETS.map((t) => `@impeccable/cli-${t}`);
 const LOCK_VERSION_RE = /^\d+\.\d+\.\d+$/;
@@ -176,6 +177,37 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pass = (detail) => ({ ok: true, detail });
 const refuse = (detail) => ({ ok: false, detail });
 
+const cmpSemver = (a, b) => {
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  return 0;
+};
+
+/**
+ * Auto-bump gate: when releasing straight from main (`vX.Y.Z` tag
+ * or dispatch without a pre-cut release branch), verify every version file is
+ * present and strictly older than the target release `version`.
+ */
+export function autoBumpVersionsGate(root, version) {
+  if (!LOCK_VERSION_RE.test(version ?? '')) return refuse(`invalid target version: ${version}`);
+  const found = [];
+  const add = (where, value) => found.push([where, value ?? '(missing)']);
+  try { add('.claude-plugin/plugin.json', readJson(root, '.claude-plugin/plugin.json').version); } catch { add('.claude-plugin/plugin.json'); }
+  try { add('.claude-plugin/marketplace.json', readJson(root, '.claude-plugin/marketplace.json').plugins?.[0]?.version); } catch { add('.claude-plugin/marketplace.json'); }
+  let pkg = {};
+  try { pkg = readJson(root, 'package.json'); add('package.json', pkg.version); } catch { add('package.json'); }
+  try { add('ENGINE_VERSION', readFileSync(path.join(root, 'ENGINE_VERSION'), 'utf8').trim()); } catch { add('ENGINE_VERSION'); }
+  if (existsSync(path.join(root, 'Cargo.toml'))) add('Cargo.toml [workspace.package]', workspaceVersion(root));
+  const problems = [];
+  for (const [where, v] of found) {
+    if (!LOCK_VERSION_RE.test(v)) problems.push(`${where} has invalid version ${v}`);
+    else if (cmpSemver(version, v) <= 0) problems.push(`${where} is already ${v} (must be older than ${version})`);
+  }
+  return problems.length
+    ? refuse(problems.join('; '))
+    : pass(`auto-bump from current tree to ${version} (${found.length} version fields checked)`);
+}
+
 function readJson(root, rel) {
   return JSON.parse(readFileSync(path.join(root, rel), 'utf8'));
 }
@@ -272,21 +304,36 @@ export function changelogPath(root) {
 }
 
 /**
- * Both entries exist. `file` (--changelog) is either the source
- * (site/pages/changelog.astro, `<span class="cf-version">v4.14.0</span>`) or
- * the published page (https://impeccable.style/changelog, which renders each
- * entry as `<article class="release" id="v4.14.0" …>` and `id="cli-v4.14.0"`),
- * so the release workflow can check it without a private checkout.
+ * The skill/unified release entry exists (`vX.Y.Z`). `file` (--changelog) is
+ * either the source (`site/pages/changelog.astro`, `<span class="cf-version">v4.14.0</span>`)
+ * or the published page (`<article class="release" id="v4.14.0" …>`).
  */
 export function changelogGate(root, version, { file = changelogPath(root) } = {}) {
-  if (!file || !existsSync(file)) return refuse('no changelog found (pass --changelog, or have site/pages/changelog.astro here or in ../impeccable-site)');
+  if (!file || !existsSync(file)) return refuse('no changelog found (pass --notes-file or --changelog, or have site/pages/changelog.astro here or in ../impeccable-site)');
   const html = readFileSync(file, 'utf8');
-  const has = (label, id) =>
-    html.includes(`<span class="cf-version">${label}</span>`) || new RegExp(`<article class="release[^"]*" id="${id.replace(/\./g, '\\.')}"`).test(html);
-  const missing = [[`v${version}`, `v${version}`], [`CLI v${version}`, `cli-v${version}`]].filter(([label, id]) => !has(label, id)).map(([label]) => label);
-  return missing.length
-    ? refuse(`no changelog entry labelled ${missing.map((m) => `"${m}"`).join(' or ')} in ${path.isAbsolute(file) ? path.relative(root, file) || file : file}`)
-    : pass(`skill and CLI entries for ${version}`);
+  const label = `v${version}`;
+  const has = html.includes(`<span class="cf-version">${label}</span>`)
+    || new RegExp(`<article class="release[^"]*" id="${label.replace(/\./g, '\\.')}"`).test(html);
+  return has
+    ? pass(`changelog entry for ${label}`)
+    : refuse(`no changelog entry labelled "${label}" in ${path.isAbsolute(file) ? path.relative(root, file) || file : file}`);
+}
+
+/**
+ * Validates Markdown release notes (from a `vX.Y.Z` tag message or dispatch
+ * input) for structure, safe markup, absence of internal IDs, and pre-launch
+ * wording. Replaces scraping the already-deployed changelog page.
+ */
+export function notesGate(notes, { offered = false, allowPrelaunch = false } = {}) {
+  let parsed;
+  try {
+    parsed = parseReleaseNotes(notes);
+  } catch (err) {
+    return refuse(err.message);
+  }
+  const copy = prelaunchCopyGate(plainTextForGate(parsed), { offered, allow: allowPrelaunch });
+  if (!copy.ok) return copy;
+  return pass(`${parsed.items.length} bullet(s) parsed; ${copy.detail}`);
 }
 
 function parseRemoteTags(output) {
@@ -337,8 +384,7 @@ function hasCompleteIntegrities(integrities) {
 }
 
 export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead = false, integrities } = {}) {
-  // Two-version mode tags the engine with its own number.
-  const tags = [`engine-v${engineVersion ?? version}`, `skill-v${version}`, `cli-v${version}`];
+  const tags = [`engine-v${engineVersion ?? version}`, `skill-v${version}`];
   const head = allowExistingTagsAtHead ? git(root, ['rev-parse', 'HEAD']) : null;
   const allowedTarget = (tag, target) => {
     if (!allowExistingTagsAtHead) return false;
@@ -387,7 +433,7 @@ export function tagsGate(root, version, { engineVersion, allowExistingTagsAtHead
   return pass(`${tags.join(', ')} are free`);
 }
 
-/** Beta releases run from an unmerged release/… branch (REN-2897). */
+/** Beta/release branches run from an unmerged release/… branch (REN-2897). */
 export function branchGate(root, version) {
   const problems = [];
   const branch = git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -408,12 +454,7 @@ export function branchGate(root, version) {
   } catch {
     problems.push('could not fetch origin/main');
   }
-  let tag;
-  try {
-    tag = readJson(root, 'package.json').publishConfig?.tag;
-  } catch {}
-  if (tag !== 'beta') problems.push('package.json needs "publishConfig": {"tag": "beta"} so npm publish cannot move latest');
-  return problems.length ? refuse(problems.join('; ')) : pass(`${branch} is unmerged and publishes to npm beta`);
+  return problems.length ? refuse(problems.join('; ')) : pass(`${branch} is unmerged`);
 }
 
 // Wording that offers an Impeccable sign-in, account or Pro (not advice about
@@ -545,14 +586,28 @@ export function prelaunchCopyGate(text, { offered, allow = false } = {}) {
 }
 
 /** Runs every gate; returns [{ id, ok, detail }]. */
-export function runGates(root, { version, engineVersion, channel = 'stable', cargo, changelog, allowExistingTagsAtHead = false, integrities } = {}) {
+export function runGates(root, {
+  version,
+  engineVersion,
+  channel = 'stable',
+  autoBump = false,
+  notes,
+  offered = false,
+  allowPrelaunch = false,
+  cargo,
+  changelog,
+  allowExistingTagsAtHead = false,
+  integrities,
+} = {}) {
   const gates = [
-    ['versions', () => versionsGate(root, version, { engineVersion })],
+    ['versions', () => (autoBump ? autoBumpVersionsGate(root, version) : versionsGate(root, version, { engineVersion }))],
     ['lock', () => lockGate(root, { cargo })],
     ['pro-keyring', () => proKeyringGate(root)],
-    ['changelog', () => changelogGate(root, version, changelog ? { file: changelog } : {})],
+    notes !== undefined
+      ? ['notes', () => notesGate(notes, { offered, allowPrelaunch })]
+      : ['changelog', () => changelogGate(root, version, changelog ? { file: changelog } : {})],
     ['tags', () => tagsGate(root, version, { engineVersion, allowExistingTagsAtHead, integrities })],
-    ...(channel === 'beta' ? [['branch', () => branchGate(root, version)]] : []),
+    ...(channel === 'beta' && !autoBump ? [['branch', () => branchGate(root, version)]] : []),
     ['signed-out', () => signedOutGate(root)],
   ];
   return gates.map(([id, gate]) => {
@@ -578,19 +633,25 @@ async function main(argv) {
     return 2;
   }
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
-    console.error('usage: release-gates.mjs --version X.Y.Z [--engine-version X.Y.Z] [--channel beta] [--root <dir>] [--changelog <file>] [--json]');
+    console.error('usage: release-gates.mjs --version X.Y.Z [--auto-bump] [--notes-file <file>] [--allow-prelaunch-copy] [--channel beta] [--root <dir>] [--changelog <file>] [--json]');
     return 2;
   }
   if (!['stable', 'beta'].includes(channel)) {
     console.error(`unknown channel ${JSON.stringify(channel)}; use beta or leave it out`);
     return 2;
   }
-  if (engineVersion) {
-    console.error(`!! TWO-VERSION MODE: engine ${engineVersion}, skill and CLI ${version}. The versions gate checks each half against its own number; from 4.14.0 every field must name one version and --engine-version goes away.`);
-  }
   const root = value('--root') ? path.resolve(value('--root')) : ROOT;
   const changelog = value('--changelog');
+  const notesFile = value('--notes-file');
+  const autoBump = argv.includes('--auto-bump');
+  const allowPrelaunch = argv.includes('--allow-prelaunch-copy');
   const allowExistingTagsAtHead = argv.includes('--allow-existing-tags-at-head');
+  let notes;
+  let offered = false;
+  if (notesFile !== undefined) {
+    notes = existsSync(path.resolve(notesFile)) ? readFileSync(path.resolve(notesFile), 'utf8') : '';
+    offered = await signInOffered();
+  }
   let integrities;
   if (allowExistingTagsAtHead) {
     const engineTag = `engine-v${engineVersion ?? version}`;
@@ -605,7 +666,18 @@ async function main(argv) {
       }
     } catch {}
   }
-  const results = runGates(root, { version, engineVersion, channel, changelog: changelog && path.resolve(changelog), allowExistingTagsAtHead, integrities });
+  const results = runGates(root, {
+    version,
+    engineVersion,
+    channel,
+    autoBump,
+    notes,
+    offered,
+    allowPrelaunch,
+    changelog: changelog && path.resolve(changelog),
+    allowExistingTagsAtHead,
+    integrities,
+  });
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ version, channel, ok: results.every((r) => r.ok), gates: results }, null, 2));
   } else {

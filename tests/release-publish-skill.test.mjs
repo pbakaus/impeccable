@@ -12,6 +12,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   NPM_NOT_PUBLISHED,
+  betaSmokeCheck,
   checkRecorded,
   npmVersionPublished,
   patchArchives,
@@ -21,7 +22,7 @@ import {
 } from '../scripts/release-publish-skill.mjs';
 import { createProviderZip } from '../scripts/lib/zip.js';
 import { readZipEntry } from '../scripts/lib/archive-patch.mjs';
-import { publicKeyHex } from '../scripts/sign-bundle.mjs';
+import { publicKeyHex, signBundle } from '../scripts/sign-bundle.mjs';
 
 const RECORDED = [
   '# Engine binary digests',
@@ -173,5 +174,46 @@ describe('release publish-skill steps', () => {
       }),
     );
     assert.ok(Date.now() - start < 1_000, 'stalled body read should abort promptly on deadline');
+  });
+
+  it('betaSmokeCheck verifies signed zip, npm beta, site beta pointer, and Pro rules (and supports allowLatest on rerun)', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const keys = { 'test-only': publicKeyHex(publicKey) };
+    const zipBytes = Buffer.from('signed-bundle');
+    const sig = signBundle(zipBytes, '4.14.0', privateKey, keys);
+    const makeFetch = ({ npmLatest = '4.13.21', siteBeta = '4.14.0', tampered = false } = {}) => async (url) => {
+      if (url.endsWith('/universal.zip')) return { ok: true, status: 200, arrayBuffer: async () => (tampered ? Buffer.from('bad') : zipBytes) };
+      if (url.endsWith('/universal.zip.sig.json')) return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(JSON.stringify(sig)) };
+      if (url.includes('registry.npmjs.org')) {
+        return { ok: true, status: 200, json: async () => ({ name: 'impeccable', 'dist-tags': { latest: npmLatest, beta: '4.14.0' }, versions: { '4.14.0': { version: '4.14.0' } } }) };
+      }
+      if (url.includes('/api/version')) return { ok: true, status: 200, json: async () => ({ skills: '4.13.21', beta: siteBeta }) };
+      throw new Error(`unexpected ${url}`);
+    };
+    let seenRoot = null;
+    const ok = await betaSmokeCheck('4.14.0', {
+      root: '/tmp/release-src',
+      fetchImpl: makeFetch(),
+      trustedKeys: keys,
+      checkPro: async (_v, r) => { seenRoot = r; return { ok: true, message: 'Pro rules ready' }; },
+      log: () => {},
+    });
+    assert.equal(seenRoot, '/tmp/release-src');
+    assert.equal(ok.sha256, sig.sha256);
+    assert.equal(ok.keyId, 'test-only');
+
+    // allowLatest permits reruns after latest already moved.
+    const rerun = await betaSmokeCheck('4.14.0', {
+      fetchImpl: makeFetch({ npmLatest: '4.14.0' }),
+      trustedKeys: keys,
+      allowLatest: true,
+      checkPro: async () => ({ ok: true, message: 'Pro rules ready' }),
+      log: () => {},
+    });
+    assert.equal(rerun.npm.latest, '4.14.0');
+
+    await assert.rejects(() => betaSmokeCheck('4.14.0', { fetchImpl: makeFetch({ tampered: true }), trustedKeys: keys, checkPro: async () => ({ ok: true }), log: () => {} }), /different bytes/);
+    await assert.rejects(() => betaSmokeCheck('4.14.0', { fetchImpl: makeFetch({ siteBeta: '4.13.21' }), trustedKeys: keys, checkPro: async () => ({ ok: true }), log: () => {} }), /serves beta '4\.13\.21'/);
+    await assert.rejects(() => betaSmokeCheck('4.14.0', { fetchImpl: makeFetch(), trustedKeys: keys, checkPro: async () => ({ ok: false, message: 'missing Pro rules' }), log: () => {} }), /missing Pro rules/);
   });
 });
