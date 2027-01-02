@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "stdout": "Impeccable doctor: <WS>\n\nautomatic (1):\n  design-sidecar-legacy-path  [DESIGN.json]\n    The design sidecar sits at DESIGN.json, a location kept only for backward compatibility.\n    → Move it to .impeccable/design.json the next time the sidecar is written. No user decision is needed.\n\nApplied nothing.\nLeft alone:\n  design-sidecar-legacy-path: could not move DESIGN.json to .impeccable/design.json: <OS_ERROR>\n",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    },
+    {
+      "stdout": "{\n  \"projectRoot\": \"<WS>\",\n  \"repoRoot\": \"<WS>\",\n  \"isMonorepo\": false,\n  \"productPath\": null,\n  \"designPath\": null,\n  \"platform\": null,\n  \"ruleRegistryAvailable\": true,\n  \"findings\": [\n    {\n      \"id\": \"design-sidecar-legacy-path\",\n      \"artifact\": \"design.json\",\n      \"path\": \"DESIGN.json\",\n      \"severity\": \"auto\",\n      \"summary\": \"The design sidecar sits at DESIGN.json, a location kept only for backward compatibility.\",\n      \"fix\": \"Move it to .impeccable/design.json the next time the sidecar is written. No user decision is needed.\"\n    }\n  ],\n  \"workspaces\": [],\n  \"fixes\": {\n    \"applied\": [],\n    \"skipped\": [\n      {\n        \"id\": \"design-sidecar-legacy-path\",\n        \"reason\": \"could not move DESIGN.json to .impeccable/design.json: <OS_ERROR>\"\n      }\n    ]\n  }\n}\n",
+      "stderr": "",
+      "exit": 0,
+      "signal": null
+    }
+  ],
+  "files": {
+    ".impeccable": "blocked\n",
+    "DESIGN.json": "{\"schemaVersion\":2}\n"
+  }
+}

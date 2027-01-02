@@ -153,9 +153,12 @@ fn apply_fixes(report: &Report) -> Fixes {
                 skipped.push((entry.id.clone(), format!("{} already exists; not overwriting", rel(canonical, &report.project_root))));
                 continue;
             }
-            let _ = std::fs::create_dir_all(jsp::dirname(canonical));
-            let _ = std::fs::rename(present, canonical);
-            applied.push(format!("Moved {} to {}.", rel(present, &report.project_root), rel(canonical, &report.project_root)));
+            let from = rel(present, &report.project_root);
+            let to = rel(canonical, &report.project_root);
+            match std::fs::create_dir_all(jsp::dirname(canonical)).and_then(|_| std::fs::rename(present, canonical)) {
+                Ok(()) => applied.push(format!("Moved {from} to {to}.")),
+                Err(err) => skipped.push((entry.id.clone(), format!("could not move {from} to {to}: {err}"))),
+            }
             continue;
         }
         if entry.id == "cursor-hook-pre-edit-gate" {
@@ -189,8 +192,11 @@ fn apply_fixes(report: &Report) -> Fixes {
             && read_product_schema_version(product).is_none()
             && !report.findings.iter().any(|f| f.id == "product-schema-legacy")
         {
-            let _ = std::fs::write(pp, stamp_product_schema(product, PRODUCT_SCHEMA_VERSION));
-            applied.push(format!("Stamped {} as product-schema {}.", rel(pp, &report.project_root), PRODUCT_SCHEMA_VERSION));
+            let path = rel(pp, &report.project_root);
+            match std::fs::write(pp, stamp_product_schema(product, PRODUCT_SCHEMA_VERSION)) {
+                Ok(()) => applied.push(format!("Stamped {path} as product-schema {PRODUCT_SCHEMA_VERSION}.")),
+                Err(err) => skipped.push(("product-schema-stamp".to_string(), format!("could not write {path}: {err}"))),
+            }
         }
     }
     Fixes { applied, skipped }
@@ -434,6 +440,42 @@ mod tests {
         assert!(!missing.findings.iter().any(|f| f.id == "design-md-sprawl"));
         let finding = missing.findings.iter().find(|f| f.id == "design-archive-missing").unwrap();
         assert!(finding.summary.contains(".impeccable/design-full.md"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_migrations_are_skipped_until_the_destinations_are_writable() {
+        let root = std::env::temp_dir().join(format!("impeccable-doctor-fixes-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy = root.join("DESIGN.json");
+        let dir = root.join(".impeccable");
+        let product = root.join("PRODUCT.md");
+        let unstamped = "# Title\n\n## Positioning\n\nClear.\n";
+        std::fs::write(&legacy, "{}").unwrap();
+        std::fs::write(&product, unstamped).unwrap();
+        let cwd = root.to_string_lossy();
+        let env = Env::new();
+        let provider = crate::provider::detect(&env, &cwd);
+        let report = collect(&cwd, &TargetOptions::default(), &env, &provider);
+
+        // Block both destinations after collection, even when running as root.
+        std::fs::write(&dir, "blocked").unwrap();
+        std::fs::remove_file(&product).unwrap();
+        std::fs::create_dir(&product).unwrap();
+        let failed = apply_fixes(&report);
+        assert!(failed.applied.is_empty(), "{:?}", failed.applied);
+        assert!(failed.skipped.iter().any(|(id, reason)| id == "design-sidecar-legacy-path" && reason.contains(".impeccable")));
+        assert!(failed.skipped.iter().any(|(id, reason)| id == "product-schema-stamp" && reason.contains("PRODUCT.md")));
+        assert!(legacy.is_file());
+
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::remove_dir(&product).unwrap();
+        std::fs::write(&product, unstamped).unwrap();
+        let retried = apply_fixes(&report);
+        assert_eq!(retried.applied, ["Moved DESIGN.json to .impeccable/design.json.", "Stamped PRODUCT.md as product-schema 1."]);
+        assert!(!legacy.exists());
+        assert_eq!(std::fs::read_to_string(dir.join("design.json")).unwrap(), "{}");
+        assert_eq!(read_product_schema_version(&std::fs::read_to_string(product).unwrap()), Some(PRODUCT_SCHEMA_VERSION));
         std::fs::remove_dir_all(root).unwrap();
     }
 

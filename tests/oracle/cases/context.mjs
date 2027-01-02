@@ -717,6 +717,18 @@ const cases = [
   { id: 'doctor-legacy-fix-json', verb: 'doctor', workspace: 'ctx-legacy', setup: legacySetup, args: ['--fix', '--json'], env: env(), files: IMPECCABLE_FILES },
   { id: 'doctor-legacy-fix-twice', verb: 'doctor', workspace: 'ctx-legacy', setup: legacySetup, args: ['--fix'], env: env(), files: IMPECCABLE_FILES, steps: [{}, {}, { args: ['--json'] }] },
   {
+    id: 'doctor-legacy-fix-blocked', verb: 'doctor', workspace: 'ctx-empty', env: env(),
+    setup: (ws) => {
+      write(ws, 'DESIGN.json', '{"schemaVersion":2}\n');
+      // A file blocks directory creation even when the test runs as root.
+      write(ws, '.impeccable', 'blocked\n');
+    },
+    steps: [{ args: ['--fix'] }, { args: ['--fix', '--json'] }],
+    files: ['DESIGN.json', '.impeccable'],
+    // Only the OS message and error number vary by platform.
+    normalize: [['(could not move DESIGN\\.json to \\.impeccable/design\\.json: )[^"\\r\\n]+ \\(os error \\d+\\)', 'g', '$1<OS_ERROR>']],
+  },
+  {
     id: 'doctor-legacy-fix-no-overwrite', verb: 'doctor', workspace: 'ctx-legacy',
     setup: (ws) => { legacySetup(ws); write(ws, '.impeccable/design.json', JSON.stringify({ schemaVersion: 2 }) + '\n'); },
     args: ['--fix'], env: env(), files: IMPECCABLE_FILES,
